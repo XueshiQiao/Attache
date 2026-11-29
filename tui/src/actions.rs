@@ -1,0 +1,576 @@
+//! What the menus offer and what each choice does. Every change is a tmux
+//! command (by id) or an attache-cli command; nothing is applied here first.
+//! The menus mirror the Mac app's rail menus item for item.
+
+use ratatui::style::Color;
+
+use crate::host::{self, Request};
+use crate::overlay::{Choice, Dialog, Field, MenuItem};
+use crate::{Action, App, MenuFor, Overlay, Purpose, tmux};
+
+/// For the one place real text goes to tmux — a name. Control characters
+/// are dropped (a newline would split the command line); a single quote
+/// closes, is escaped and reopens, the way sh does it. tmux expands nothing
+/// inside single quotes.
+pub fn quote(text: &str) -> String {
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    format!("'{}'", clean.replace('\'', "'\\''"))
+}
+
+impl App {
+    pub fn menu_items(&self, target: &MenuFor) -> Vec<MenuItem> {
+        match target {
+            MenuFor::Window { session, window } => self.window_menu(session, window),
+            MenuFor::Session { session } => self.session_menu(session),
+        }
+    }
+
+    fn window_menu(&self, session: &str, window: &str) -> Vec<MenuItem> {
+        let Some(w) = self.window(window) else { return vec![MenuItem::disabled("This window is gone")] };
+        let mut tags = MenuItem::submenu("Tags", self.tags_menu(window, &w.tags));
+        tags.dots = w
+            .tags
+            .iter()
+            .filter_map(|t| self.tags.iter().find(|tag| &tag.id == t))
+            .map(|t| host::tag_color(&t.color))
+            .collect();
+        let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() }), tags];
+        items.push(MenuItem::separator());
+        // Finder opens on the machine attache runs on; over ssh that is not
+        // the screen the person is looking at.
+        if std::env::var_os("SSH_CONNECTION").is_none() {
+            items.push(MenuItem::action("Open in Finder", Action::OpenPath { window: window.into() }));
+        }
+        items.push(MenuItem::action("Copy Path", Action::CopyPath { window: window.into() }));
+        items.push(MenuItem::separator());
+        // Saving is what makes killing the window safe to do, so it sits
+        // above the two ways of getting rid of one.
+        items.push(MenuItem::action("Save as Project…", Action::SaveProject { window: window.into() }));
+        items.push(MenuItem::separator());
+        // Hiding sends tmux nothing; killing ends every process in the
+        // window. Never adjacent, worded as what they are.
+        items.push(MenuItem::action(
+            "Hide From The Sidebar",
+            Action::Hide { session: session.into(), window: window.into() },
+        ));
+        items.push(MenuItem::separator());
+        items.push(MenuItem::action("Kill This tmux Window…", Action::Kill { window: window.into() }));
+        if self.cli.is_none() {
+            for item in &mut items {
+                if matches!(item.action, Some(Action::SaveProject { .. })) {
+                    item.enabled = false;
+                    item.hint = Some("needs attache-cli".into());
+                }
+            }
+        }
+        items
+    }
+
+    /// One row per tag, ticked where the window carries it; then making a
+    /// tag, and each tag's own Rename, Color and Delete.
+    fn tags_menu(&self, window: &str, carried: &[String]) -> Vec<MenuItem> {
+        if self.cli.is_none() {
+            return vec![MenuItem::disabled("Tags need attache-cli")];
+        }
+        let mut items: Vec<MenuItem> = self
+            .tags
+            .iter()
+            .map(|tag| {
+                let mut item =
+                    MenuItem::action(&tag.name, Action::ToggleTag { window: window.into(), tag: tag.id.clone() });
+                item.check = Some(carried.contains(&tag.id));
+                item.swatch = Some(host::tag_color(&tag.color));
+                item
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(MenuItem::disabled("No Tags Yet"));
+        }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::action("New Tag…", Action::NewTag { window: Some(window.into()) }));
+        if !self.tags.is_empty() {
+            let edit = self
+                .tags
+                .iter()
+                .map(|tag| {
+                    let colors = host::TAG_COLORS
+                        .iter()
+                        .map(|c| {
+                            let mut item =
+                                MenuItem::action(*c, Action::TagColor { tag: tag.id.clone(), color: c.to_string() });
+                            item.swatch = Some(host::tag_color(c));
+                            item.check = Some(tag.color == *c);
+                            item
+                        })
+                        .collect();
+                    let mut row = MenuItem::submenu(
+                        &tag.name,
+                        vec![
+                            MenuItem::action("Rename…", Action::RenameTag { tag: tag.id.clone() }),
+                            MenuItem::submenu("Color", colors),
+                            MenuItem::separator(),
+                            MenuItem::action("Delete Tag…", Action::DeleteTag { tag: tag.id.clone() }),
+                        ],
+                    );
+                    row.swatch = Some(host::tag_color(&tag.color));
+                    row
+                })
+                .collect();
+            items.push(MenuItem::submenu("Edit Tags", edit));
+        }
+        items
+    }
+
+    fn session_menu(&self, session: &str) -> Vec<MenuItem> {
+        let mut projects: Vec<MenuItem> = self
+            .projects
+            .iter()
+            .map(|p| {
+                let open = Action::OpenProject { session: session.into(), project: p.id.clone() };
+                let mut open_item = MenuItem::action("Open", open.clone());
+                open_item.enabled = p.exists;
+                let mut row = MenuItem::submenu(
+                    &p.name,
+                    vec![
+                        open_item,
+                        MenuItem::action("Edit…", Action::EditProject { project: p.id.clone() }),
+                        MenuItem::separator(),
+                        MenuItem::action("Remove…", Action::RemoveProject { project: p.id.clone() }),
+                    ],
+                );
+                // The row itself opens the project, as in the Mac app.
+                if p.exists {
+                    row.action = Some(open);
+                }
+                row.hint = Some(if p.exists { short_path(&p.path) } else { "folder missing".into() });
+                row
+            })
+            .collect();
+        if projects.is_empty() {
+            projects.push(MenuItem::disabled("No Saved Projects"));
+            projects.push(MenuItem::disabled("Right-click a window and choose Save as Project…"));
+        }
+        let mut open = MenuItem::submenu("Open Project", projects);
+        if self.cli.is_none() {
+            open = MenuItem::disabled("Open Project");
+            open.hint = Some("needs attache-cli".into());
+        }
+        vec![
+            MenuItem::action("Rename…", Action::RenameSession { session: session.into() }),
+            MenuItem::separator(),
+            MenuItem::action("New Window", Action::NewWindow { session: session.into() }),
+            open,
+        ]
+    }
+
+    // MARK: running a choice
+
+    pub fn run_action(&mut self, action: Action) {
+        match action {
+            Action::RenameWindow { window } => {
+                let Some(w) = self.window(&window) else { return };
+                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenameWindow { window });
+                d.fields.push(Field::new("Name", w.name.clone()));
+                d.confirm = "Rename".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::RenameSession { session } => {
+                let Some(s) = self.sessions.iter().find(|s| s.id == session) else { return };
+                let mut d = Dialog::new("Rename session", Purpose::RenameSession { session: session.clone() });
+                d.fields.push(Field::new("Name", s.name.clone()));
+                d.confirm = "Rename".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::ToggleTag { window, tag } => {
+                let Some(w) = self.window(&window) else { return };
+                let mut ids = w.tags.clone();
+                if let Some(i) = ids.iter().position(|t| *t == tag) {
+                    ids.remove(i);
+                } else {
+                    ids.push(tag);
+                }
+                self.set_window_tags(&window, ids);
+            }
+            Action::NewTag { window } => {
+                let mut d = Dialog::new("New tag", Purpose::NewTag { window });
+                d.fields.push(Field::new("Name", ""));
+                d.choice = Some(color_choice("blue"));
+                d.confirm = "Create".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::RenameTag { tag } => {
+                let Some(t) = self.tags.iter().find(|t| t.id == tag) else { return };
+                let mut d = Dialog::new("Rename tag", Purpose::RenameTag { tag: tag.clone() });
+                d.fields.push(Field::new("Name", t.name.clone()));
+                d.confirm = "Rename".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::TagColor { tag, color } => {
+                let Some(t) = self.tags.iter().find(|t| t.id == tag).cloned() else { return };
+                self.cli_run(
+                    vec!["tag", "save", "--id", &t.id, "--name", &host::b64(&t.name), "--color", &color],
+                    Request::TagSave { put_on: None },
+                );
+            }
+            Action::DeleteTag { tag } => {
+                let Some(t) = self.tags.iter().find(|t| t.id == tag) else { return };
+                let mut d = Dialog::new(format!("Delete tag “{}”?", t.name), Purpose::DeleteTag { tag: tag.clone() });
+                d.message = vec!["It is taken off every window that carries it.".into()];
+                d.confirm = "Delete".into();
+                d.destructive = true;
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::OpenPath { window } => {
+                let Some(path) = self.window(&window).map(|w| w.path.clone()).filter(|p| !p.is_empty()) else { return };
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg(&path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map(|mut c| std::thread::spawn(move || c.wait()));
+            }
+            Action::CopyPath { window } => {
+                if let Some(path) = self.window(&window).map(|w| w.path.clone()).filter(|p| !p.is_empty()) {
+                    self.copy_to_clipboard(&path);
+                    self.status = Some(("Copied the path".into(), false));
+                }
+            }
+            Action::SaveProject { window } => {
+                if tmux::is_id(&window, '@') {
+                    self.cli_run(vec!["project", "draft", &window], Request::ProjectDraft { window: window.clone() });
+                }
+            }
+            Action::Hide { session, window } => self.hide(&session, &window),
+            Action::Kill { window } => {
+                let Some(w) = self.window(&window) else { return };
+                let mut d =
+                    Dialog::new(format!("Kill window {}:{}?", w.index, w.name), Purpose::KillWindow { window: window.clone() });
+                d.message = vec![
+                    "Every process in the window ends, including any AI agent mid-run.".into(),
+                    "To just get it out of the way, use Hide From The Sidebar.".into(),
+                ];
+                d.confirm = "Kill".into();
+                d.destructive = true;
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::NewWindow { session } => {
+                if tmux::is_id(&session, '$') {
+                    self.command(format!("new-window -t {session}:"));
+                    if self.current_session().as_deref() != Some(session.as_str()) {
+                        self.select(&session, None);
+                    }
+                }
+            }
+            Action::OpenProject { session, project } => {
+                if tmux::is_id(&session, '$') && host::is_safe_id(&project) {
+                    self.cli_run(
+                        vec!["project", "open", &project, "--session", &session],
+                        Request::ProjectOpen { session: session.clone() },
+                    );
+                }
+            }
+            Action::EditProject { project } => {
+                let Some(p) = self.projects.iter().find(|p| p.id == project).cloned() else { return };
+                self.overlay = Some(Overlay::Dialog(project_form("Edit project", Some(p.id), &p.name, &p.path, &p.command)));
+            }
+            Action::RemoveProject { project } => {
+                let Some(p) = self.projects.iter().find(|p| p.id == project) else { return };
+                let mut d = Dialog::new(format!("Remove project “{}”?", p.name), Purpose::RemoveProject { project: project.clone() });
+                d.message = vec!["Only the saved entry is forgotten. No window and no folder is touched.".into()];
+                d.confirm = "Remove".into();
+                d.destructive = true;
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+        }
+    }
+
+    pub fn submit_dialog(&mut self, mut dialog: Dialog) {
+        let name = dialog.field(0).to_string();
+        match dialog.purpose.clone() {
+            Purpose::RenameWindow { window } | Purpose::RenameSession { session: window } if name.is_empty() => {
+                let _ = window;
+                dialog.error = Some("A name cannot be empty.".into());
+                self.overlay = Some(Overlay::Dialog(dialog));
+            }
+            Purpose::RenameWindow { window } => {
+                if tmux::is_id(&window, '@') {
+                    self.command(format!("rename-window -t {window} {}", quote(&name)));
+                }
+            }
+            Purpose::RenameSession { session } => {
+                if tmux::is_id(&session, '$') {
+                    self.command(format!("rename-session -t {session} {}", quote(&name)));
+                }
+            }
+            Purpose::KillWindow { window } => {
+                if tmux::is_id(&window, '@') {
+                    self.command(format!("kill-window -t {window}"));
+                }
+            }
+            Purpose::NewTag { window } => {
+                if name.is_empty() {
+                    dialog.error = Some("A tag needs a name.".into());
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                    return;
+                }
+                let color = dialog.chosen().unwrap_or("gray").to_string();
+                self.cli_run(
+                    vec!["tag", "save", "--name", &host::b64(&name), "--color", &color],
+                    Request::TagSave { put_on: window },
+                );
+            }
+            Purpose::RenameTag { tag } => {
+                let Some(t) = self.tags.iter().find(|t| t.id == tag).cloned() else { return };
+                if name.is_empty() {
+                    dialog.error = Some("A tag needs a name.".into());
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                    return;
+                }
+                self.cli_run(
+                    vec!["tag", "save", "--id", &t.id, "--name", &host::b64(&name), "--color", &t.color],
+                    Request::TagSave { put_on: None },
+                );
+            }
+            Purpose::DeleteTag { tag } => self.cli_run(vec!["tag", "remove", &tag], Request::TagRemove),
+            Purpose::SaveProject { id } => {
+                let (path, command) = (dialog.field(1).to_string(), dialog.field(2).to_string());
+                if name.is_empty() || path.is_empty() {
+                    dialog.error = Some("A project needs a name and a folder.".into());
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                    return;
+                }
+                let mut args = vec!["project".to_string(), "save".into()];
+                if let Some(id) = id {
+                    args.extend(["--id".into(), id]);
+                }
+                args.extend([
+                    "--name".into(),
+                    host::b64(&name),
+                    "--path".into(),
+                    host::b64(&path),
+                    "--command".into(),
+                    host::b64(&command),
+                ]);
+                if let Some(cli) = self.cli.clone() {
+                    cli.run(args, Request::ProjectSave, self.events.clone());
+                }
+            }
+            Purpose::RemoveProject { project } => {
+                self.cli_run(vec!["project", "remove", &project], Request::ProjectRemove)
+            }
+        }
+    }
+
+    // MARK: attache-cli
+
+    fn cli_run(&mut self, args: Vec<&str>, request: Request) {
+        if let Some(cli) = self.cli.clone() {
+            cli.run(args.into_iter().map(str::to_string).collect(), request, self.events.clone());
+        }
+    }
+
+    pub fn reload_tags(&mut self) {
+        self.cli_run(vec!["tags"], Request::Tags);
+    }
+
+    pub fn reload_projects(&mut self) {
+        self.cli_run(vec!["projects"], Request::Projects);
+    }
+
+    pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
+        let lines = match result {
+            Ok(lines) => lines,
+            Err(why) => {
+                self.status = Some((why, true));
+                return;
+            }
+        };
+        let fail = |app: &mut App, why: String| app.status = Some((why, true));
+        match request {
+            Request::Tags => {
+                if let Some(tags) = host::parse_tags(&lines) {
+                    self.tags = tags;
+                }
+            }
+            Request::Projects => self.projects = host::parse_projects(&lines),
+            Request::ProjectDraft { window } => match host::parse_draft(&lines) {
+                Ok(draft) if self.overlay.is_none() && self.window(&window).is_some() => {
+                    self.overlay =
+                        Some(Overlay::Dialog(project_form("Save as project", None, &draft.name, &draft.path, &draft.command)));
+                }
+                Ok(_) => {}
+                Err(why) => fail(self, why),
+            },
+            Request::ProjectSave | Request::ProjectRemove => {
+                let key = if matches!(request, Request::ProjectSave) { "saved" } else { "removed" };
+                match host::refusal(&lines, key) {
+                    Some(why) => fail(self, why),
+                    None => {
+                        self.status = Some((if key == "saved" { "Project saved" } else { "Project removed" }.into(), false));
+                        self.reload_projects();
+                    }
+                }
+            }
+            Request::ProjectOpen { session } => match host::refusal(&lines, "opened") {
+                Some(why) => fail(self, why),
+                None => {
+                    let window = host::find(&lines, "opened")
+                        .and_then(|o| o.get("window").and_then(|w| w.as_str()).map(str::to_string))
+                        .filter(|w| tmux::is_id(w, '@'));
+                    self.select(&session, window.as_deref());
+                    self.refresh_wanted = true;
+                }
+            },
+            Request::TagSave { put_on } => match host::refusal(&lines, "saved") {
+                Some(why) => fail(self, why),
+                None => {
+                    let id = host::find(&lines, "saved")
+                        .and_then(|o| o.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                        .filter(|id| host::is_safe_id(id));
+                    if let (Some(window), Some(id)) = (put_on, id) {
+                        if let Some(w) = self.window(&window) {
+                            let mut ids = w.tags.clone();
+                            if !ids.contains(&id) {
+                                ids.push(id);
+                            }
+                            self.set_window_tags(&window, ids);
+                        }
+                    }
+                    self.reload_tags();
+                }
+            },
+            Request::TagRemove => match host::refusal(&lines, "removed") {
+                Some(why) => fail(self, why),
+                None => {
+                    self.reload_tags();
+                    self.refresh_wanted = true;
+                }
+            },
+        }
+    }
+
+    // MARK: tmux commands
+
+    pub fn select(&mut self, session: &str, window: Option<&str>) {
+        if !tmux::is_id(session, '$') {
+            return;
+        }
+        if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
+            self.command(format!("select-window -t {window}"));
+        }
+        if self.current_session().as_deref() != Some(session) {
+            if let Some(name) = self.own_client().map(|c| c.name.clone()).filter(|n| tmux::is_client_name(n)) {
+                self.command(format!("switch-client -c {name} -t {session}"));
+            }
+        }
+    }
+
+    /// The window's tag ids go in its own `@attache_tags` option (only ids,
+    /// so nothing needs quoting), and the global revision is bumped so a
+    /// client that cannot watch every window — the phone — reads again.
+    fn set_window_tags(&mut self, window: &str, ids: Vec<String>) {
+        if !tmux::is_id(window, '@') {
+            return;
+        }
+        let kept: Vec<String> = ids.into_iter().filter(|i| host::is_safe_id(i)).collect();
+        if kept.is_empty() {
+            self.command(format!("set-option -wu -t {window} @attache_tags"));
+        } else {
+            self.command(format!("set-option -w -t {window} @attache_tags {}", kept.join(",")));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        self.command(format!("set-option -g @attache_window_tags_rev {now}"));
+        self.refresh_wanted = true;
+    }
+
+    /// Hiding sends tmux nothing about hiding — at most a `select-window`
+    /// for the row to move to — and kills nothing. A session's last visible
+    /// window is never hidden: there would be no row left to get it back by.
+    fn hide(&mut self, session: &str, window: &str) {
+        let visible: Vec<String> = self
+            .windows
+            .iter()
+            .filter(|w| w.session == session && !self.hidden.contains(&w.id) && w.id != window)
+            .map(|w| w.id.clone())
+            .collect();
+        if visible.is_empty() {
+            self.status = Some(("The session's last visible window stays".into(), true));
+            return;
+        }
+        self.hidden.insert(window.to_string());
+        if self.current_window().map(|w| w.id.as_str()) == Some(window) {
+            self.hiding_active = Some(window.to_string());
+            // The next window along, or the one before when it was last.
+            let all: Vec<&str> = self.windows.iter().filter(|w| w.session == session).map(|w| w.id.as_str()).collect();
+            let at = all.iter().position(|w| *w == window).unwrap_or(0);
+            let next = all[at + 1..]
+                .iter()
+                .chain(all[..at].iter().rev())
+                .find(|w| visible.iter().any(|v| v == *w))
+                .map(|w| w.to_string());
+            if let Some(next) = next {
+                self.select(session, Some(&next));
+            }
+        }
+    }
+
+    /// The Mac app's move, command for command: in front of `anchor` with
+    /// `-b`, or onto a free index far past the end when there is no anchor
+    /// (`move-window -b` cannot append; it clamps). Then renumber, and select
+    /// the window again if it was the active one — `move-window` hands the
+    /// active flag to another window (both measured on tmux 3.6a, AGENTS.md).
+    /// The index is looked up now, from tmux's latest list.
+    pub fn move_window(&mut self, session: &str, window: &str, anchor: Option<String>) {
+        if !tmux::is_id(session, '$') || !tmux::is_id(window, '@') {
+            return;
+        }
+        let in_session: Vec<&crate::Window> = self.windows.iter().filter(|w| w.session == session).collect();
+        let was_active = in_session.iter().any(|w| w.id == window && w.active);
+        match anchor.and_then(|a| in_session.iter().find(|w| w.id == a).map(|w| w.index)) {
+            Some(index) => self.command(format!("move-window -b -d -s {window} -t {session}:{index}")),
+            None => {
+                let last = in_session.iter().map(|w| w.index as i64).max().unwrap_or(0);
+                if last >= i32::MAX as i64 {
+                    return;
+                }
+                let free = (last + 1000).min(i32::MAX as i64);
+                self.command(format!("move-window -d -s {window} -t {session}:{free}"));
+            }
+        }
+        self.command(format!("move-window -r -t {session}"));
+        if was_active {
+            self.command(format!("select-window -t {window}"));
+        }
+        self.refresh_wanted = true;
+    }
+}
+
+fn color_choice(selected: &str) -> Choice {
+    let names: Vec<String> = host::TAG_COLORS.iter().map(|c| c.to_string()).collect();
+    let colors: Vec<Color> = host::TAG_COLORS.iter().map(|c| host::tag_color(c)).collect();
+    let selected = names.iter().position(|n| n == selected).unwrap_or(0);
+    Choice { label: "Color".into(), names, selected, colors }
+}
+
+fn project_form(title: &str, id: Option<String>, name: &str, path: &str, command: &str) -> Dialog {
+    let mut d = Dialog::new(title, Purpose::SaveProject { id });
+    d.message = vec!["A folder and the command to start in it. An empty command is a plain shell.".into()];
+    d.fields.push(Field::new("Name", name));
+    d.fields.push(Field::new("Folder", path));
+    d.fields.push(Field::new("Command", command));
+    d.confirm = "Save".into();
+    d.ready()
+}
+
+/// The folder for a menu hint: `~` for the home folder, and at most 36
+/// characters — the end of a path is the part that tells projects apart.
+fn short_path(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_string() };
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= 36 { path } else { format!("…{}", chars[chars.len() - 35..].iter().collect::<String>()) }
+}

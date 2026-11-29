@@ -14,7 +14,19 @@ target/release/attache -L some-name    # another server (tests: always a throwaw
 Run it directly in Terminal, Ghostty or iTerm2. Inside a pane of the server
 it would show, it refuses (it would draw itself inside itself).
 
-## Keys
+## Using it
+
+The screen is three columns: the rail (sessions, their windows, the usage
+block, a footer), tmux, and — when opened — a tool on the right (Git:
+lazygit). Each divider can be dragged.
+
+| where | what |
+|---|---|
+| a window row | click opens it, double-click renames it, drag reorders it within its session, right-click: Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸ |
+| "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
+| " Git " at the top | opens or closes the Git tool, on the current window's folder |
+| the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
 
 `Ctrl-]` and then:
 
@@ -24,18 +36,29 @@ it would show, it refuses (it would draw itself inside itself).
 | `1`–`9` | that window of the current session |
 | `s` / `S` | next / previous session |
 | `c` | new window in the current session |
-| `b` | hide / show the rail (tmux gets the full width) |
+| `r` / `h` / `x` | rename / hide / kill (asks) the current window |
+| `m` | the current window's menu, driven by the arrow keys |
+| `g` | open or close the Git tool |
+| `Tab` (or `o`) | move the keyboard between tmux and the tool |
+| `b` | hide / show the rail (tmux gets the width) |
 | `q` | quit attache; tmux and everything in it keep running |
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
 
-Mouse: a click on a window row opens it, a click on a session name opens the
-session, a click on its ▾ folds it. In the content half the mouse goes to
-tmux (with `mouse on`, clicking tmux's own status line switches windows).
+Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
+installed by the desktop app); without it those items are greyed out. Usage
+needs the desktop app running, as on the phone. The Git tool runs
+`git_tool_command` from `~/.config/attache.toml` when set (read, never
+written), else lazygit — as this program's child, not a tmux window.
 
 ## How it is put together
 
 | file | what it does |
 |---|---|
+| `rail.rs` | the rail: rows, clicks, drag to reorder, the usage block and its tooltip |
+| `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
+| `overlay.rs` | context menus with submenus, dialogs with text fields, tooltips |
+| `sidebar.rs` | the tool on the right (lazygit in an emulator of its own) |
+| `host.rs` | attache-cli: tags, projects, `usage --watch` |
 | `cluster.rs` | folds emoji sequences into one cell, as tmux does (below) |
 | `embed.rs` | alacritty_terminal runs `tmux attach` on a pty and keeps its screen; each frame copies that grid into the content half |
 | `control.rs` | one `tmux -C attach -f no-output,ignore-size` client: the rail's lists come from it and every rail click becomes a command on it |
@@ -64,6 +87,17 @@ no connection is made while the tmux binary and server versions differ.
 - **0 forks, 0 execs in 15 s** of a running attache (kqueue `NOTE_FORK` on its pid)
   while windows were added, renamed and killed and text was typed
 - the "inside its own server" refusal
+- the window menu, tags (made, ticked, recoloured from outside attache and
+  followed through the `@attache_tags_rev` subscription), double-click
+  rename, hide and show, kill behind a confirmation whose default is Cancel,
+  drag to reorder up and down (the active window stays active), Save as
+  Project from attache-cli's draft and Open Project, the Git tool opening on
+  the window's folder as attache's own child and closing with it, dragging
+  both dividers, the usage block and its tooltip — all against a throwaway
+  server with attache-cli pointed at it (`ATTACHE_TMUX_SOCKET`) and a
+  throwaway HOME, so no real tag or project file was touched
+- 0 forks in 20 s of a running attache with the usage watch and both
+  subscriptions live, while windows were added, renamed and killed
 - Shift+Enter, Esc, Alt+b, Enter and the arrows reaching a program in a pane
   with the owner's `extended-keys on` / `csi-u` (bytes read in the pane)
 

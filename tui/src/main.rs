@@ -1,25 +1,32 @@
 //! Attaché in a terminal: a rail of tmux sessions and windows on the left,
-//! and a real `tmux attach` on the right.
+//! a real `tmux attach` in the middle, and a tool on the right.
 //!
 //! tmux owns everything. The rail draws what the control client was told and
 //! turns clicks into tmux commands; the content half is tmux's own drawing,
 //! read by an embedded emulator and copied into this program's screen.
 
+mod actions;
 mod cluster;
 mod control;
 mod embed;
+mod host;
 mod input;
 mod model;
 mod outer;
+mod overlay;
+mod rail;
+mod sidebar;
 mod tmux;
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 
 use alacritty_terminal::event::Event as TermEvent;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
+use ratatui::Frame;
 use ratatui::crossterm::event::{
     self as cevent, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -27,44 +34,128 @@ use ratatui::crossterm::event::{
     PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::{cursor, execute, terminal};
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
-
-type Screen = ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Color;
 
 use control::{Control, ControlEvent, Tag};
 use embed::Embedded;
 use model::{Client, Session, Window};
+use overlay::{Dialog, DialogOutcome, Menu, Outcome};
 use tmux::Tmux;
+
+type Screen = ratatui::Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>;
 
 pub enum AppEvent {
     Input(Event),
     Term(u64, TermEvent),
     Control(u64, ControlEvent),
+    Cli(host::Request, Result<Vec<String>, String>),
+    Usage(String),
 }
 
-const RAIL_WIDTH: u16 = 28;
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Something a menu item does. Carries ids only: what it acts on is looked
+/// up again when it runs, so a list that changed meanwhile is not acted on
+/// from a stale copy.
+#[derive(Clone, Debug)]
+pub enum Action {
+    RenameWindow { window: String },
+    ToggleTag { window: String, tag: String },
+    NewTag { window: Option<String> },
+    RenameTag { tag: String },
+    TagColor { tag: String, color: String },
+    DeleteTag { tag: String },
+    OpenPath { window: String },
+    CopyPath { window: String },
+    SaveProject { window: String },
+    Hide { session: String, window: String },
+    Kill { window: String },
+    RenameSession { session: String },
+    NewWindow { session: String },
+    OpenProject { session: String, project: String },
+    EditProject { project: String },
+    RemoveProject { project: String },
+}
+
+/// What a dialog's confirm button does.
+#[derive(Clone, Debug)]
+pub enum Purpose {
+    RenameWindow { window: String },
+    RenameSession { session: String },
+    NewTag { window: Option<String> },
+    RenameTag { tag: String },
+    DeleteTag { tag: String },
+    SaveProject { id: Option<String> },
+    RemoveProject { project: String },
+    KillWindow { window: String },
+}
+
+#[derive(Clone)]
+pub enum MenuFor {
+    Window { session: String, window: String },
+    Session { session: String },
+}
+
+pub enum Overlay {
+    /// The menu, what it is for, and where the press that opened it was —
+    /// that press's release lands on the menu and must not choose anything.
+    Menu(Menu, MenuFor, Option<Position>),
+    Dialog(Dialog),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Focus {
+    Tmux,
+    Side,
+}
+
+/// What a held mouse button is doing.
+#[derive(Clone, PartialEq)]
+pub enum Drag {
+    None,
+    RailEdge,
+    SideEdge,
+    /// A press on a window row: a click if it ends on the same row, a
+    /// reorder if it moved.
+    Window { session: String, window: String, start: usize, over: Option<usize>, moved: bool },
+    Content,
+    Side,
+}
 
 /// One row of the rail, and what a click on it means.
-#[derive(Clone, PartialEq)]
-enum Row {
+#[derive(Clone, PartialEq, Debug)]
+pub enum Row {
     Title,
     Blank,
     Session(String),
     Window(String, String),
+    Hidden(String, usize),
 }
 
-struct App {
+pub struct Layout {
+    pub rail: Option<Rect>,
+    pub content: Rect,
+    /// The right tool, its header row included.
+    pub side: Option<Rect>,
+}
+
+impl Layout {
+    pub fn side_body(&self) -> Option<Rect> {
+        self.side.map(|s| Rect { y: s.y + 1, height: s.height.saturating_sub(1), ..s })
+    }
+}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub struct App {
     tmux: Tmux,
     events: Sender<AppEvent>,
     outer: outer::Outer,
     embedded: Embedded,
     control: Option<Control>,
     control_generation: u64,
+    /// One counter for every embedded terminal, so an event names exactly
+    /// the terminal it came from.
+    next_generation: u64,
     /// The session `tmux attach` was started on, until `list-clients` says
     /// where it actually is.
     first_session: Option<String>,
@@ -74,6 +165,7 @@ struct App {
     last_session: Option<String>,
     decode_octal: bool,
     report_colours: bool,
+    subscriptions: bool,
 
     sessions: Vec<Session>,
     windows: Vec<Window>,
@@ -81,26 +173,42 @@ struct App {
     reported_panes: HashSet<String>,
     refresh_wanted: bool,
 
-    /// Locally authored and nothing else is: which sessions are folded, and
-    /// whether the rail is shown. tmux has no opinion about either.
+    cli: Option<host::Cli>,
+    usage_child: Option<std::process::Child>,
+    tags: Vec<host::Tag>,
+    projects: Vec<host::Project>,
+    usage: host::Usage,
+
+    /// Authored here and nowhere else — tmux has no opinion about any of
+    /// them: which sessions are folded, which windows are hidden from the
+    /// rail, the widths, which tool is up and which half has the keyboard.
     collapsed: HashSet<String>,
+    hidden: HashSet<String>,
+    /// A window hidden while it was the active one, until tmux reports the
+    /// selection has moved off it — otherwise "tmux made a hidden window
+    /// active, so show it again" would undo the hide at once (AGENTS.md).
+    hiding_active: Option<String>,
     show_rail: bool,
+    rail_width: u16,
+    side_open: bool,
+    side_width: u16,
+    side: sidebar::Sidebar,
+    focus: Focus,
     rail_scroll: u16,
 
+    overlay: Option<Overlay>,
+    drag: Drag,
+    hover: Option<Position>,
+    last_click: Option<(Row, Instant)>,
     prefix_pending: bool,
-    /// The rail row a left press started on; acted on at release, because
-    /// acting at press would rebuild the rail under a drag.
-    press_row: Option<usize>,
-    /// A press that started in the content half: its drags and release go
-    /// there too, even if the pointer wanders onto the rail.
-    content_press: bool,
     rows: Vec<Row>,
     /// Bytes for the outer terminal that are not drawing: OSC 52, the bell.
     passthrough: Vec<u8>,
     cursor_style: Option<CursorStyle>,
     size: (u16, u16),
     cell_px: (u16, u16),
-    status: Option<String>,
+    /// The footer's message, and whether it is an error.
+    status: Option<(String, bool)>,
     quit: Option<String>,
 }
 
@@ -119,9 +227,7 @@ fn main() {
                 return;
             }
             "-h" | "--help" => {
-                println!("usage: attache [-L socket-name | -S socket-path]\n\n\
-                    Ctrl-] then:  n/p next/previous window   1-9 window   s/S next/previous session\n\
-                    \u{20}             c new window   b show/hide the rail   q quit   Ctrl-] a literal Ctrl-]");
+                println!("usage: attache [-L socket-name | -S socket-path]\n\n{}", rail::KEYS_HELP);
                 return;
             }
             other => {
@@ -141,6 +247,7 @@ fn main() {
 }
 
 fn run(server: Vec<String>) -> Result<Option<String>, String> {
+    let socket = (server.first().map(String::as_str) == Some("-L")).then(|| server[1].clone());
     let tmux = Tmux::locate(server)?;
     preflight(&tmux)?;
     let server_version = tmux.server_version();
@@ -177,13 +284,13 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         hook(info);
     }));
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
-    let mut terminal = ratatui::Terminal::new(backend).map_err(|e| e.to_string())?;
+    let mut screen = ratatui::Terminal::new(backend).map_err(|e| e.to_string())?;
     let _ = execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange);
     // The kitty keyboard protocol's first level: modified keys that a legacy
     // terminal sends as plain bytes (Shift+Enter is CR) or in a form crossterm
-    // cannot read (`ESC[27;2;13~`, which it drops — measured: Shift+Enter did
-    // nothing at all) come as CSI u. A terminal without the protocol ignores
-    // the request and stays legacy.
+    // cannot read (`ESC[27;2;13~`, which it drops — Shift+Enter did nothing
+    // at all) come as CSI u. A terminal without the protocol ignores the
+    // request and stays legacy.
     let _ = execute!(std::io::stdout(), PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
     let _ = execute!(std::io::stdout(), terminal::SetTitle("Attaché"));
 
@@ -203,33 +310,51 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         .filter(|w| w.columns > 0 && w.rows > 0)
         .map(|w| (w.width / w.columns, w.height / w.rows))
         .unwrap_or((0, 0));
-    let content = content_rect(size, true);
+    let cli = host::locate_cli().map(|path| host::Cli { path, socket });
+    let side_width = (size.0 * 2 / 5).max(40);
+    let content = compute_layout(size, true, 30, false, side_width).content;
     let embedded = Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone())
         .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
     let mut app = App {
         tmux,
-        events: tx,
+        events: tx.clone(),
         outer,
         embedded,
         control: None,
         control_generation: 0,
+        next_generation: 1,
         first_session: Some(first.clone()),
         last_session: Some(first),
         decode_octal: (major, minor) < (3, 6),
-        // `refresh-client -r` is tmux ≥ 3.5.
+        // `refresh-client -r` is tmux ≥ 3.5; `refresh-client -B` ≥ 3.2.
         report_colours: (major, minor) >= (3, 5),
+        subscriptions: (major, minor) >= (3, 2),
         sessions: Vec::new(),
         windows: Vec::new(),
         clients: Vec::new(),
         reported_panes: HashSet::new(),
         refresh_wanted: false,
+        cli,
+        usage_child: None,
+        tags: Vec::new(),
+        projects: Vec::new(),
+        usage: host::Usage::default(),
         collapsed: HashSet::new(),
+        hidden: HashSet::new(),
+        hiding_active: None,
         show_rail: true,
+        rail_width: 30,
+        side_open: false,
+        side_width,
+        side: sidebar::Sidebar::default(),
+        focus: Focus::Tmux,
         rail_scroll: 0,
+        overlay: None,
+        drag: Drag::None,
+        hover: None,
+        last_click: None,
         prefix_pending: false,
-        press_row: None,
-        content_press: false,
         rows: Vec::new(),
         passthrough: Vec::new(),
         cursor_style: None,
@@ -238,9 +363,20 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         status: None,
         quit: None,
     };
-    let result = app.event_loop(&mut terminal, rx);
+    if let Some(cli) = app.cli.clone() {
+        app.usage_child = cli.watch_usage(app.events.clone());
+        cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
+        cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
+    }
+
+    let result = app.event_loop(&mut screen, rx);
 
     drop(app.control.take());
+    app.side.term = None;
+    if let Some(mut child) = app.usage_child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     let _ = execute!(
         std::io::stdout(),
         PopKeyboardEnhancementFlags,
@@ -289,24 +425,34 @@ fn preflight(tmux: &Tmux) -> Result<(), String> {
     Ok(())
 }
 
-fn content_rect(size: (u16, u16), show_rail: bool) -> Rect {
+/// Rail, separator, tmux, separator, tool — left to right, each optional
+/// but tmux, which always keeps at least 24 columns once a tool is open.
+fn compute_layout(size: (u16, u16), show_rail: bool, rail_width: u16, side_open: bool, side_width: u16) -> Layout {
     let (w, h) = size;
-    let rail = rail_width(w, show_rail);
-    let x = if rail > 0 { rail + 1 } else { 0 };
-    Rect { x, y: 0, width: w.saturating_sub(x).max(1), height: h.max(1) }
-}
-
-fn rail_width(total: u16, show_rail: bool) -> u16 {
-    if !show_rail || total < 50 {
-        0
-    } else {
-        RAIL_WIDTH.min(total / 3)
-    }
+    let h = h.max(1);
+    let rail_w = if show_rail && w >= 50 { rail_width.clamp(18, w / 2) } else { 0 };
+    let rail = (rail_w > 0).then_some(Rect { x: 0, y: 0, width: rail_w, height: h });
+    let content_x = if rail_w > 0 { rail_w + 1 } else { 0 };
+    let room = w.saturating_sub(content_x);
+    let side_w = if side_open && room >= 50 { side_width.clamp(24, room - 24) } else { 0 };
+    let content_w = if side_w > 0 { room - side_w - 1 } else { room };
+    let content = Rect { x: content_x, y: 0, width: content_w.max(1), height: h };
+    let side = (side_w > 0).then_some(Rect { x: content.right() + 1, y: 0, width: side_w, height: h });
+    Layout { rail, content, side }
 }
 
 impl App {
-    fn event_loop(&mut self, terminal: &mut Screen, rx: Receiver<AppEvent>) -> Result<Option<String>, String> {
-        self.draw(terminal);
+    fn take_generation(&mut self) -> u64 {
+        self.next_generation += 1;
+        self.next_generation
+    }
+
+    pub fn layout(&self) -> Layout {
+        compute_layout(self.size, self.show_rail, self.rail_width, self.side_open, self.side_width)
+    }
+
+    fn event_loop(&mut self, screen: &mut Screen, rx: Receiver<AppEvent>) -> Result<Option<String>, String> {
+        self.draw(screen);
         while let Ok(event) = rx.recv() {
             self.handle(event);
             // Everything already queued is folded into one frame: a burst of
@@ -318,7 +464,7 @@ impl App {
                 return Ok(Some(reason).filter(|r| !r.is_empty()));
             }
             self.flush_refresh();
-            self.draw(terminal);
+            self.draw(screen);
         }
         Ok(None)
     }
@@ -328,7 +474,9 @@ impl App {
             AppEvent::Input(event) => self.on_input(event),
             AppEvent::Term(generation, event) => {
                 if generation == self.embedded.generation {
-                    self.on_term(event);
+                    self.on_term(Focus::Tmux, event);
+                } else if self.side.term.as_ref().is_some_and(|t| t.generation == generation) {
+                    self.on_term(Focus::Side, event);
                 }
             }
             AppEvent::Control(generation, event) => {
@@ -336,25 +484,40 @@ impl App {
                     self.on_control(event);
                 }
             }
+            AppEvent::Cli(request, result) => self.on_cli(request, result),
+            AppEvent::Usage(line) => self.usage.apply(&line),
         }
     }
 
-    // MARK: the embedded terminal
+    // MARK: the embedded terminals
 
-    fn on_term(&mut self, event: TermEvent) {
+    fn term_mut(&mut self, which: Focus) -> Option<&mut Embedded> {
+        match which {
+            Focus::Tmux => Some(&mut self.embedded),
+            Focus::Side => self.side.term.as_mut(),
+        }
+    }
+
+    fn on_term(&mut self, which: Focus, event: TermEvent) {
         match event {
             TermEvent::Wakeup => {
-                self.embedded.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+                if let Some(t) = self.term_mut(which) {
+                    t.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+                }
                 // The control client is attached only once `tmux attach` has
                 // drawn, so in the session it opens on, this program's
                 // terminal is the first client: tmux answers a pane's
                 // background-colour question from the first client, and a
                 // control client counts as black (AGENTS.md).
-                if self.control.is_none() && self.first_session.is_some() {
+                if which == Focus::Tmux && self.control.is_none() && self.first_session.is_some() {
                     self.start_control();
                 }
             }
-            TermEvent::PtyWrite(text) => self.embedded.write(text.into_bytes()),
+            TermEvent::PtyWrite(text) => {
+                if let Some(t) = self.term_mut(which) {
+                    t.write(text.into_bytes());
+                }
+            }
             TermEvent::ColorRequest(index, format) => {
                 // Only colours the outer terminal actually told us. A made-up
                 // answer is worse than none: a dark terminal that ignores
@@ -365,24 +528,32 @@ impl App {
                     0..=255 if self.outer.answered_colours => embed::xterm_palette(index),
                     _ => return,
                 };
-                self.embedded.write(format(rgb).into_bytes());
+                if let Some(t) = self.term_mut(which) {
+                    t.write(format(rgb).into_bytes());
+                }
             }
             TermEvent::TextAreaSizeRequest(format) => {
-                let size = alacritty_terminal::event::WindowSize {
-                    num_cols: self.embedded.cols,
-                    num_lines: self.embedded.lines,
-                    cell_width: self.cell_px.0,
-                    cell_height: self.cell_px.1,
-                };
-                self.embedded.write(format(size).into_bytes());
+                let cell = self.cell_px;
+                if let Some(t) = self.term_mut(which) {
+                    let size = alacritty_terminal::event::WindowSize {
+                        num_cols: t.cols,
+                        num_lines: t.lines,
+                        cell_width: cell.0,
+                        cell_height: cell.1,
+                    };
+                    t.write(format(size).into_bytes());
+                }
             }
             TermEvent::ClipboardStore(_, text) => self.copy_to_clipboard(&text),
             TermEvent::Bell => self.passthrough.push(0x07),
-            TermEvent::Title(title) => {
+            TermEvent::Title(title) if which == Focus::Tmux => {
                 let clean: String = title.chars().filter(|c| !c.is_control()).collect();
                 let _ = execute!(std::io::stdout(), terminal::SetTitle(format!("Attaché · {clean}")));
             }
-            TermEvent::ChildExit(_) | TermEvent::Exit => self.on_attach_exit(),
+            TermEvent::ChildExit(_) | TermEvent::Exit => match which {
+                Focus::Tmux => self.on_attach_exit(),
+                Focus::Side => self.on_side_exit(),
+            },
             _ => {}
         }
     }
@@ -404,8 +575,8 @@ impl App {
         let session_gone = current.as_ref().is_some_and(|c| !alive.contains(c));
         match alive.first() {
             Some(next) if session_gone && tmux::is_id(next, '$') => {
-                let content = content_rect(self.size, self.show_rail);
-                let generation = self.embedded.generation + 1;
+                let content = self.layout().content;
+                let generation = self.take_generation();
                 match Embedded::spawn(&self.tmux, next, content.width, content.height, self.cell_px, generation, self.events.clone()) {
                     Ok(embedded) => {
                         self.embedded = embedded;
@@ -421,15 +592,14 @@ impl App {
         }
     }
 
-    fn copy_to_clipboard(&mut self, text: &str) {
+    pub fn copy_to_clipboard(&mut self, text: &str) {
         // OSC 52 reaches the clipboard of whatever machine the outer
         // terminal is on, over ssh too. Terminal.app ignores it, so there, and
         // only when this machine is that machine, pbcopy does it instead.
         self.passthrough.extend_from_slice(format!("\x1b]52;c;{}\x07", outer::base64(text.as_bytes())).as_bytes());
         if self.outer.apple_terminal && std::env::var_os("SSH_CONNECTION").is_none() {
-            if let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
+            if let Ok(mut child) =
+                std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn()
             {
                 if let Some(mut stdin) = child.stdin.take() {
                     let _ = stdin.write_all(text.as_bytes());
@@ -449,12 +619,19 @@ impl App {
         let Some(session) = session.filter(|s| tmux::is_id(s, '$')) else { return };
         self.control_generation += 1;
         match Control::start(&self.tmux, &session, self.control_generation, self.decode_octal, self.events.clone()) {
-            Ok(control) => {
+            Ok(mut control) => {
+                if self.subscriptions {
+                    // attache-cli sets these whenever the tag list, or some
+                    // window's tags, change — from this machine or the phone.
+                    // A global option's subscription fires from any session.
+                    control.send("refresh-client -B 'attache_tags_rev::#{@attache_tags_rev}'", Tag::Ignore);
+                    control.send("refresh-client -B 'attache_window_tags::#{@attache_window_tags_rev}'", Tag::Ignore);
+                }
                 self.control = Some(control);
                 self.reported_panes.clear();
                 self.refresh_wanted = true;
             }
-            Err(e) => self.status = Some(format!("no control client: {e}")),
+            Err(e) => self.status = Some((format!("no control client: {e}"), true)),
         }
     }
 
@@ -465,7 +642,7 @@ impl App {
                 let tag = control.take_tag();
                 if !ok {
                     if tag == Tag::Ignore {
-                        self.status = lines.first().cloned();
+                        self.status = lines.first().map(|l| (l.clone(), true));
                     }
                     return;
                 }
@@ -477,13 +654,19 @@ impl App {
                         if let Some(session) = self.current_session() {
                             self.last_session = Some(session);
                         }
+                        // The last of the three lists has landed.
+                        self.after_lists_changed();
                     }
                     Tag::Panes => self.report_pane_colours(&lines),
                     Tag::Ignore => {}
                 }
             }
             ControlEvent::Notify(line) => {
-                let kind = line.split(' ').next().unwrap_or("");
+                let mut words = line.split(' ');
+                let kind = words.next().unwrap_or("");
+                if kind == "%subscription-changed" && words.next() == Some("attache_tags_rev") {
+                    self.reload_tags();
+                }
                 // Anything that can change a list is answered by reading the
                 // lists again — through this client, so it costs no process.
                 if !matches!(kind, "%output" | "%extended-output" | "%pause" | "%continue" | "%exit") {
@@ -540,7 +723,7 @@ impl App {
         }
     }
 
-    fn command(&mut self, command: String) {
+    pub fn command(&mut self, command: String) {
         if let Some(control) = self.control.as_mut() {
             control.send(&command, Tag::Ignore);
         }
@@ -548,80 +731,30 @@ impl App {
 
     // MARK: what is current
 
-    fn own_client(&self) -> Option<&Client> {
+    pub fn own_client(&self) -> Option<&Client> {
         self.clients.iter().find(|c| c.pid == self.embedded.pid)
     }
 
-    fn current_session(&self) -> Option<String> {
+    pub fn current_session(&self) -> Option<String> {
         self.own_client().map(|c| c.session.clone())
     }
 
-    /// Windows in rail order: tmux's session order, then window index.
-    fn window_order(&self) -> Vec<&Window> {
-        let mut out = Vec::new();
-        for session in &self.sessions {
-            out.extend(self.windows.iter().filter(|w| w.session == session.id));
-        }
-        out
-    }
-
-    fn current_window(&self) -> Option<&Window> {
+    pub fn current_window(&self) -> Option<&Window> {
         let session = self.current_session()?;
         self.windows.iter().find(|w| w.session == session && w.active)
     }
 
-    // MARK: commands
-
-    fn select(&mut self, session: &str, window: Option<&str>) {
-        if !tmux::is_id(session, '$') {
-            return;
-        }
-        if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
-            self.command(format!("select-window -t {window}"));
-        }
-        if self.current_session().as_deref() != Some(session) {
-            if let Some(name) = self.own_client().map(|c| c.name.clone()).filter(|n| tmux::is_client_name(n)) {
-                self.command(format!("switch-client -c {name} -t {session}"));
-            }
-        }
+    pub fn window(&self, id: &str) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
     }
 
-    fn step_window(&mut self, forward: bool) {
-        let order: Vec<(String, String)> =
-            self.window_order().iter().map(|w| (w.session.clone(), w.id.clone())).collect();
-        if order.is_empty() {
-            return;
+    /// Visible windows in rail order: the rail's session order, then index.
+    pub fn window_order(&self) -> Vec<&Window> {
+        let mut out = Vec::new();
+        for session in &self.sessions {
+            out.extend(self.windows.iter().filter(|w| w.session == session.id && !self.hidden.contains(&w.id)));
         }
-        let current = self.current_window().map(|w| (w.session.clone(), w.id.clone()));
-        let at = current.and_then(|c| order.iter().position(|o| *o == c)).unwrap_or(0);
-        let next = if forward { (at + 1) % order.len() } else { (at + order.len() - 1) % order.len() };
-        let (s, w) = order[next].clone();
-        self.select(&s, Some(&w));
-    }
-
-    fn step_session(&mut self, forward: bool) {
-        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let at = self.current_session().and_then(|c| ids.iter().position(|i| *i == c)).unwrap_or(0);
-        let next = if forward { (at + 1) % ids.len() } else { (at + ids.len() - 1) % ids.len() };
-        let id = ids[next].clone();
-        self.select(&id, None);
-    }
-
-    fn nth_window(&mut self, n: usize) {
-        let Some(session) = self.current_session() else { return };
-        let target = self.windows.iter().filter(|w| w.session == session).nth(n).map(|w| w.id.clone());
-        if let Some(window) = target {
-            self.select(&session, Some(&window));
-        }
-    }
-
-    fn new_window(&mut self) {
-        if let Some(session) = self.current_session().filter(|s| tmux::is_id(s, '$')) {
-            self.command(format!("new-window -t {session}:"));
-        }
+        out
     }
 
     // MARK: input
@@ -631,25 +764,38 @@ impl App {
             Event::Key(key) => self.on_key(key),
             Event::Mouse(mouse) => self.on_mouse(mouse),
             Event::Paste(text) => {
-                let bytes = input::paste(&text, self.embedded.mode());
-                self.embedded.write(bytes);
+                if let Some(Overlay::Dialog(dialog)) = self.overlay.as_mut() {
+                    dialog.on_paste(&text);
+                    return;
+                }
+                let which = self.focus;
+                if let Some(t) = self.term_mut(which) {
+                    let bytes = input::paste(&text, t.mode());
+                    t.write(bytes);
+                }
             }
             Event::Resize(w, h) => {
                 self.size = (w, h);
                 self.relayout();
             }
             Event::FocusGained | Event::FocusLost => {
-                if self.embedded.mode().contains(TermMode::FOCUS_IN_OUT) {
-                    let seq = if matches!(event, Event::FocusGained) { b"\x1b[I" } else { b"\x1b[O" };
-                    self.embedded.write(seq.to_vec());
+                let gained = matches!(event, Event::FocusGained);
+                let which = self.focus;
+                if let Some(t) = self.term_mut(which) {
+                    if t.mode().contains(TermMode::FOCUS_IN_OUT) {
+                        t.write(if gained { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+                    }
                 }
             }
         }
     }
 
-    fn relayout(&mut self) {
-        let content = content_rect(self.size, self.show_rail);
-        self.embedded.resize(content.width, content.height, self.cell_px);
+    pub fn relayout(&mut self) {
+        let layout = self.layout();
+        self.embedded.resize(layout.content.width, layout.content.height, self.cell_px);
+        if let (Some(body), Some(t)) = (layout.side_body(), self.side.term.as_mut()) {
+            t.resize(body.width, body.height.max(1), self.cell_px);
+        }
     }
 
     fn is_prefix(key: &KeyEvent) -> bool {
@@ -660,26 +806,36 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        match self.overlay.take() {
+            Some(Overlay::Dialog(mut dialog)) => {
+                match dialog.on_key(&key) {
+                    DialogOutcome::Cancel => {}
+                    DialogOutcome::Submit => self.submit_dialog(dialog),
+                    DialogOutcome::Nothing => self.overlay = Some(Overlay::Dialog(dialog)),
+                }
+                return;
+            }
+            Some(Overlay::Menu(mut menu, target, press)) => {
+                let items = self.menu_items(&target);
+                match menu.on_key(&items, &key) {
+                    Outcome::Close => {}
+                    Outcome::Run(action) => self.run_action(action),
+                    Outcome::Nothing => self.overlay = Some(Overlay::Menu(menu, target, press)),
+                }
+                return;
+            }
+            None => {}
+        }
         if self.prefix_pending {
             self.prefix_pending = false;
             if Self::is_prefix(&key) {
-                self.embedded.write(vec![0x1d]);
+                let which = self.focus;
+                if let Some(t) = self.term_mut(which) {
+                    t.write(vec![0x1d]);
+                }
                 return;
             }
-            match key.code {
-                KeyCode::Char('q') => self.quit = Some(String::new()),
-                KeyCode::Char('n') | KeyCode::Down => self.step_window(true),
-                KeyCode::Char('p') | KeyCode::Up => self.step_window(false),
-                KeyCode::Char('s') => self.step_session(true),
-                KeyCode::Char('S') => self.step_session(false),
-                KeyCode::Char('c') => self.new_window(),
-                KeyCode::Char('b') => {
-                    self.show_rail = !self.show_rail;
-                    self.relayout();
-                }
-                KeyCode::Char(d @ '1'..='9') => self.nth_window(d as usize - '1' as usize),
-                _ => {}
-            }
+            self.on_prefix_key(&key);
             return;
         }
         if Self::is_prefix(&key) {
@@ -687,170 +843,282 @@ impl App {
             self.status = None;
             return;
         }
-        if let Some(bytes) = input::key(&key, self.embedded.mode()) {
-            self.embedded.write(bytes);
+        let which = self.focus;
+        if let Some(t) = self.term_mut(which) {
+            if let Some(bytes) = input::key(&key, t.mode()) {
+                t.write(bytes);
+            }
+        }
+    }
+
+    fn on_prefix_key(&mut self, key: &KeyEvent) {
+        let current = self.current_window().map(|w| (w.session.clone(), w.id.clone()));
+        match key.code {
+            KeyCode::Char('q') => self.quit = Some(String::new()),
+            KeyCode::Char('n') | KeyCode::Down => self.step_window(true),
+            KeyCode::Char('p') | KeyCode::Up => self.step_window(false),
+            KeyCode::Char('s') => self.step_session(true),
+            KeyCode::Char('S') => self.step_session(false),
+            KeyCode::Char('c') => {
+                if let Some(session) = self.current_session() {
+                    self.run_action(Action::NewWindow { session });
+                }
+            }
+            KeyCode::Char('b') => {
+                self.show_rail = !self.show_rail;
+                self.relayout();
+            }
+            KeyCode::Char('g') => self.toggle_side(),
+            KeyCode::Tab | KeyCode::Char('o') => {
+                if self.side_open {
+                    self.focus = if self.focus == Focus::Tmux { Focus::Side } else { Focus::Tmux };
+                }
+            }
+            KeyCode::Char('r') => {
+                if let Some((_, window)) = current {
+                    self.run_action(Action::RenameWindow { window });
+                }
+            }
+            KeyCode::Char('h') => {
+                if let Some((session, window)) = current {
+                    self.run_action(Action::Hide { session, window });
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some((_, window)) = current {
+                    self.run_action(Action::Kill { window });
+                }
+            }
+            KeyCode::Char('m') => {
+                // The current window's menu, from the keyboard, at its row.
+                if let Some((session, window)) = current {
+                    let row = self.rows.iter().position(|r| *r == Row::Window(session.clone(), window.clone()));
+                    let y = row.map(|r| (r as u16).saturating_sub(self.rail_scroll)).unwrap_or(2);
+                    let mut menu = Menu::new(Position { x: 4, y });
+                    let target = MenuFor::Window { session, window };
+                    let items = self.menu_items(&target);
+                    menu.on_key(&items, &KeyEvent::from(KeyCode::Down));
+                    self.overlay = Some(Overlay::Menu(menu, target, None));
+                }
+            }
+            KeyCode::Char(d @ '1'..='9') => self.nth_window(d as usize - '1' as usize),
+            _ => {}
         }
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
-        let content = content_rect(self.size, self.show_rail);
-        let in_content = mouse.column >= content.x;
-        let is_press = matches!(mouse.kind, MouseEventKind::Down(_));
-        if is_press {
-            self.content_press = in_content;
+        let at = Position { x: mouse.column, y: mouse.row };
+        let screen = Rect { x: 0, y: 0, width: self.size.0, height: self.size.1 };
+        if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
+            self.hover = Some(at);
         }
-        let to_content = if is_press || matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight) {
-            in_content
-        } else {
-            self.content_press
-        };
-        if matches!(mouse.kind, MouseEventKind::Up(_)) {
-            self.content_press = false;
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.status = None;
         }
 
-        if to_content {
-            let col = mouse.column.saturating_sub(content.x).min(content.width - 1);
-            let row = mouse.row.min(content.height - 1);
-            let mode = self.embedded.mode();
-            if let Some(bytes) = input::mouse(mouse.kind, col, row, mouse.modifiers, mode) {
-                self.embedded.write(bytes);
-            } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
-                // No mouse reporting, but a full-screen program: the wheel
-                // becomes arrow keys, the way terminals do it.
-                let arrow: Option<&[u8]> = match mouse.kind {
-                    MouseEventKind::ScrollUp => Some(if mode.contains(TermMode::APP_CURSOR) { b"\x1bOA" } else { b"\x1b[A" }),
-                    MouseEventKind::ScrollDown => Some(if mode.contains(TermMode::APP_CURSOR) { b"\x1bOB" } else { b"\x1b[B" }),
-                    _ => None,
-                };
-                if let Some(arrow) = arrow {
-                    self.embedded.write(arrow.repeat(3));
+        // A dialog takes every click; a menu takes every click and, outside
+        // it, the click only closes it.
+        match self.overlay.take() {
+            Some(Overlay::Dialog(mut dialog)) => {
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                    match dialog.on_click(screen, at) {
+                        DialogOutcome::Cancel => return,
+                        DialogOutcome::Submit => return self.submit_dialog(dialog),
+                        DialogOutcome::Nothing => {}
+                    }
                 }
+                self.overlay = Some(Overlay::Dialog(dialog));
+                return;
             }
-            return;
+            Some(Overlay::Menu(mut menu, target, press)) => {
+                let items = self.menu_items(&target);
+                match mouse.kind {
+                    MouseEventKind::Moved | MouseEventKind::Drag(_) => menu.on_move(&items, screen, at),
+                    MouseEventKind::Down(_) if !menu.contains(&items, screen, at) => return,
+                    MouseEventKind::Up(_) if press == Some(at) => {}
+                    MouseEventKind::Up(_) => match menu.on_click(&items, screen, at) {
+                        Outcome::Run(action) => return self.run_action(action),
+                        Outcome::Close => return,
+                        Outcome::Nothing => {}
+                    },
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Menu(menu, target, press));
+                return;
+            }
+            None => {}
         }
 
-        let row = (mouse.row + self.rail_scroll) as usize;
-        match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => self.press_row = Some(row),
-            MouseEventKind::Up(MouseButton::Left) => {
-                if self.press_row.take() == Some(row) {
-                    self.click_row(row, mouse.column);
+        let layout = self.layout();
+        // A held button keeps going where it started.
+        match self.drag.clone() {
+            Drag::RailEdge => {
+                if let MouseEventKind::Drag(_) = mouse.kind {
+                    self.rail_width = mouse.column.max(18);
+                    self.relayout();
                 }
+                if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
             }
-            MouseEventKind::ScrollUp => self.rail_scroll = self.rail_scroll.saturating_sub(1),
-            MouseEventKind::ScrollDown => {
-                let max = (self.rows.len() as u16).saturating_sub(self.size.1.saturating_sub(2));
-                self.rail_scroll = (self.rail_scroll + 1).min(max);
+            Drag::SideEdge => {
+                if let MouseEventKind::Drag(_) = mouse.kind {
+                    self.side_width = self.size.0.saturating_sub(mouse.column + 1).max(24);
+                    self.relayout();
+                }
+                if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
+            }
+            Drag::Content if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                self.mouse_to_term(Focus::Tmux, layout.content, mouse);
+                if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
+            }
+            Drag::Side if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                if let Some(body) = layout.side_body() {
+                    self.mouse_to_term(Focus::Side, body, mouse);
+                }
+                if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
+            }
+            Drag::Window { .. } if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                return self.rail_mouse(mouse, &layout);
             }
             _ => {}
+        }
+
+        let on_rail_edge = layout.rail.is_some_and(|r| mouse.column == r.right());
+        let on_side_edge = layout.side.is_some_and(|s| mouse.column + 1 == s.x);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) && (on_rail_edge || on_side_edge) {
+            self.drag = if on_rail_edge { Drag::RailEdge } else { Drag::SideEdge };
+            return;
+        }
+        if layout.rail.is_some_and(|r| r.contains(at)) {
+            return self.rail_mouse(mouse, &layout);
+        }
+        if let Some(side) = layout.side.filter(|s| s.contains(at)) {
+            return self.side_mouse(mouse, side, &layout);
+        }
+        if layout.content.contains(at) {
+            if let MouseEventKind::Down(_) = mouse.kind {
+                self.focus = Focus::Tmux;
+                self.drag = Drag::Content;
+            }
+            self.mouse_to_term(Focus::Tmux, layout.content, mouse);
         }
     }
 
-    fn click_row(&mut self, row: usize, column: u16) {
-        match self.rows.get(row).cloned() {
-            Some(Row::Session(id)) => {
-                // The arrow folds and unfolds; the name opens the session.
-                if column < 3 {
-                    if !self.collapsed.remove(&id) {
-                        self.collapsed.insert(id);
-                    }
-                } else {
-                    self.select(&id, None);
-                }
+    /// A mouse event inside one of the embedded terminals, in its own
+    /// coordinates, encoded the way the program in it asked for.
+    pub fn mouse_to_term(&mut self, which: Focus, area: Rect, mouse: MouseEvent) {
+        let col = mouse.column.saturating_sub(area.x).min(area.width.saturating_sub(1));
+        let row = mouse.row.saturating_sub(area.y).min(area.height.saturating_sub(1));
+        let Some(t) = self.term_mut(which) else { return };
+        let mode = t.mode();
+        if let Some(bytes) = input::mouse(mouse.kind, col, row, mouse.modifiers, mode) {
+            t.write(bytes);
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            // No mouse reporting, but a full-screen program: the wheel
+            // becomes arrow keys, the way terminals do it.
+            let app = mode.contains(TermMode::APP_CURSOR);
+            let arrow: Option<&[u8]> = match mouse.kind {
+                MouseEventKind::ScrollUp => Some(if app { b"\x1bOA" } else { b"\x1b[A" }),
+                MouseEventKind::ScrollDown => Some(if app { b"\x1bOB" } else { b"\x1b[B" }),
+                _ => None,
+            };
+            if let Some(arrow) = arrow {
+                t.write(arrow.repeat(3));
             }
-            Some(Row::Window(session, window)) => self.select(&session, Some(&window)),
-            _ => {}
         }
     }
 
     // MARK: drawing
 
-    fn build_rows(&self) -> Vec<(Row, Line<'static>)> {
-        let current_session = self.current_session();
-        let current_window = self.current_window().map(|w| w.id.clone());
-        let mut rows = vec![
-            (Row::Title, Line::from(Span::styled(" Attaché", Style::new().add_modifier(Modifier::BOLD)))),
-            (Row::Blank, Line::default()),
-        ];
-        for session in &self.sessions {
-            let is_current = current_session.as_deref() == Some(&session.id);
-            let folded = self.collapsed.contains(&session.id);
-            let arrow = if folded { "▸" } else { "▾" };
-            let style = if is_current {
-                Style::new().add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().add_modifier(Modifier::BOLD).fg(Color::Indexed(8))
-            };
-            rows.push((
-                Row::Session(session.id.clone()),
-                Line::from(vec![Span::raw(format!(" {arrow} ")), Span::styled(session.name.clone(), style)]),
-            ));
-            if folded {
-                continue;
-            }
-            for window in self.windows.iter().filter(|w| w.session == session.id) {
-                let selected = is_current && current_window.as_deref() == Some(&window.id);
-                let marker = if window.active && !is_current { "·" } else { " " };
-                let text = format!("  {marker}{:>2} {}", window.index, window.name);
-                let style = if selected { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
-                // Padded so the highlight runs to the rail's edge.
-                let width = RAIL_WIDTH as usize;
-                let padded = format!("{text:<width$}");
-                rows.push((Row::Window(session.id.clone(), window.id.clone()), Line::from(Span::styled(padded, style))));
-            }
-        }
-        rows
-    }
-
-    fn draw(&mut self, terminal: &mut Screen) {
-        let rows = self.build_rows();
-        self.rows = rows.iter().map(|(r, _)| r.clone()).collect();
-        let lines: Vec<Line> = rows.into_iter().map(|(_, l)| l).collect();
-        let show_rail = self.show_rail;
-        let truecolor = self.outer.truecolor;
-        let footer = if self.prefix_pending {
-            Line::from(Span::styled(" ^] n p 1-9 s c b q", Style::new().add_modifier(Modifier::REVERSED)))
-        } else if let Some(status) = &self.status {
-            Line::from(Span::styled(format!(" {status}"), Style::new().fg(Color::Indexed(1))))
-        } else {
-            Line::from(Span::styled(" ^] for commands", Style::new().fg(Color::Indexed(8))))
-        };
-        let rail_scroll = self.rail_scroll;
-        let term = self.embedded.term.clone();
-        let _ = terminal.draw(|frame: &mut Frame| {
+    fn draw(&mut self, screen: &mut Screen) {
+        self.rows = self.build_rows().into_iter().map(|(r, _)| r).collect();
+        let layout = self.layout();
+        let mut cursor: Option<Position> = None;
+        let mut frame_result = None;
+        let _ = screen.draw(|frame: &mut Frame| {
             let area = frame.area();
-            let rail = rail_width(area.width, show_rail);
-            let content = content_rect((area.width, area.height), show_rail);
-            if rail > 0 {
-                let list = Rect { x: 0, y: 0, width: rail, height: area.height.saturating_sub(1) };
-                frame.render_widget(Paragraph::new(lines).scroll((rail_scroll, 0)), list);
-                let foot = Rect { x: 0, y: area.height.saturating_sub(1), width: rail, height: 1 };
-                frame.render_widget(Paragraph::new(footer), foot);
-                let buf = frame.buffer_mut();
+            let buf = frame.buffer_mut();
+            let dim = Color::Indexed(240);
+            let lit = Color::Indexed(67);
+            if let Some(rail) = layout.rail {
+                self.draw_rail(buf, rail);
                 for y in 0..area.height {
-                    if let Some(cell) = buf.cell_mut((rail, y)) {
-                        cell.set_symbol("│").set_fg(Color::Indexed(8));
+                    if let Some(cell) = buf.cell_mut((rail.right(), y)) {
+                        cell.set_symbol("│").set_fg(dim);
                     }
                 }
             }
-            let term = term.lock();
-            if let Some(position) = embed::draw(&term, frame.buffer_mut(), content, truecolor) {
+            if let Some(side) = layout.side {
+                let edge = if self.focus == Focus::Side { lit } else { dim };
+                for y in 0..area.height {
+                    if let Some(cell) = buf.cell_mut((side.x - 1, y)) {
+                        cell.set_symbol("│").set_fg(edge);
+                    }
+                }
+                cursor = self.draw_side(buf, side, layout.side_body().unwrap());
+            }
+            {
+                let term = self.embedded.term.lock();
+                let at = embed::draw(&term, buf, layout.content, self.outer.truecolor);
+                if self.focus == Focus::Tmux {
+                    cursor = at;
+                }
+            }
+            if self.focus == Focus::Side && layout.side.is_none() {
+                cursor = None;
+            }
+            let screen_rect = area;
+            match &self.overlay {
+                Some(Overlay::Menu(menu, target, _)) => {
+                    let items = self.menu_items(target);
+                    menu.draw(&items, buf, screen_rect);
+                    cursor = None;
+                }
+                Some(Overlay::Dialog(dialog)) => cursor = dialog.draw(buf, screen_rect),
+                None => {
+                    if let Some(hover) = self.hover {
+                        let lines = self.tooltip_at(hover, &layout);
+                        if !lines.is_empty() {
+                            overlay::draw_tooltip(buf, screen_rect, hover, &lines);
+                        }
+                    }
+                }
+            }
+            if let Some(position) = cursor {
                 frame.set_cursor_position(position);
             }
+            frame_result = Some(());
         });
-        // The cursor's shape is tmux's choice, passed on as tmux made it.
-        let style = self.embedded.term.lock().cursor_style();
-        if self.cursor_style != Some(style) {
-            self.cursor_style = Some(style);
-            let shape = match (style.shape, style.blinking) {
-                (CursorShape::Underline, true) => cursor::SetCursorStyle::BlinkingUnderScore,
-                (CursorShape::Underline, false) => cursor::SetCursorStyle::SteadyUnderScore,
-                (CursorShape::Beam, true) => cursor::SetCursorStyle::BlinkingBar,
-                (CursorShape::Beam, false) => cursor::SetCursorStyle::SteadyBar,
-                (_, true) => cursor::SetCursorStyle::BlinkingBlock,
-                (_, false) => cursor::SetCursorStyle::SteadyBlock,
-            };
-            let _ = execute!(std::io::stdout(), shape);
+        // The cursor's shape is the focused program's choice, passed on as
+        // it made it.
+        let style = match self.focus {
+            Focus::Side => self.side.term.as_ref().map(|t| t.term.lock().cursor_style()),
+            Focus::Tmux => Some(self.embedded.term.lock().cursor_style()),
+        };
+        if let Some(style) = style {
+            if self.cursor_style != Some(style) {
+                self.cursor_style = Some(style);
+                let shape = match (style.shape, style.blinking) {
+                    (CursorShape::Underline, true) => cursor::SetCursorStyle::BlinkingUnderScore,
+                    (CursorShape::Underline, false) => cursor::SetCursorStyle::SteadyUnderScore,
+                    (CursorShape::Beam, true) => cursor::SetCursorStyle::BlinkingBar,
+                    (CursorShape::Beam, false) => cursor::SetCursorStyle::SteadyBar,
+                    (_, true) => cursor::SetCursorStyle::BlinkingBlock,
+                    (_, false) => cursor::SetCursorStyle::SteadyBlock,
+                };
+                let _ = execute!(std::io::stdout(), shape);
+            }
         }
         if !self.passthrough.is_empty() {
             let mut out = std::io::stdout();

@@ -82,9 +82,29 @@ pub struct Embedded {
 }
 
 impl Embedded {
+    /// `tmux attach -t <session>` on a pty of its own.
     pub fn spawn(
         tmux: &Tmux,
         session: &str,
+        cols: u16,
+        lines: u16,
+        cell: (u16, u16),
+        generation: u64,
+        events: Sender<AppEvent>,
+    ) -> std::io::Result<Embedded> {
+        let program = tmux.bin.to_string_lossy().into_owned();
+        let args = tmux.args(&["attach-session", "-t", session]);
+        Self::spawn_program(program, args, None, cols, lines, cell, generation, events)
+    }
+
+    /// Any program on a pty of its own — the Git tool's lazygit, which is
+    /// this program's child and not tmux's, so it never shows up in another
+    /// client's session list and ends when attache does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_program(
+        program: String,
+        args: Vec<String>,
+        cwd: Option<std::path::PathBuf>,
         cols: u16,
         lines: u16,
         cell: (u16, u16),
@@ -96,12 +116,8 @@ impl Embedded {
         // What the emulator actually is. tmux picks its output from this.
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
-        let shell = tty::Shell::new(
-            tmux.bin.to_string_lossy().into_owned(),
-            tmux.args(&["attach-session", "-t", session]),
-        );
-        let options =
-            tty::Options { shell: Some(shell), working_directory: None, drain_on_exit: false, env };
+        let shell = tty::Shell::new(program, args);
+        let options = tty::Options { shell: Some(shell), working_directory: cwd, drain_on_exit: false, env };
         let pty = tty::new(&options, window_size(cols, lines, cell), 0)?;
         let pid = pty.child().id();
 

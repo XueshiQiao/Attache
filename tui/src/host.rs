@@ -1,0 +1,320 @@
+//! What attache-cli knows about this host: window tags, saved projects and
+//! the AI subscriptions' usage. Nothing about any of them is worked out or
+//! kept here — the lists are a cache of attache-cli's last answer, and every
+//! change is a command to attache-cli (protocol in `cli/README.md`).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::Sender;
+
+use serde_json::Value;
+
+use crate::AppEvent;
+
+/// attache-cli where the desktop app installs it. Started by its full path
+/// like every program here.
+pub fn locate_cli() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/attache-cli");
+    path.is_file().then_some(path)
+}
+
+/// What a finished attache-cli call was for, so its answer can be applied.
+#[derive(Debug, Clone)]
+pub enum Request {
+    Tags,
+    Projects,
+    ProjectDraft { window: String },
+    ProjectSave,
+    ProjectRemove,
+    ProjectOpen { session: String },
+    /// A new tag; when made from a window's menu, it goes on that window too.
+    TagSave { put_on: Option<String> },
+    TagRemove,
+}
+
+#[derive(Clone)]
+pub struct Cli {
+    pub path: PathBuf,
+    /// `ATTACHE_TMUX_SOCKET`: the `-L` name attache itself was given, so
+    /// attache-cli talks to the same tmux server — a test server stays a
+    /// test server all the way down.
+    pub socket: Option<String>,
+}
+
+impl Cli {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.path);
+        if let Some(socket) = &self.socket {
+            command.env("ATTACHE_TMUX_SOCKET", socket);
+        }
+        command.stdin(Stdio::null());
+        command
+    }
+
+    /// Run one command on a thread of its own and hand back its output
+    /// lines. Started only by something the person did, or by tmux saying a
+    /// list changed — never on a timer.
+    pub fn run(&self, args: Vec<String>, request: Request, events: Sender<AppEvent>) {
+        let mut command = self.command();
+        command.args(&args);
+        std::thread::spawn(move || {
+            let result = match command.stderr(Stdio::piped()).output() {
+                Ok(out) => {
+                    let lines: Vec<String> =
+                        String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+                    if out.status.success() || !lines.is_empty() {
+                        Ok(lines)
+                    } else {
+                        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                    }
+                }
+                Err(e) => Err(format!("could not start attache-cli: {e}")),
+            };
+            let _ = events.send(AppEvent::Cli(request, result));
+        });
+    }
+
+    /// `usage --watch`: one long-lived child that pushes a line whenever the
+    /// usage changes. attache-cli asks the desktop app for fresh numbers
+    /// itself (every 5 minutes, over a Unix socket — no process); nothing
+    /// here asks again.
+    pub fn watch_usage(&self, events: Sender<AppEvent>) -> Option<std::process::Child> {
+        let mut child = self
+            .command()
+            .args(["usage", "--watch"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if events.send(AppEvent::Usage(line)).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(child)
+    }
+}
+
+pub fn b64(text: &str) -> String {
+    crate::outer::base64(text.as_bytes())
+}
+
+/// attache-cli's `safe_id`: what a tag id may be, so ids joined by commas in
+/// `@attache_tags` split back into the same ids and never need quoting.
+pub fn is_safe_id(s: &str) -> bool {
+    (1..=128).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn object(line: &str) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_str::<Value>(line).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+fn text(map: &serde_json::Map<String, Value>, key: &str) -> String {
+    map.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// The first line that is a JSON object with `key` in it.
+pub fn find(lines: &[String], key: &str) -> Option<serde_json::Map<String, Value>> {
+    lines.iter().filter_map(|l| object(l)).find(|o| o.contains_key(key))
+}
+
+// MARK: tags
+
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+pub const TAG_COLORS: [&str; 9] = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
+
+pub fn parse_tags(lines: &[String]) -> Option<Vec<Tag>> {
+    let object = find(lines, "tags")?;
+    let list = object.get("tags")?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|t| {
+                let t = t.as_object()?;
+                let id = text(t, "id");
+                is_safe_id(&id).then(|| Tag { id, name: printable(&text(t, "name")), color: text(t, "color") })
+            })
+            .collect(),
+    )
+}
+
+/// A tag colour as a terminal colour: a 256-colour index, which every
+/// terminal here has.
+pub fn tag_color(name: &str) -> ratatui::style::Color {
+    use ratatui::style::Color::Indexed;
+    match name {
+        "red" => Indexed(167),
+        "orange" => Indexed(208),
+        "yellow" => Indexed(178),
+        "green" => Indexed(71),
+        "teal" => Indexed(37),
+        "blue" => Indexed(68),
+        "purple" => Indexed(134),
+        "pink" => Indexed(211),
+        _ => Indexed(246),
+    }
+}
+
+// MARK: projects
+
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub command: String,
+    pub exists: bool,
+}
+
+pub fn parse_projects(lines: &[String]) -> Vec<Project> {
+    lines
+        .iter()
+        .filter_map(|l| object(l))
+        .filter(|o| o.contains_key("id") && o.contains_key("path"))
+        .filter_map(|o| {
+            let id = text(&o, "id");
+            is_safe_id(&id).then(|| Project {
+                id,
+                name: printable(&text(&o, "name")),
+                path: printable(&text(&o, "path")),
+                command: printable(&text(&o, "command")),
+                exists: o.get("exists").and_then(Value::as_bool).unwrap_or(true),
+            })
+        })
+        .collect()
+}
+
+pub struct Draft {
+    pub name: String,
+    pub path: String,
+    pub command: String,
+}
+
+pub fn parse_draft(lines: &[String]) -> Result<Draft, String> {
+    let o = find(lines, "draft").ok_or("attache-cli gave no draft")?;
+    if o.get("draft").and_then(Value::as_bool) != Some(true) {
+        return Err(text(&o, "why"));
+    }
+    Ok(Draft { name: text(&o, "name"), path: text(&o, "path"), command: text(&o, "command") })
+}
+
+/// `{"saved":false,"why":…}`, `{"removed":false,…}`, `{"opened":false,…}`:
+/// the reason, or None when it worked.
+pub fn refusal(lines: &[String], key: &str) -> Option<String> {
+    match find(lines, key) {
+        Some(o) if o.get(key).and_then(Value::as_bool) == Some(true) => None,
+        Some(o) => Some(text(&o, "why")).filter(|w| !w.is_empty()).or(Some(format!("{key}: false"))),
+        None => Some(format!("attache-cli did not answer with {key:?}")),
+    }
+}
+
+// MARK: usage
+
+#[derive(Clone, Debug)]
+pub struct UsageWindow {
+    pub title: String,
+    pub group: Option<String>,
+    pub kind: String,
+    pub used: f64,
+    pub resets_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProviderUsage {
+    pub provider: String,
+    pub plan: Option<String>,
+    pub windows: Vec<UsageWindow>,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Usage {
+    /// `ok`, `not_running` (the desktop app is not listening), `failed`,
+    /// `unsupported`; None until attache-cli said.
+    pub desktop: Option<(String, String)>,
+    pub providers: BTreeMap<String, ProviderUsage>,
+}
+
+impl Usage {
+    pub fn apply(&mut self, line: &str) {
+        let Some(o) = object(line) else { return };
+        match o.get("t").and_then(Value::as_str) {
+            Some("usage_desktop") => self.desktop = Some((text(&o, "state"), text(&o, "why"))),
+            Some("usage") => {
+                let provider = text(&o, "provider");
+                let windows = o
+                    .get("windows")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|w| {
+                                let w = w.as_object()?;
+                                Some(UsageWindow {
+                                    title: text(w, "title"),
+                                    group: w.get("group").and_then(Value::as_str).map(str::to_string),
+                                    kind: text(w, "kind"),
+                                    used: w.get("used_percent").and_then(Value::as_f64)?,
+                                    resets_at: w.get("resets_at").and_then(Value::as_i64).unwrap_or(0),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let error = o.get("error").and_then(Value::as_str).map(str::to_string);
+                let plan = o.get("plan").and_then(Value::as_str).map(str::to_string);
+                self.providers.insert(provider.clone(), ProviderUsage { provider, plan, windows, error });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The name a provider row goes by: its group when it has one (Antigravity
+/// reports Gemini and Claude/GPT as groups), otherwise the provider.
+pub fn provider_label(provider: &str) -> &str {
+    match provider {
+        "claude" => "Claude",
+        "antigravity" => "Gemini",
+        "grok" => "Grok",
+        other => other,
+    }
+}
+
+/// "3h12m", "4d", "now" — how long until `at`.
+pub fn until(at: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let s = at - now;
+    if s <= 0 {
+        "now".into()
+    } else if s < 3600 {
+        format!("{}m", s / 60)
+    } else if s < 86_400 {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    } else {
+        format!("{}d{}h", s / 86_400, (s % 86_400) / 3600)
+    }
+}
+
+fn printable(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}

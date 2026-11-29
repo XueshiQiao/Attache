@@ -1,0 +1,710 @@
+//! What is drawn over everything else: a context menu with submenus, a
+//! confirmation, a form, a tooltip. All of it is cells this program paints;
+//! none of it is tmux's, so none of it is sent anywhere until the person
+//! chooses something.
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::Action;
+
+const BORDER: Color = Color::Indexed(244);
+
+// MARK: menu
+
+#[derive(Clone, Default)]
+pub struct MenuItem {
+    pub label: String,
+    /// Coloured dots after the label (a window's tags).
+    pub dots: Vec<Color>,
+    /// A ● in this colour before the label (a tag in a list of tags).
+    pub swatch: Option<Color>,
+    /// Some(true) draws a tick; Some(false) leaves the room for one.
+    pub check: Option<bool>,
+    pub enabled: bool,
+    pub action: Option<Action>,
+    pub sub: Vec<MenuItem>,
+    pub separator: bool,
+    /// Dim text after the label.
+    pub hint: Option<String>,
+}
+
+impl MenuItem {
+    pub fn action(label: impl Into<String>, action: Action) -> Self {
+        MenuItem { label: label.into(), enabled: true, action: Some(action), ..Default::default() }
+    }
+    pub fn submenu(label: impl Into<String>, sub: Vec<MenuItem>) -> Self {
+        MenuItem { label: label.into(), enabled: true, sub, ..Default::default() }
+    }
+    pub fn disabled(label: impl Into<String>) -> Self {
+        MenuItem { label: label.into(), enabled: false, ..Default::default() }
+    }
+    pub fn separator() -> Self {
+        MenuItem { separator: true, ..Default::default() }
+    }
+    fn selectable(&self) -> bool {
+        !self.separator && self.enabled
+    }
+}
+
+pub enum Outcome {
+    Nothing,
+    Close,
+    Run(Action),
+}
+
+/// An open menu: where it was opened, which submenus are open along the way,
+/// and which item is under the pointer or the arrow keys in each. The items
+/// themselves are built afresh from current data on every frame, so a list
+/// that arrives while the menu is open (projects, tags) shows up in it.
+pub struct Menu {
+    pub anchor: Position,
+    /// The index of the open submenu's item at each level.
+    open: Vec<usize>,
+    /// The highlighted item at each level, `open.len() + 1` long.
+    hover: Vec<Option<usize>>,
+}
+
+struct MenuBox {
+    rect: Rect,
+    level: usize,
+}
+
+impl Menu {
+    pub fn new(anchor: Position) -> Menu {
+        Menu { anchor, open: Vec::new(), hover: vec![None] }
+    }
+
+    /// The items of each open level, root first.
+    fn levels<'a>(&self, root: &'a [MenuItem]) -> Vec<&'a [MenuItem]> {
+        let mut out = vec![root];
+        let mut current = root;
+        for &i in &self.open {
+            match current.get(i) {
+                Some(item) if !item.sub.is_empty() => {
+                    current = &item.sub;
+                    out.push(current);
+                }
+                _ => break,
+            }
+        }
+        out
+    }
+
+    fn layout(&self, root: &[MenuItem], screen: Rect) -> Vec<MenuBox> {
+        let mut boxes = Vec::new();
+        let levels = self.levels(root);
+        let mut x = self.anchor.x;
+        let mut y = self.anchor.y;
+        for (level, items) in levels.iter().enumerate() {
+            let width = (items.iter().map(item_width).max().unwrap_or(10) + 2).min(screen.width);
+            let height = (items.len() as u16 + 2).min(screen.height);
+            if level > 0 {
+                let parent: &MenuBox = &boxes[level - 1];
+                let row = self.open[level - 1] as u16;
+                // To the right of the parent, or to its left when there is
+                // no room.
+                x = if parent.rect.right() + width <= screen.right() {
+                    parent.rect.right()
+                } else {
+                    parent.rect.x.saturating_sub(width)
+                };
+                y = parent.rect.y + row;
+            }
+            let x0 = x.min(screen.right().saturating_sub(width));
+            let y0 = y.min(screen.bottom().saturating_sub(height));
+            boxes.push(MenuBox { rect: Rect { x: x0, y: y0, width, height }, level });
+        }
+        boxes
+    }
+
+    pub fn draw(&self, root: &[MenuItem], buf: &mut Buffer, screen: Rect) {
+        let levels = self.levels(root);
+        for b in self.layout(root, screen) {
+            draw_frame(buf, b.rect, None);
+            let items = levels[b.level];
+            for (i, item) in items.iter().enumerate() {
+                let y = b.rect.y + 1 + i as u16;
+                if y >= b.rect.bottom() - 1 {
+                    break;
+                }
+                let inner = Rect { x: b.rect.x + 1, y, width: b.rect.width.saturating_sub(2), height: 1 };
+                if item.separator {
+                    for x in b.rect.x..b.rect.right() {
+                        let sym = if x == b.rect.x { "├" } else if x + 1 == b.rect.right() { "┤" } else { "─" };
+                        set(buf, x, y, sym, Style::new().fg(BORDER));
+                    }
+                    continue;
+                }
+                let lit = self.hover.get(b.level).copied().flatten() == Some(i)
+                    || self.open.get(b.level) == Some(&i);
+                let mut style = Style::new();
+                if !item.enabled {
+                    style = style.add_modifier(Modifier::DIM);
+                }
+                if lit && item.enabled {
+                    style = style.add_modifier(Modifier::REVERSED);
+                }
+                fill(buf, inner, style);
+                let mut x = inner.x + 1;
+                if let Some(checked) = item.check {
+                    put(buf, &mut x, y, inner.right(), if checked { "✓ " } else { "  " }, style);
+                }
+                if let Some(color) = item.swatch {
+                    put(buf, &mut x, y, inner.right(), "● ", style.fg(color));
+                }
+                put(buf, &mut x, y, inner.right(), &item.label, style);
+                if !item.dots.is_empty() {
+                    put(buf, &mut x, y, inner.right(), " ", style);
+                    for color in &item.dots {
+                        put(buf, &mut x, y, inner.right(), "●", style.fg(*color));
+                    }
+                }
+                if let Some(hint) = &item.hint {
+                    put(buf, &mut x, y, inner.right(), &format!("  {hint}"), style.add_modifier(Modifier::DIM));
+                }
+                if !item.sub.is_empty() && inner.width >= 2 {
+                    set(buf, inner.right() - 2, y, "▸", style);
+                }
+            }
+        }
+    }
+
+    fn hit(&self, root: &[MenuItem], screen: Rect, at: Position) -> Option<(usize, usize)> {
+        let levels = self.levels(root);
+        // Deepest first: a submenu drawn over its parent wins.
+        for b in self.layout(root, screen).iter().rev() {
+            if b.rect.contains(at) {
+                let row = at.y.checked_sub(b.rect.y + 1)? as usize;
+                return (row < levels[b.level].len()).then_some((b.level, row));
+            }
+        }
+        None
+    }
+
+    pub fn contains(&self, root: &[MenuItem], screen: Rect, at: Position) -> bool {
+        self.layout(root, screen).iter().any(|b| b.rect.contains(at))
+    }
+
+    pub fn on_move(&mut self, root: &[MenuItem], screen: Rect, at: Position) {
+        let Some((level, index)) = self.hit(root, screen, at) else { return };
+        let item = &self.levels(root)[level][index];
+        self.open.truncate(level);
+        self.hover.truncate(level + 1);
+        self.hover[level] = Some(index);
+        if item.enabled && !item.sub.is_empty() {
+            self.open.push(index);
+            self.hover.push(None);
+        }
+    }
+
+    pub fn on_click(&mut self, root: &[MenuItem], screen: Rect, at: Position) -> Outcome {
+        let Some((level, index)) = self.hit(root, screen, at) else { return Outcome::Close };
+        let item = self.levels(root)[level][index].clone();
+        if !item.selectable() {
+            return Outcome::Nothing;
+        }
+        if let Some(action) = item.action {
+            return Outcome::Run(action);
+        }
+        self.on_move(root, screen, at);
+        Outcome::Nothing
+    }
+
+    pub fn on_key(&mut self, root: &[MenuItem], key: &KeyEvent) -> Outcome {
+        let levels = self.levels(root);
+        let level = levels.len() - 1;
+        let items = levels[level];
+        let step = |from: Option<usize>, forward: bool| -> Option<usize> {
+            let n = items.len();
+            if n == 0 {
+                return None;
+            }
+            let mut i = from.unwrap_or(if forward { n - 1 } else { 0 });
+            for _ in 0..n {
+                i = if forward { (i + 1) % n } else { (i + n - 1) % n };
+                if items[i].selectable() {
+                    return Some(i);
+                }
+            }
+            None
+        };
+        match key.code {
+            KeyCode::Esc => return Outcome::Close,
+            KeyCode::Down => self.hover[level] = step(self.hover[level], true),
+            KeyCode::Up => self.hover[level] = step(self.hover[level], false),
+            KeyCode::Left if level > 0 => {
+                self.open.pop();
+                self.hover.pop();
+            }
+            KeyCode::Right | KeyCode::Enter => {
+                if let Some(i) = self.hover[level] {
+                    let item = &items[i];
+                    if !item.selectable() {
+                        return Outcome::Nothing;
+                    }
+                    if let Some(action) = item.action.clone() {
+                        if key.code == KeyCode::Enter || item.sub.is_empty() {
+                            return Outcome::Run(action);
+                        }
+                    }
+                    if !item.sub.is_empty() {
+                        self.open.push(i);
+                        let first = item.sub.iter().position(MenuItem::selectable);
+                        self.hover.push(first);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Outcome::Nothing
+    }
+}
+
+fn item_width(item: &MenuItem) -> u16 {
+    if item.separator {
+        return 4;
+    }
+    let mut w = 2 + item.label.width();
+    if item.check.is_some() {
+        w += 2;
+    }
+    if item.swatch.is_some() {
+        w += 2;
+    }
+    if !item.dots.is_empty() {
+        w += 1 + item.dots.len();
+    }
+    if let Some(hint) = &item.hint {
+        w += 2 + hint.width();
+    }
+    if !item.sub.is_empty() {
+        w += 3;
+    }
+    w as u16
+}
+
+// MARK: dialogs
+
+pub struct Field {
+    pub label: String,
+    pub text: String,
+    /// In characters, not bytes.
+    cursor: usize,
+}
+
+impl Field {
+    pub fn new(label: impl Into<String>, text: impl Into<String>) -> Field {
+        let text = text.into();
+        let cursor = text.chars().count();
+        Field { label: label.into(), text, cursor }
+    }
+
+    fn byte_at(&self, chars: usize) -> usize {
+        self.text.char_indices().nth(chars).map(|(i, _)| i).unwrap_or(self.text.len())
+    }
+
+    fn insert(&mut self, s: &str) {
+        let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+        let at = self.byte_at(self.cursor);
+        self.text.insert_str(at, &clean);
+        self.cursor += clean.chars().count();
+    }
+
+    fn edit(&mut self, key: &KeyEvent) -> bool {
+        let len = self.text.chars().count();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
+            KeyCode::Char('e') if ctrl => self.cursor = len,
+            KeyCode::Char('u') if ctrl => {
+                let at = self.byte_at(self.cursor);
+                self.text.replace_range(..at, "");
+                self.cursor = 0;
+            }
+            KeyCode::Char(c) if !ctrl => self.insert(&c.to_string()),
+            KeyCode::Backspace if self.cursor > 0 => {
+                let (a, b) = (self.byte_at(self.cursor - 1), self.byte_at(self.cursor));
+                self.text.replace_range(a..b, "");
+                self.cursor -= 1;
+            }
+            KeyCode::Delete if self.cursor < len => {
+                let (a, b) = (self.byte_at(self.cursor), self.byte_at(self.cursor + 1));
+                self.text.replace_range(a..b, "");
+            }
+            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Right => self.cursor = (self.cursor + 1).min(len),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = len,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The visible slice for a box `width` cells wide, and where the cursor
+    /// falls in it: the text scrolls so the cursor is always in view.
+    fn view(&self, width: usize) -> (String, usize) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let w = |c: &char| c.width().unwrap_or(0);
+        let mut start = 0;
+        loop {
+            let before: usize = chars[start..self.cursor].iter().map(w).sum();
+            if before < width || start >= self.cursor {
+                break;
+            }
+            start += 1;
+        }
+        let mut shown = String::new();
+        let mut used = 0;
+        for c in &chars[start..] {
+            if used + w(c) > width {
+                break;
+            }
+            used += w(c);
+            shown.push(*c);
+        }
+        let cursor = chars[start..self.cursor].iter().map(w).sum();
+        (shown, cursor)
+    }
+}
+
+pub struct Choice {
+    pub label: String,
+    pub names: Vec<String>,
+    pub selected: usize,
+    pub colors: Vec<Color>,
+}
+
+pub enum DialogOutcome {
+    Nothing,
+    Cancel,
+    Submit,
+}
+
+/// A modal box: a title, some lines, optional text fields and one choice,
+/// and two buttons — the action, named as what it does, and Cancel.
+pub struct Dialog {
+    pub title: String,
+    pub message: Vec<String>,
+    pub fields: Vec<Field>,
+    pub choice: Option<Choice>,
+    pub confirm: String,
+    /// A destructive action: the first focus is Cancel, so Return alone
+    /// never does it, and the button is drawn in red.
+    pub destructive: bool,
+    pub error: Option<String>,
+    pub purpose: crate::Purpose,
+    focus: usize,
+}
+
+struct DialogLayout {
+    rect: Rect,
+    fields: Vec<Rect>,
+    choice: Option<Rect>,
+    confirm: Rect,
+    cancel: Rect,
+}
+
+impl Dialog {
+    pub fn new(title: impl Into<String>, purpose: crate::Purpose) -> Dialog {
+        Dialog {
+            title: title.into(),
+            message: Vec::new(),
+            fields: Vec::new(),
+            choice: None,
+            confirm: "OK".into(),
+            destructive: false,
+            error: None,
+            purpose,
+            focus: 0,
+        }
+    }
+
+    /// Call after filling it in: puts the focus where it should start.
+    pub fn ready(mut self) -> Dialog {
+        self.focus = if self.destructive || (self.fields.is_empty() && self.choice.is_none()) {
+            self.cancel_index()
+        } else {
+            0
+        };
+        self
+    }
+
+    fn choice_index(&self) -> Option<usize> {
+        self.choice.as_ref().map(|_| self.fields.len())
+    }
+    fn confirm_index(&self) -> usize {
+        self.fields.len() + self.choice.is_some() as usize
+    }
+    fn cancel_index(&self) -> usize {
+        self.confirm_index() + 1
+    }
+
+    fn layout(&self, screen: Rect) -> DialogLayout {
+        let label_w = self.fields.iter().map(|f| f.label.width()).chain(self.choice.iter().map(|c| c.label.width())).max().unwrap_or(0);
+        let text_w = self.message.iter().map(|m| m.width()).max().unwrap_or(0);
+        let width = (text_w.max(self.title.width()).max(label_w + 34) + 6).max(44).min(screen.width as usize) as u16;
+        let rows = 1 + 1 + self.message.len() + if self.message.is_empty() { 0 } else { 1 }
+            + self.fields.len() + self.choice.is_some() as usize
+            + self.error.is_some() as usize + 2;
+        let height = (rows as u16 + 2).min(screen.height);
+        let rect = Rect {
+            x: screen.x + (screen.width.saturating_sub(width)) / 2,
+            y: screen.y + (screen.height.saturating_sub(height)) / 3,
+            width,
+            height,
+        };
+        let mut y = rect.y + 3 + self.message.len() as u16 + if self.message.is_empty() { 0 } else { 1 };
+        let field_x = rect.x + 3 + label_w as u16 + 2;
+        let field_w = rect.right().saturating_sub(field_x + 3);
+        let mut fields = Vec::new();
+        for _ in &self.fields {
+            fields.push(Rect { x: field_x, y, width: field_w, height: 1 });
+            y += 1;
+        }
+        let choice = self.choice.as_ref().map(|_| {
+            let r = Rect { x: field_x, y, width: field_w, height: 1 };
+            y += 1;
+            r
+        });
+        let buttons_y = rect.bottom().saturating_sub(2);
+        let cancel_w = 10;
+        let confirm_w = self.confirm.width() as u16 + 4;
+        let cancel = Rect { x: rect.right().saturating_sub(3 + cancel_w), y: buttons_y, width: cancel_w, height: 1 };
+        let confirm = Rect { x: cancel.x.saturating_sub(confirm_w + 2), y: buttons_y, width: confirm_w, height: 1 };
+        DialogLayout { rect, fields, choice, confirm, cancel }
+    }
+
+    /// Draws the dialog; returns where the text cursor goes when a field has
+    /// the focus — the input method draws its candidates there.
+    pub fn draw(&self, buf: &mut Buffer, screen: Rect) -> Option<Position> {
+        let l = self.layout(screen);
+        draw_frame(buf, l.rect, Some(&self.title));
+        let mut y = l.rect.y + 2;
+        for line in &self.message {
+            let mut x = l.rect.x + 3;
+            put(buf, &mut x, y, l.rect.right() - 2, line, Style::new());
+            y += 1;
+        }
+        let mut cursor = None;
+        for (i, (field, r)) in self.fields.iter().zip(&l.fields).enumerate() {
+            let mut x = l.rect.x + 3;
+            put(buf, &mut x, r.y, r.x, &field.label, Style::new().add_modifier(Modifier::DIM));
+            let focused = self.focus == i;
+            let style = Style::new().add_modifier(Modifier::UNDERLINED);
+            fill(buf, *r, style);
+            let (shown, at) = field.view(r.width.saturating_sub(1) as usize);
+            let mut x = r.x;
+            put(buf, &mut x, r.y, r.right(), &shown, style);
+            if focused {
+                cursor = Some(Position { x: r.x + at as u16, y: r.y });
+            }
+        }
+        if let (Some(choice), Some(r)) = (&self.choice, l.choice) {
+            let mut x = l.rect.x + 3;
+            put(buf, &mut x, r.y, r.x, &choice.label, Style::new().add_modifier(Modifier::DIM));
+            let focused = Some(self.focus) == self.choice_index();
+            let mut x = r.x;
+            let arrows = if focused { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
+            put(buf, &mut x, r.y, r.right(), "‹", arrows);
+            put(buf, &mut x, r.y, r.right(), " ", Style::new());
+            let color = choice.colors.get(choice.selected).copied().unwrap_or(Color::Reset);
+            put(buf, &mut x, r.y, r.right(), "● ", Style::new().fg(color));
+            put(buf, &mut x, r.y, r.right(), &choice.names[choice.selected], Style::new());
+            put(buf, &mut x, r.y, r.right(), " ", Style::new());
+            put(buf, &mut x, r.y, r.right(), "›", arrows);
+        }
+        if let Some(error) = &self.error {
+            let mut x = l.rect.x + 3;
+            let ey = l.cancel.y.saturating_sub(2);
+            put(buf, &mut x, ey, l.rect.right() - 2, error, Style::new().fg(Color::Indexed(1)));
+        }
+        let button = |buf: &mut Buffer, r: Rect, label: &str, focused: bool, danger: bool| {
+            let mut style = Style::new();
+            if danger {
+                style = style.fg(Color::Indexed(1));
+            }
+            if focused {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            let mut x = r.x;
+            put(buf, &mut x, r.y, r.right(), &format!("[ {label} ]"), style);
+        };
+        button(buf, l.confirm, &self.confirm, self.focus == self.confirm_index(), self.destructive);
+        button(buf, l.cancel, "Cancel", self.focus == self.cancel_index(), false);
+        cursor
+    }
+
+    pub fn on_key(&mut self, key: &KeyEvent) -> DialogOutcome {
+        let count = self.cancel_index() + 1;
+        match key.code {
+            KeyCode::Esc => return DialogOutcome::Cancel,
+            KeyCode::Enter => {
+                return if self.focus == self.cancel_index() {
+                    DialogOutcome::Cancel
+                } else {
+                    DialogOutcome::Submit
+                };
+            }
+            KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % count,
+            KeyCode::BackTab | KeyCode::Up => self.focus = (self.focus + count - 1) % count,
+            _ => {
+                if self.focus < self.fields.len() {
+                    if self.fields[self.focus].edit(key) {
+                        self.error = None;
+                    }
+                } else if Some(self.focus) == self.choice_index() {
+                    let choice = self.choice.as_mut().unwrap();
+                    let n = choice.names.len();
+                    match key.code {
+                        KeyCode::Left => choice.selected = (choice.selected + n - 1) % n,
+                        KeyCode::Right | KeyCode::Char(' ') => choice.selected = (choice.selected + 1) % n,
+                        _ => {}
+                    }
+                } else if matches!(key.code, KeyCode::Left | KeyCode::Right) {
+                    self.focus = if self.focus == self.confirm_index() { self.cancel_index() } else { self.confirm_index() };
+                }
+            }
+        }
+        DialogOutcome::Nothing
+    }
+
+    pub fn on_paste(&mut self, text: &str) {
+        if let Some(field) = self.fields.get_mut(self.focus) {
+            field.insert(&text.replace(['\r', '\n'], " "));
+        }
+    }
+
+    pub fn on_click(&mut self, screen: Rect, at: Position) -> DialogOutcome {
+        let l = self.layout(screen);
+        if l.confirm.contains(at) {
+            return DialogOutcome::Submit;
+        }
+        if l.cancel.contains(at) {
+            return DialogOutcome::Cancel;
+        }
+        for (i, r) in l.fields.iter().enumerate() {
+            if r.contains(at) {
+                self.focus = i;
+                let field = &mut self.fields[i];
+                let (_, _) = field.view(r.width as usize);
+                // Put the cursor at the clicked cell, counting widths.
+                let mut cells = 0;
+                let mut idx = 0;
+                for c in field.text.chars() {
+                    if r.x + cells as u16 >= at.x {
+                        break;
+                    }
+                    cells += c.width().unwrap_or(0);
+                    idx += 1;
+                }
+                field.cursor = idx;
+            }
+        }
+        if let (Some(r), Some(i)) = (l.choice, self.choice_index()) {
+            if r.contains(at) {
+                self.focus = i;
+                let choice = self.choice.as_mut().unwrap();
+                let n = choice.names.len();
+                choice.selected = if at.x <= r.x + 1 { (choice.selected + n - 1) % n } else { (choice.selected + 1) % n };
+            }
+        }
+        DialogOutcome::Nothing
+    }
+
+    pub fn field(&self, i: usize) -> &str {
+        self.fields.get(i).map(|f| f.text.trim()).unwrap_or("")
+    }
+
+    pub fn chosen(&self) -> Option<&str> {
+        self.choice.as_ref().map(|c| c.names[c.selected].as_str())
+    }
+}
+
+// MARK: tooltip
+
+pub fn draw_tooltip(buf: &mut Buffer, screen: Rect, at: Position, lines: &[(String, Style)]) {
+    let width = (lines.iter().map(|(t, _)| t.width()).max().unwrap_or(0) as u16 + 4).min(screen.width);
+    let height = (lines.len() as u16 + 2).min(screen.height);
+    let x = (at.x + 2).min(screen.right().saturating_sub(width));
+    let y = if at.y + 1 + height <= screen.bottom() { at.y + 1 } else { at.y.saturating_sub(height) };
+    let rect = Rect { x, y, width, height };
+    draw_frame(buf, rect, None);
+    for (i, (text, style)) in lines.iter().enumerate() {
+        let row = rect.y + 1 + i as u16;
+        if row >= rect.bottom() - 1 {
+            break;
+        }
+        let mut cx = rect.x + 2;
+        put(buf, &mut cx, row, rect.right() - 1, text, *style);
+    }
+}
+
+// MARK: drawing helpers
+
+fn set(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
+    if let Some(cell) = buf.cell_mut((x, y)) {
+        cell.set_symbol(symbol).set_style(style);
+    }
+}
+
+fn fill(buf: &mut Buffer, r: Rect, style: Style) {
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.reset();
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
+fn draw_frame(buf: &mut Buffer, r: Rect, title: Option<&str>) {
+    if r.width < 2 || r.height < 2 {
+        return;
+    }
+    fill(buf, r, Style::new());
+    let b = Style::new().fg(BORDER);
+    for x in r.x..r.right() {
+        set(buf, x, r.y, "─", b);
+        set(buf, x, r.bottom() - 1, "─", b);
+    }
+    for y in r.y..r.bottom() {
+        set(buf, r.x, y, "│", b);
+        set(buf, r.right() - 1, y, "│", b);
+    }
+    set(buf, r.x, r.y, "╭", b);
+    set(buf, r.right() - 1, r.y, "╮", b);
+    set(buf, r.x, r.bottom() - 1, "╰", b);
+    set(buf, r.right() - 1, r.bottom() - 1, "╯", b);
+    if let Some(title) = title {
+        let mut x = r.x + 2;
+        put(buf, &mut x, r.y, r.right() - 2, &format!(" {title} "), Style::new().add_modifier(Modifier::BOLD));
+    }
+}
+
+/// Write `text` on row `y` from `*x`, stopping before `limit`, and move
+/// `*x` past it. A zero-width character joins the cell before it.
+pub fn put(buf: &mut Buffer, x: &mut u16, y: u16, limit: u16, text: &str, style: Style) {
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0) as u16;
+        if w == 0 {
+            if let Some(cell) = buf.cell_mut((x.saturating_sub(1), y)) {
+                let mut s = cell.symbol().to_string();
+                s.push(c);
+                cell.set_symbol(&s);
+            }
+            continue;
+        }
+        if *x + w > limit {
+            break;
+        }
+        if let Some(cell) = buf.cell_mut((*x, y)) {
+            cell.set_symbol(c.encode_utf8(&mut [0u8; 4])).set_style(style);
+        }
+        *x += w;
+    }
+}
