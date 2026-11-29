@@ -737,6 +737,18 @@ tmux -L attache-test kill-server                            # clean up
 picks the server; leaving it off any one command sends that command to the
 user's.
 
+`-f /dev/null` matters on whichever command *starts* the server, and any
+`new-session` starts one when none is running — not only the one labelled
+"create". Without it the throwaway server loads the owner's `~/.tmux.conf`,
+whose tmux-resurrect restores every saved session into it and starts a fresh
+copy of every agent in them. Happened 2026-11-29: a zsh `T="tmux -L x -f
+/dev/null"; $T …` does not word-split, so the create failed, a later bare
+`tmux -L x new-session` started the server, and ten fresh `claude`/`agy`
+processes came up inside it (killed with the server before anyone typed into
+them). Put the whole command in a function or a script, never in a variable,
+and give `-f /dev/null` to every command, so it does not matter which one
+happens to start the server.
+
 `TMUX_TMPDIR` is **not** an isolation mechanism and must not be used as one.
 Verified on tmux 3.6a: it is honoured only when `-L` is *also* given. On its
 own it is silently ignored and every command lands on the default server — so
