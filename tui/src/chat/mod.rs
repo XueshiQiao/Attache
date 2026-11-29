@@ -108,6 +108,9 @@ pub struct Page {
     pub composer: composer::Composer,
     /// A risky answer pressed once, waiting for its second press.
     pub armed: Option<(String, u32)>,
+    /// Esc pressed once on an idle page with a draft: a second Esc, with
+    /// no other key between, clears the draft. Nothing is sent either time.
+    pub esc_armed: bool,
     pub cache: view::Cache,
     /// The last frame's conversation lines, which message each came from
     /// and those messages' text, and where they were drawn: (top, left,
@@ -157,6 +160,7 @@ impl Page {
             last_height: 0,
             composer: composer::Composer::default(),
             armed: None,
+            esc_armed: false,
             cache: view::Cache::default(),
             rendered: Vec::new(),
             origins: Vec::new(),

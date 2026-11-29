@@ -1007,6 +1007,9 @@ impl App {
     pub fn chat_key(&mut self, pane: &str, key: &KeyEvent) {
         let Some(page) = self.chat.pages.get_mut(pane) else { return };
         page.notice = None;
+        if key.code != KeyCode::Esc {
+            page.esc_armed = false;
+        }
         // With text selected, Ctrl+C copies it (the draft is not cleared);
         // any other key lets the selection go.
         if page.selection.is_some_and(|(a, b)| a != b) {
@@ -1055,7 +1058,25 @@ impl App {
             return self.panel_key(pane, k);
         }
         if key.code == KeyCode::Esc {
-            return self.interrupt(pane);
+            // While the agent works, Esc stops the turn and never counts
+            // toward clearing: two Escs meant as "stop" must not also wipe
+            // the draft. On an idle page Esc is the draft's alone — none
+            // reaches the agent, where two on the idle prompt open the
+            // rewind menu.
+            if page.activity().is_some() {
+                page.esc_armed = false;
+                return self.interrupt(pane);
+            }
+            if page.composer.text.is_empty() {
+                page.esc_armed = false;
+            } else if page.esc_armed {
+                page.esc_armed = false;
+                page.composer.clear();
+            } else {
+                page.esc_armed = true;
+                page.notice = Some("Press Esc again to clear the draft".into());
+            }
+            return;
         }
         if let Edit::Send = page.composer.on_key(key) {
             self.send_message(pane);
