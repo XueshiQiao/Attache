@@ -73,6 +73,12 @@ pub enum Action {
     NewWindow { session: String },
     OpenProject { session: String, project: String },
     EditProject { project: String },
+    NewProject,
+    NewSession,
+    ShowHidden,
+    ToggleGit,
+    ShowKeys,
+    PassRightClick { col: u16, row: u16 },
     RemoveProject { project: String },
 }
 
@@ -87,12 +93,19 @@ pub enum Purpose {
     SaveProject { id: Option<String> },
     RemoveProject { project: String },
     KillWindow { window: String },
+    NewSession,
 }
 
 #[derive(Clone)]
 pub enum MenuFor {
     Window { session: String, window: String },
     Session { session: String },
+    /// A right-click on tmux itself: the current window's menu, plus a way
+    /// to hand that click back to tmux. `col`/`row` are where it was, in
+    /// the content's own cells.
+    Pane { session: String, window: String, col: u16, row: u16 },
+    /// A right-click anywhere else on the rail: making things.
+    Rail,
 }
 
 pub enum Overlay {
@@ -641,7 +654,7 @@ impl App {
                 let Some(control) = self.control.as_mut() else { return };
                 let tag = control.take_tag();
                 if !ok {
-                    if tag == Tag::Ignore {
+                    if matches!(tag, Tag::Ignore | Tag::NewSession) {
                         self.status = lines.first().map(|l| (l.clone(), true));
                     }
                     return;
@@ -658,6 +671,11 @@ impl App {
                         self.after_lists_changed();
                     }
                     Tag::Panes => self.report_pane_colours(&lines),
+                    Tag::NewSession => {
+                        if let Some(id) = lines.first().map(|l| l.trim().to_string()).filter(|id| tmux::is_id(id, '$')) {
+                            self.select(&id, None);
+                        }
+                    }
                     Tag::Ignore => {}
                 }
             }
@@ -721,6 +739,17 @@ impl App {
                 control.send(&format!("refresh-client -r \"{pane}:\\033]{code};{}\\033\\\\\"", hex(rgb)), Tag::Ignore);
             }
         }
+    }
+
+    /// The selected row's colours: the outer terminal's own, swapped.
+    pub fn highlight(&self) -> overlay::Highlight {
+        if !self.outer.answered_colours {
+            return overlay::Highlight(None);
+        }
+        let c = |rgb: alacritty_terminal::vte::ansi::Rgb| {
+            if self.outer.truecolor { Color::Rgb(rgb.r, rgb.g, rgb.b) } else { Color::Indexed(embed::nearest_256(rgb)) }
+        };
+        overlay::Highlight(Some((c(self.outer.background), c(self.outer.foreground))))
     }
 
     pub fn command(&mut self, command: String) {
@@ -829,10 +858,7 @@ impl App {
         if self.prefix_pending {
             self.prefix_pending = false;
             if Self::is_prefix(&key) {
-                let which = self.focus;
-                if let Some(t) = self.term_mut(which) {
-                    t.write(vec![0x1d]);
-                }
+                self.run_prefix_code(KeyCode::Null);
                 return;
             }
             self.on_prefix_key(&key);
@@ -848,6 +874,21 @@ impl App {
             if let Some(bytes) = input::key(&key, t.mode()) {
                 t.write(bytes);
             }
+        }
+    }
+
+    /// A key chosen in the panel by a click, or Ctrl-] twice (`Null`): a
+    /// literal Ctrl-] for the focused program.
+    fn run_prefix_code(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Null => {
+                let which = self.focus;
+                if let Some(t) = self.term_mut(which) {
+                    t.write(vec![0x1d]);
+                }
+            }
+            KeyCode::Esc => {}
+            code => self.on_prefix_key(&KeyEvent::from(code)),
         }
     }
 
@@ -918,6 +959,19 @@ impl App {
 
         // A dialog takes every click; a menu takes every click and, outside
         // it, the click only closes it.
+        if self.prefix_pending {
+            // The command-key panel is up: a click on a row is that key,
+            // a click anywhere else puts the panel away.
+            if let MouseEventKind::Down(_) = mouse.kind {
+                self.prefix_pending = false;
+                let mut scratch = ratatui::buffer::Buffer::empty(screen);
+                let hit = overlay::draw_command_keys(&mut scratch, screen).into_iter().find(|(r, _)| r.contains(at));
+                if let Some((_, code)) = hit {
+                    self.run_prefix_code(code);
+                }
+            }
+            return;
+        }
         match self.overlay.take() {
             Some(Overlay::Dialog(mut dialog)) => {
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
@@ -1007,6 +1061,24 @@ impl App {
             return self.side_mouse(mouse, side, &layout);
         }
         if layout.content.contains(at) {
+            // A plain right-click on tmux opens the current window's menu —
+            // the owner's "session" is the agent conversation in front of
+            // them, and that is where they right-click. The menu's last item
+            // gives the click back to tmux, so tmux's own menu is still one
+            // step away.
+            if mouse.kind == MouseEventKind::Down(MouseButton::Right) && mouse.modifiers.is_empty() {
+                if let Some(w) = self.current_window() {
+                    let target = MenuFor::Pane {
+                        session: w.session.clone(),
+                        window: w.id.clone(),
+                        col: mouse.column - layout.content.x,
+                        row: mouse.row - layout.content.y,
+                    };
+                    self.reload_projects();
+                    self.overlay = Some(Overlay::Menu(Menu::new(at), target, Some(at)));
+                    return;
+                }
+            }
             if let MouseEventKind::Down(_) = mouse.kind {
                 self.focus = Focus::Tmux;
                 self.drag = Drag::Content;
@@ -1082,10 +1154,14 @@ impl App {
             match &self.overlay {
                 Some(Overlay::Menu(menu, target, _)) => {
                     let items = self.menu_items(target);
-                    menu.draw(&items, buf, screen_rect);
+                    menu.draw(&items, buf, screen_rect, self.highlight());
                     cursor = None;
                 }
                 Some(Overlay::Dialog(dialog)) => cursor = dialog.draw(buf, screen_rect),
+                None if self.prefix_pending => {
+                    overlay::draw_command_keys(buf, screen_rect);
+                    cursor = None;
+                }
                 None => {
                     if let Some(hover) = self.hover {
                         let lines = self.tooltip_at(hover, &layout);

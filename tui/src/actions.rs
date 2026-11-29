@@ -22,6 +22,13 @@ impl App {
         match target {
             MenuFor::Window { session, window } => self.window_menu(session, window),
             MenuFor::Session { session } => self.session_menu(session),
+            MenuFor::Rail => self.rail_menu(),
+            MenuFor::Pane { session, window, col, row } => {
+                let mut items = self.window_menu(session, window);
+                items.push(MenuItem::separator());
+                items.push(MenuItem::action("tmux's Own Menu", Action::PassRightClick { col: *col, row: *row }));
+                items
+            }
         }
     }
 
@@ -46,6 +53,12 @@ impl App {
         // Saving is what makes killing the window safe to do, so it sits
         // above the two ways of getting rid of one.
         items.push(MenuItem::action("Save as Project…", Action::SaveProject { window: window.into() }));
+        // Also here, not only on the tmux session's row: the owner's
+        // "session" is an agent conversation — a window row — and the
+        // session row is the last place anyone looks for it. Making things
+        // (a window, a project) is only on the rail's own menu, by the
+        // owner's choice: a row's menu is about that row.
+        items.push(self.projects_submenu(session));
         items.push(MenuItem::separator());
         // Hiding sends tmux nothing; killing ends every process in the
         // window. Never adjacent, worded as what they are.
@@ -121,7 +134,15 @@ impl App {
         items
     }
 
-    fn session_menu(&self, session: &str) -> Vec<MenuItem> {
+    /// Open Project ▸: the saved projects, each opening a new window in
+    /// `session`, with Edit and Remove. Making one is New Project… on the
+    /// rail's own menu.
+    fn projects_submenu(&self, session: &str) -> MenuItem {
+        if self.cli.is_none() {
+            let mut open = MenuItem::disabled("Open Project");
+            open.hint = Some("needs attache-cli".into());
+            return open;
+        }
         let mut projects: Vec<MenuItem> = self
             .projects
             .iter()
@@ -148,18 +169,41 @@ impl App {
             .collect();
         if projects.is_empty() {
             projects.push(MenuItem::disabled("No Saved Projects"));
-            projects.push(MenuItem::disabled("Right-click a window and choose Save as Project…"));
+            projects.push(MenuItem::disabled("Save one from a window's menu, or New Project… on the rail"));
         }
-        let mut open = MenuItem::submenu("Open Project", projects);
-        if self.cli.is_none() {
-            open = MenuItem::disabled("Open Project");
-            open.hint = Some("needs attache-cli".into());
+        MenuItem::submenu("Open Project", projects)
+    }
+
+    fn rail_menu(&self) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        match self.current_session() {
+            Some(session) => {
+                items.push(MenuItem::action("New Window", Action::NewWindow { session: session.clone() }));
+                items.push(MenuItem::action("New Session…", Action::NewSession));
+                items.push(self.projects_submenu(&session));
+            }
+            None => items.push(MenuItem::action("New Session…", Action::NewSession)),
         }
+        let mut new_project = MenuItem::action("New Project…", Action::NewProject);
+        new_project.enabled = self.cli.is_some();
+        items.push(new_project);
+        items.push(MenuItem::separator());
+        let mut hidden = MenuItem::action("Show Hidden Windows", Action::ShowHidden);
+        hidden.enabled = !self.hidden.is_empty();
+        if !self.hidden.is_empty() {
+            hidden.hint = Some(self.hidden.len().to_string());
+        }
+        items.push(hidden);
+        items.push(MenuItem::action(if self.side_open { "Close Git Tool" } else { "Open Git Tool" }, Action::ToggleGit));
+        items.push(MenuItem::action("Keyboard Commands…", Action::ShowKeys));
+        items
+    }
+
+    fn session_menu(&self, session: &str) -> Vec<MenuItem> {
         vec![
             MenuItem::action("Rename…", Action::RenameSession { session: session.into() }),
             MenuItem::separator(),
-            MenuItem::action("New Window", Action::NewWindow { session: session.into() }),
-            open,
+            self.projects_submenu(session),
         ]
     }
 
@@ -274,6 +318,38 @@ impl App {
                 let Some(p) = self.projects.iter().find(|p| p.id == project).cloned() else { return };
                 self.overlay = Some(Overlay::Dialog(project_form("Edit project", Some(p.id), &p.name, &p.path, &p.command)));
             }
+            Action::PassRightClick { col, row } => {
+                // The click as tmux would have had it: press and release
+                // of the right button, where it was.
+                use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+                let mode = self.embedded.mode();
+                let press = crate::input::mouse(MouseEventKind::Down(MouseButton::Right), col, row, KeyModifiers::NONE, mode);
+                let release = crate::input::mouse(MouseEventKind::Up(MouseButton::Right), col, row, KeyModifiers::NONE, mode);
+                match (press, release) {
+                    (Some(p), Some(r)) => {
+                        self.embedded.write(p);
+                        self.embedded.write(r);
+                    }
+                    _ => self.status = Some(("tmux has its mouse off here".into(), true)),
+                }
+            }
+            Action::NewSession => {
+                let mut d = Dialog::new("New session", Purpose::NewSession);
+                d.message = vec!["Leave the name empty for tmux's own numbering.".into()];
+                d.fields.push(Field::new("Name", ""));
+                d.confirm = "Create".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::ShowHidden => {
+                self.hidden.clear();
+                self.hiding_active = None;
+            }
+            Action::ToggleGit => self.toggle_side(),
+            Action::ShowKeys => self.prefix_pending = true,
+            Action::NewProject => {
+                let home = std::env::var("HOME").unwrap_or_default();
+                self.overlay = Some(Overlay::Dialog(project_form("New project", None, "", &home, "")));
+            }
             Action::RemoveProject { project } => {
                 let Some(p) = self.projects.iter().find(|p| p.id == project) else { return };
                 let mut d = Dialog::new(format!("Remove project “{}”?", p.name), Purpose::RemoveProject { project: project.clone() });
@@ -354,6 +430,15 @@ impl App {
                 ]);
                 if let Some(cli) = self.cli.clone() {
                     cli.run(args, Request::ProjectSave, self.events.clone());
+                }
+            }
+            Purpose::NewSession => {
+                // `-P` prints the new session's id, which the reply hands to
+                // `Tag::NewSession` to switch to it. `-d` so the control
+                // client itself stays where it is.
+                let name = if name.is_empty() { String::new() } else { format!(" -s {}", quote(&name)) };
+                if let Some(control) = self.control.as_mut() {
+                    control.send(&format!("new-session -d{name} -P -F '#{{session_id}}'"), crate::control::Tag::NewSession);
                 }
             }
             Purpose::RemoveProject { project } => {

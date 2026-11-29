@@ -36,14 +36,28 @@ struct DropPlan {
     line_row: usize,
 }
 
-fn percent_color(p: f64) -> Color {
-    if p >= 80.0 {
-        Color::Indexed(167)
-    } else if p >= 50.0 {
-        Color::Indexed(178)
-    } else {
-        Color::Indexed(71)
+pub enum UsageLine {
+    Text(Vec<(String, Style)>, Option<String>),
+    Bar { label: String, short: &'static str, used: f64, elapsed: Option<f64>, provider: String },
+}
+
+impl UsageLine {
+    fn provider(&self) -> Option<&str> {
+        match self {
+            UsageLine::Text(_, about) => about.as_deref(),
+            UsageLine::Bar { provider, .. } => Some(provider),
+        }
     }
+}
+
+struct BarColors {
+    /// The provider's brand colour: the bar and the name.
+    fill: Color,
+    track: Color,
+    /// How much of the window's time has gone.
+    marker: Color,
+    /// The number's colour when the pace is a problem; None when it is not.
+    pace: Option<Color>,
 }
 
 impl App {
@@ -76,6 +90,7 @@ impl App {
     }
 
     pub fn draw_rail(&self, buf: &mut Buffer, rail: Rect) {
+        let hl = self.highlight();
         let current_session = self.current_session();
         let current_window = self.current_window().map(|w| w.id.clone());
         let list_h = self.list_height(rail);
@@ -131,7 +146,7 @@ impl App {
                     let selected = is_current && current_window.as_deref() == Some(id.as_str());
                     let mut style = Style::new().add_modifier(underline);
                     if selected {
-                        style = style.add_modifier(Modifier::REVERSED);
+                        style = hl.base(style);
                     }
                     if dragged.as_deref() == Some(id.as_str()) {
                         style = style.add_modifier(Modifier::DIM);
@@ -154,7 +169,7 @@ impl App {
                     if !dots.is_empty() {
                         let mut dx = right.saturating_sub(dots.len() as u16 + 1);
                         for color in dots {
-                            put(buf, &mut dx, y, right, "●", style.fg(color));
+                            put(buf, &mut dx, y, right, "●", hl.mark(style, color));
                         }
                     }
                 }
@@ -172,42 +187,41 @@ impl App {
             let mut x = rail.x;
             let rule: String = format!(" Usage {}", "─".repeat(rail.width as usize));
             put(buf, &mut x, top, rail.right(), &rule, Style::new().fg(DIM));
-            for (i, (spans, _)) in block.iter().enumerate() {
-                let mut x = rail.x;
-                for (text, style) in spans {
-                    put(buf, &mut x, top + 1 + i as u16, rail.right(), text, *style);
-                }
+            for (i, line) in block.iter().enumerate() {
+                self.draw_usage_line(buf, rail, top + 1 + i as u16, line);
             }
         }
 
         let foot_y = rail.bottom().saturating_sub(1);
         let mut x = rail.x;
         let (text, style) = if self.prefix_pending {
-            (" ^] n p s c r h x m g Tab b q".to_string(), Style::new().add_modifier(Modifier::REVERSED))
+            (" Ctrl-] … press a key".to_string(), Style::new().add_modifier(Modifier::REVERSED))
         } else if let Some((status, error)) = &self.status {
             (format!(" {status}"), Style::new().fg(if *error { Color::Indexed(167) } else { Color::Indexed(71) }))
         } else {
-            (" ^] keys · right-click menus".to_string(), Style::new().fg(DIM))
+            (" Ctrl-] commands · right-click".to_string(), Style::new().fg(DIM))
         };
         put(buf, &mut x, foot_y, rail.right(), &text, style);
     }
 
-    /// The usage block's lines, each with the provider it is about (for its
-    /// tooltip). Empty when there is no attache-cli to ask.
-    fn usage_block(&self) -> Vec<(Vec<(String, Style)>, Option<String>)> {
+    /// The usage block's lines: a message, or one bar per window — each with
+    /// the provider it is about, for its tooltip. Empty when there is no
+    /// attache-cli to ask.
+    fn usage_block(&self) -> Vec<UsageLine> {
         if self.cli.is_none() {
             return Vec::new();
         }
         let dim = Style::new().fg(DIM);
+        let text = |t: &str, style: Style, about: Option<&str>| UsageLine::Text(vec![(t.to_string(), style)], about.map(str::to_string));
         match self.usage.desktop.as_ref().map(|(s, w)| (s.as_str(), w.as_str())) {
             Some(("not_running", _)) if self.usage.providers.is_empty() => {
-                return vec![(vec![(" The Mac app is not running".into(), dim)], None)];
+                return vec![text(" The Mac app is not running", dim, None)];
             }
             Some(("failed", _)) if self.usage.providers.is_empty() => {
-                return vec![(vec![(" Could not read usage".into(), Style::new().fg(Color::Indexed(167)))], Some("!".into()))];
+                return vec![text(" Could not read usage", Style::new().fg(Color::Indexed(167)), Some("!"))];
             }
             Some(("unsupported", _)) => return Vec::new(),
-            None if self.usage.providers.is_empty() => return vec![(vec![(" …".into(), dim)], None)],
+            None if self.usage.providers.is_empty() => return vec![text(" …", dim, None)],
             _ => {}
         }
         let mut out = Vec::new();
@@ -230,21 +244,114 @@ impl App {
             };
             let mine: Vec<&host::UsageWindow> = p.windows.iter().filter(|w| w.group == group).collect();
             let label = group.clone().unwrap_or_else(|| host::provider_label(&p.provider).to_string());
-            // " Claude 5h  10% wk  26%" — 23 cells, the narrowest rail.
-            let mut spans = vec![(format!(" {:<6} ", truncate(&label, 6)), Style::new())];
-            if mine.is_empty() {
-                let text = if p.error.is_some() { "unavailable" } else { "—" };
-                spans.push((text.into(), dim));
-            }
+            let mut first = true;
             for (kind, short) in [("session", "5h"), ("weekly", "wk")] {
                 if let Some(w) = mine.iter().find(|w| w.kind == kind) {
-                    spans.push((short.to_string(), dim));
-                    spans.push((format!("{:>4.0}% ", w.used), Style::new().fg(percent_color(w.used))));
+                    out.push(UsageLine::Bar {
+                        // The name only on a provider's first line.
+                        label: if first { label.clone() } else { String::new() },
+                        short,
+                        used: w.used,
+                        elapsed: w.elapsed(),
+                        provider: p.provider.clone(),
+                    });
+                    first = false;
                 }
             }
-            out.push((spans, Some(p.provider.clone())));
+            if first {
+                let what = if p.error.is_some() { "unavailable" } else { "—" };
+                out.push(UsageLine::Text(
+                    vec![(format!(" {:<6} ", truncate(&label, 6)), Style::new()), (what.into(), dim)],
+                    Some(p.provider.clone()),
+                ));
+            }
         }
         out
+    }
+
+    /// One usage line. A bar is drawn in cells' backgrounds, the way Claude
+    /// Code's status line draws one: the filled part is what was used (to an
+    /// eighth of a cell, with ▏…▉), the green cell is how much of the
+    /// window's time has gone. The bar and the name are in the provider's
+    /// brand colour, so which is which reads at a glance; whether the pace
+    /// is a problem is the number's colour instead — amber when the fill is
+    /// past the green cell (the window runs out before it resets at this
+    /// rate), red from 90%.
+    fn draw_usage_line(&self, buf: &mut Buffer, rail: Rect, y: u16, line: &UsageLine) {
+        let mut x = rail.x;
+        let right = rail.right();
+        match line {
+            UsageLine::Text(spans, _) => {
+                for (t, style) in spans {
+                    put(buf, &mut x, y, right, t, *style);
+                }
+            }
+            UsageLine::Bar { label, short, used, elapsed, provider } => {
+                let colors = self.bar_colors(provider, *used, *elapsed);
+                put(buf, &mut x, y, right, &format!(" {:<6} ", truncate(label, 6)), Style::new().fg(colors.fill));
+                put(buf, &mut x, y, right, &format!("{short} "), Style::new().fg(DIM));
+                let width = right.saturating_sub(x + 5) as usize;
+                let used_cells = (used / 100.0).clamp(0.0, 1.0) * width as f64;
+                let full = used_cells.floor() as usize;
+                let eighths = ((used_cells - full as f64) * 8.0).round() as usize;
+                let marker = elapsed.map(|e| ((e * width as f64) as usize).min(width.saturating_sub(1)));
+                for i in 0..width {
+                    let Some(cell) = buf.cell_mut((x + i as u16, y)) else { continue };
+                    cell.reset();
+                    if marker == Some(i) {
+                        cell.set_symbol(" ").set_bg(colors.marker);
+                    } else if i < full {
+                        cell.set_symbol(" ").set_bg(colors.fill);
+                    } else if i == full && eighths > 0 {
+                        const PARTS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+                        cell.set_symbol(PARTS[eighths.min(7)]).set_fg(colors.fill).set_bg(colors.track);
+                    } else {
+                        cell.set_symbol(" ").set_bg(colors.track);
+                    }
+                }
+                x += width as u16;
+                let number = match colors.pace {
+                    Some(color) => Style::new().fg(color),
+                    None => Style::new(),
+                };
+                put(buf, &mut x, y, right, &format!("{:>4.0}%", used), number);
+            }
+        }
+    }
+
+    fn bar_colors(&self, provider: &str, used: f64, elapsed: Option<f64>) -> BarColors {
+        let color = |r: u8, g: u8, b: u8| {
+            if self.outer.truecolor {
+                Color::Rgb(r, g, b)
+            } else {
+                Color::Indexed(crate::embed::nearest_256(alacritty_terminal::vte::ansi::Rgb { r, g, b }))
+            }
+        };
+        let mix = |t: f64| {
+            let (bg, fg) = (self.outer.background, self.outer.foreground);
+            let m = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+            color(m(bg.r, fg.r), m(bg.g, fg.g), m(bg.b, fg.b))
+        };
+        let fill = match provider {
+            "claude" => color(217, 119, 87),
+            "antigravity" => color(71, 150, 227),
+            // Grok's brand is black and white: the terminal's own text
+            // colour, a little softened, on either scheme.
+            "grok" if self.outer.answered_colours => mix(0.8),
+            "grok" => Color::Indexed(250),
+            _ => color(167, 155, 214),
+        };
+        let pace = if used >= 90.0 {
+            Some(color(214, 104, 104))
+        } else if elapsed.is_some_and(|e| used > e * 100.0 + 0.5) {
+            Some(color(219, 160, 90))
+        } else {
+            None
+        };
+        // The track is a fifth of the way from the terminal's background to
+        // its text, so it reads on a light scheme and a dark one alike.
+        let track = if self.outer.answered_colours { mix(0.2) } else { Color::Indexed(239) };
+        BarColors { fill, track, marker: color(122, 168, 122), pace }
     }
 
     /// What the pointer is resting on, spelled out: a usage row's every
@@ -254,7 +361,7 @@ impl App {
         let block = self.usage_block();
         let top = rail.y + self.list_height(rail) + 1;
         let Some(i) = at.y.checked_sub(top).map(usize::from) else { return Vec::new() };
-        let Some((_, Some(provider))) = block.get(i) else { return Vec::new() };
+        let Some(provider) = block.get(i).and_then(UsageLine::provider) else { return Vec::new() };
         if provider == "!" {
             let why = self.usage.desktop.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
             return vec![(why, Style::new())];
@@ -265,9 +372,12 @@ impl App {
             Style::new().add_modifier(Modifier::BOLD),
         )];
         for w in &p.windows {
+            let gone = w.elapsed().map(|e| format!(" · {:.0}% of the time gone", e * 100.0)).unwrap_or_default();
             let reset = host::until(w.resets_at);
             let reset = if reset.is_empty() { String::new() } else { format!(" · resets in {reset}") };
-            lines.push((format!("{}: {:.0}%{reset}", w.title, w.used), Style::new().fg(percent_color(w.used))));
+            let colors = self.bar_colors(&p.provider, w.used, w.elapsed());
+            let color = colors.pace.unwrap_or(colors.fill);
+            lines.push((format!("{}: {:.0}% used{gone}{reset}", w.title, w.used), Style::new().fg(color)));
         }
         if let Some(error) = &p.error {
             lines.push((error.clone(), Style::new().fg(Color::Indexed(167))));
@@ -318,20 +428,19 @@ impl App {
                     }
                 }
             }
-            MouseEventKind::Down(MouseButton::Right) if in_list => {
-                let target = match self.rows.get(row) {
+            MouseEventKind::Down(MouseButton::Right) => {
+                // A window or a session row has its own menu; anywhere else
+                // on the rail — blank space, the title, the usage block, the
+                // footer — the menu for making things.
+                let target = match self.rows.get(row).filter(|_| in_list) {
                     Some(Row::Window(session, window)) => {
-                        Some(MenuFor::Window { session: session.clone(), window: window.clone() })
+                        MenuFor::Window { session: session.clone(), window: window.clone() }
                     }
-                    Some(Row::Session(session)) => Some(MenuFor::Session { session: session.clone() }),
-                    _ => None,
+                    Some(Row::Session(session)) => MenuFor::Session { session: session.clone() },
+                    _ => MenuFor::Rail,
                 };
-                if let Some(target) = target {
-                    if let MenuFor::Session { .. } = target {
-                        self.reload_projects();
-                    }
-                    self.overlay = Some(Overlay::Menu(Menu::new(at), target, Some(at)));
-                }
+                self.reload_projects();
+                self.overlay = Some(Overlay::Menu(Menu::new(at), target, Some(at)));
             }
             MouseEventKind::ScrollUp => self.rail_scroll = self.rail_scroll.saturating_sub(1),
             MouseEventKind::ScrollDown => {

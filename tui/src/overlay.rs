@@ -13,6 +13,31 @@ use crate::Action;
 
 const BORDER: Color = Color::Indexed(244);
 
+/// How a highlighted row is painted when it carries coloured marks.
+///
+/// Reverse video swaps every colour in the cell, the marks' included: a
+/// tag's ● on the selected rail row came out as a dark dot in a block of the
+/// tag's colour (seen in Ghostty, 2026-11-29). With the outer terminal's own
+/// colours known, the highlight is painted with them instead — the same
+/// picture reverse video gives — and a mark keeps its colour on top. Not
+/// known (the terminal did not answer OSC 10/11): reverse video, and the
+/// mark's cell is left out of it.
+#[derive(Clone, Copy)]
+pub struct Highlight(pub Option<(Color, Color)>);
+
+impl Highlight {
+    pub fn base(&self, style: Style) -> Style {
+        match self.0 {
+            Some((fg, bg)) => style.fg(fg).bg(bg),
+            None => style.add_modifier(Modifier::REVERSED),
+        }
+    }
+
+    pub fn mark(&self, style: Style, color: Color) -> Style {
+        style.remove_modifier(Modifier::REVERSED).fg(color)
+    }
+}
+
 // MARK: menu
 
 #[derive(Clone, Default)]
@@ -121,7 +146,7 @@ impl Menu {
         boxes
     }
 
-    pub fn draw(&self, root: &[MenuItem], buf: &mut Buffer, screen: Rect) {
+    pub fn draw(&self, root: &[MenuItem], buf: &mut Buffer, screen: Rect, hl: Highlight) {
         let levels = self.levels(root);
         for b in self.layout(root, screen) {
             draw_frame(buf, b.rect, None);
@@ -146,7 +171,7 @@ impl Menu {
                     style = style.add_modifier(Modifier::DIM);
                 }
                 if lit && item.enabled {
-                    style = style.add_modifier(Modifier::REVERSED);
+                    style = hl.base(style);
                 }
                 fill(buf, inner, style);
                 let mut x = inner.x + 1;
@@ -154,13 +179,13 @@ impl Menu {
                     put(buf, &mut x, y, inner.right(), if checked { "✓ " } else { "  " }, style);
                 }
                 if let Some(color) = item.swatch {
-                    put(buf, &mut x, y, inner.right(), "● ", style.fg(color));
+                    put(buf, &mut x, y, inner.right(), "● ", hl.mark(style, color));
                 }
                 put(buf, &mut x, y, inner.right(), &item.label, style);
                 if !item.dots.is_empty() {
                     put(buf, &mut x, y, inner.right(), " ", style);
                     for color in &item.dots {
-                        put(buf, &mut x, y, inner.right(), "●", style.fg(*color));
+                        put(buf, &mut x, y, inner.right(), "●", hl.mark(style, *color));
                     }
                 }
                 if let Some(hint) = &item.hint {
@@ -624,6 +649,64 @@ impl Dialog {
     }
 }
 
+// MARK: the command-key panel
+
+/// What each key does after Ctrl-], as the panel lists them: the key's
+/// label, what it does, and the key itself for a click on the row.
+pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
+    ("n", "next window", KeyCode::Char('n')),
+    ("p", "previous window", KeyCode::Char('p')),
+    ("s", "next session", KeyCode::Char('s')),
+    ("S", "previous session", KeyCode::Char('S')),
+    ("1-9", "that window of this session", KeyCode::Char('1')),
+    ("c", "new window", KeyCode::Char('c')),
+    ("r", "rename this window", KeyCode::Char('r')),
+    ("h", "hide it from the rail", KeyCode::Char('h')),
+    ("x", "kill this window (asks)", KeyCode::Char('x')),
+    ("m", "this window's menu", KeyCode::Char('m')),
+    ("g", "Git tool on the right", KeyCode::Char('g')),
+    ("Tab", "keyboard to tmux / the tool", KeyCode::Tab),
+    ("b", "hide / show the rail", KeyCode::Char('b')),
+    ("q", "quit (tmux keeps running)", KeyCode::Char('q')),
+    ("Ctrl-]", "send Ctrl-] to the program", KeyCode::Null),
+    ("Esc", "never mind", KeyCode::Esc),
+];
+
+/// The panel shown while Ctrl-] waits for its second key: every key and
+/// what it does, two columns, centred. Returns each row's rectangle and key
+/// so a click can choose one.
+pub fn draw_command_keys(buf: &mut Buffer, screen: Rect) -> Vec<(Rect, KeyCode)> {
+    let key_w = COMMAND_KEYS.iter().map(|(k, _, _)| k.width()).max().unwrap_or(1) as u16;
+    let text_w = COMMAND_KEYS.iter().map(|(_, t, _)| t.width()).max().unwrap_or(1) as u16;
+    let col_w = key_w + 2 + text_w + 2;
+    let rows = COMMAND_KEYS.len().div_ceil(2) as u16;
+    let width = (col_w * 2 + 4).min(screen.width);
+    let height = (rows + 4).min(screen.height);
+    let rect = Rect {
+        x: screen.x + screen.width.saturating_sub(width) / 2,
+        y: screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    draw_frame(buf, rect, Some("Ctrl-]  then a key"));
+    let mut hits = Vec::new();
+    for (i, (key, text, code)) in COMMAND_KEYS.iter().enumerate() {
+        let col = (i as u16) / rows;
+        let row = (i as u16) % rows;
+        let x0 = rect.x + 2 + col * col_w;
+        let y = rect.y + 2 + row;
+        if y >= rect.bottom() - 1 {
+            continue;
+        }
+        let mut x = x0;
+        put(buf, &mut x, y, rect.right() - 1, &format!("{key:>w$}", w = key_w as usize), Style::new().add_modifier(Modifier::BOLD).fg(Color::Indexed(110)));
+        x = x0 + key_w + 2;
+        put(buf, &mut x, y, rect.right() - 1, text, Style::new());
+        hits.push((Rect { x: x0, y, width: col_w, height: 1 }, *code));
+    }
+    hits
+}
+
 // MARK: tooltip
 
 pub fn draw_tooltip(buf: &mut Buffer, screen: Rect, at: Position, lines: &[(String, Style)]) {
@@ -665,6 +748,19 @@ fn fill(buf: &mut Buffer, r: Rect, style: Style) {
 fn draw_frame(buf: &mut Buffer, r: Rect, title: Option<&str>) {
     if r.width < 2 || r.height < 2 {
         return;
+    }
+    // A wide character just left of the box (CJK in a rail row) would be
+    // drawn two cells wide by the terminal and cover the box's left edge,
+    // which ratatui then skips as that character's second half: the border
+    // went missing on exactly those rows. Blank it.
+    if r.x > 0 {
+        for y in r.y..r.bottom() {
+            if let Some(cell) = buf.cell_mut((r.x - 1, y)) {
+                if cell.symbol().width() > 1 {
+                    cell.set_symbol(" ");
+                }
+            }
+        }
     }
     fill(buf, r, Style::new());
     let b = Style::new().fg(BORDER);

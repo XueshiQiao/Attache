@@ -20,6 +20,8 @@ pub enum Tag {
     Windows,
     Clients,
     Panes,
+    /// `new-session -P`: the new session's id, to switch to it.
+    NewSession,
     Ignore,
 }
 

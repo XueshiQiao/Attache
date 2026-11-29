@@ -231,6 +231,7 @@ pub struct UsageWindow {
     pub kind: String,
     pub used: f64,
     pub resets_at: i64,
+    pub window_seconds: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +270,7 @@ impl Usage {
                                     kind: text(w, "kind"),
                                     used: w.get("used_percent").and_then(Value::as_f64)?,
                                     resets_at: w.get("resets_at").and_then(Value::as_i64).unwrap_or(0),
+                                    window_seconds: w.get("window_seconds").and_then(Value::as_i64).unwrap_or(0),
                                 })
                             })
                             .collect()
@@ -291,6 +293,24 @@ pub fn provider_label(provider: &str) -> &str {
         "antigravity" => "Gemini",
         "grok" => "Grok",
         other => other,
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl UsageWindow {
+    /// How much of the window's time has gone, 0…1: the other half of the
+    /// picture — 13% used with 48% of the time gone is on pace to last.
+    /// Worked out at drawing time from the reset time, so it is as fresh as
+    /// the last frame; nothing redraws on a timer to move it.
+    pub fn elapsed(&self) -> Option<f64> {
+        if self.resets_at <= 0 || self.window_seconds <= 0 {
+            return None;
+        }
+        let left = (self.resets_at - now()) as f64 / self.window_seconds as f64;
+        Some((1.0 - left).clamp(0.0, 1.0))
     }
 }
 
