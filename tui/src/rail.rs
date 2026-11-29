@@ -55,7 +55,8 @@ struct BarColors {
     /// The provider's brand colour: the bar and the name.
     fill: Color,
     track: Color,
-    /// How much of the window's time has gone.
+    /// The ◆ at how much of the window's time has gone: near the text
+    /// colour, so it stands out from both the fill and the track.
     marker: Color,
     /// The number's colour when the pace is a problem; None when it is not.
     pace: Option<Color>,
@@ -322,14 +323,16 @@ impl App {
         out
     }
 
-    /// One usage line. A bar is drawn in cells' backgrounds, the way Claude
-    /// Code's status line draws one: the filled part is what was used (to an
-    /// eighth of a cell, with ▏…▉), the green cell is how much of the
-    /// window's time has gone. The bar and the name are in the provider's
-    /// brand colour, so which is which reads at a glance; whether the pace
-    /// is a problem is the number's colour instead — amber when the fill is
-    /// past the green cell (the window runs out before it resets at this
-    /// rate), red from 90%.
+    /// One usage line. The bar is a line: heavy in the provider's brand
+    /// colour for what was used (in whole cells), light in the track
+    /// colour for the rest, and a ◆ where the window's time has got to. The
+    /// owner picked the diamond on 2026-11-29 over a green background cell,
+    /// which read as part of the fill — on a 0% row it stood alone like a
+    /// bar — and over full- and half-height ticks. The bar and the name are
+    /// in the brand colour, so which is which reads at a glance; whether the
+    /// pace is a problem is the number's colour instead — amber when the
+    /// fill is past the diamond (the window runs out before it resets at
+    /// this rate), red from 90%.
     fn draw_usage_line(&self, buf: &mut Buffer, rail: Rect, y: u16, line: &UsageLine) {
         let mut x = rail.x;
         let right = rail.right();
@@ -345,21 +348,22 @@ impl App {
                 put(buf, &mut x, y, right, &format!("{short} "), Style::new().fg(DIM));
                 let width = right.saturating_sub(x + 5) as usize;
                 let used_cells = (used / 100.0).clamp(0.0, 1.0) * width as f64;
-                let full = used_cells.floor() as usize;
-                let eighths = ((used_cells - full as f64) * 8.0).round() as usize;
+                // Whole cells only, and at least one when anything was used,
+                // so 2% is not drawn as nothing. A half cell (╾) was tried
+                // and dropped: a cell has one colour, so its light half came
+                // out as a stub of brand-coloured thin line between the fill
+                // and the track. The number beside the bar is the exact one.
+                let full = if *used > 0.0 { (used_cells.round() as usize).max(1) } else { 0 };
                 let marker = elapsed.map(|e| ((e * width as f64) as usize).min(width.saturating_sub(1)));
                 for i in 0..width {
                     let Some(cell) = buf.cell_mut((x + i as u16, y)) else { continue };
                     cell.reset();
                     if marker == Some(i) {
-                        cell.set_symbol(" ").set_bg(colors.marker);
+                        cell.set_symbol("◆").set_fg(colors.marker);
                     } else if i < full {
-                        cell.set_symbol(" ").set_bg(colors.fill);
-                    } else if i == full && eighths > 0 {
-                        const PARTS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
-                        cell.set_symbol(PARTS[eighths.min(7)]).set_fg(colors.fill).set_bg(colors.track);
+                        cell.set_symbol("━").set_fg(colors.fill);
                     } else {
-                        cell.set_symbol(" ").set_bg(colors.track);
+                        cell.set_symbol("─").set_fg(colors.track);
                     }
                 }
                 x += width as u16;
@@ -404,7 +408,8 @@ impl App {
         // The track is a fifth of the way from the terminal's background to
         // its text, so it reads on a light scheme and a dark one alike.
         let track = if self.outer.answered_colours { mix(0.2) } else { Color::Indexed(239) };
-        BarColors { fill, track, marker: color(122, 168, 122), pace }
+        let marker = if self.outer.answered_colours { mix(0.9) } else { Color::Indexed(254) };
+        BarColors { fill, track, marker, pace }
     }
 
     /// What the pointer is resting on, spelled out: a usage row's every
