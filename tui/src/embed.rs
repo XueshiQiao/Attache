@@ -1,0 +1,365 @@
+//! The content half: a terminal emulator (alacritty_terminal) running a plain
+//! `tmux attach` on a pty it owns, and the copy of its screen into ours.
+//!
+//! The emulator is what reads tmux's escape sequences and keeps the grid; the
+//! drawing is ratatui's. tmux believes it owns a whole terminal of exactly the
+//! content half's size, so every "row 1, column 1" it sends lands in the
+//! emulator's grid and never on the rail.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{self, Term, TermMode};
+use alacritty_terminal::tty;
+use alacritty_terminal::vte::ansi::{Color as AColor, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler};
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier};
+
+use crate::AppEvent;
+use crate::cluster::{ClusterState, Clustering};
+use crate::tmux::Tmux;
+
+/// Every event carries which `Embedded` it came from. When the session is
+/// destroyed and a new `tmux attach` replaces the old one, the old emulator
+/// still has events in flight — its exit, and replies to tmux's queries that
+/// would otherwise be written into the *new* pty and reach the pane as typed
+/// text (seen: `6c0;2600;1c` at a fresh prompt).
+#[derive(Clone)]
+pub struct Proxy {
+    tx: Sender<AppEvent>,
+    generation: u64,
+}
+
+impl EventListener for Proxy {
+    fn send_event(&self, event: Event) {
+        let _ = self.tx.send(AppEvent::Term(self.generation, event));
+    }
+}
+
+struct TermSize {
+    cols: usize,
+    lines: usize,
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+pub struct Embedded {
+    pub term: Arc<FairMutex<Term<Proxy>>>,
+    /// Kept for resizing, and because dropping it hangs up `tmux attach`
+    /// (SIGHUP to its pid) — the tmux session itself is untouched.
+    pty: tty::Pty,
+    writer: File,
+    /// Set by the reader when it sends a wakeup, cleared when a frame is
+    /// drawn: a burst of output is one wakeup in the queue, not thousands.
+    pub wake_pending: Arc<AtomicBool>,
+    /// The `tmux attach` process, which is also `#{client_pid}` of the client
+    /// it becomes: how this program finds its own client in `list-clients`.
+    pub pid: u32,
+    pub generation: u64,
+    pub cols: u16,
+    pub lines: u16,
+}
+
+impl Embedded {
+    pub fn spawn(
+        tmux: &Tmux,
+        session: &str,
+        cols: u16,
+        lines: u16,
+        cell: (u16, u16),
+        generation: u64,
+        events: Sender<AppEvent>,
+    ) -> std::io::Result<Embedded> {
+        let proxy = Proxy { tx: events, generation };
+        let mut env = HashMap::new();
+        // What the emulator actually is. tmux picks its output from this.
+        env.insert("TERM".to_string(), "xterm-256color".to_string());
+        env.insert("COLORTERM".to_string(), "truecolor".to_string());
+        let shell = tty::Shell::new(
+            tmux.bin.to_string_lossy().into_owned(),
+            tmux.args(&["attach-session", "-t", session]),
+        );
+        let options =
+            tty::Options { shell: Some(shell), working_directory: None, drain_on_exit: false, env };
+        let pty = tty::new(&options, window_size(cols, lines, cell), 0)?;
+        let pid = pty.child().id();
+
+        // tmux keeps the scrollback; the emulator only ever needs the screen.
+        let config = term::Config { scrolling_history: 0, ..Default::default() };
+        let size = TermSize { cols: cols as usize, lines: lines as usize };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
+        let reader = pty.file().try_clone()?;
+        let writer = pty.file().try_clone()?;
+        let wake_pending = Arc::new(AtomicBool::new(false));
+        // Our own read loop rather than alacritty's EventLoop, because the
+        // bytes have to pass through `Clustering` on the way to the emulator.
+        let (t, w) = (term.clone(), wake_pending.clone());
+        std::thread::spawn(move || read_loop(reader, t, w, proxy));
+        Ok(Embedded { term, pty, writer, wake_pending, pid, generation, cols, lines })
+    }
+
+    /// The pty is non-blocking (alacritty sets it so), so a full buffer is
+    /// waited out rather than dropped: these bytes are someone's keystrokes.
+    pub fn write(&mut self, bytes: Vec<u8>) {
+        let mut rest = &bytes[..];
+        while !rest.is_empty() {
+            match self.writer.write(rest) {
+                Ok(0) => return,
+                Ok(n) => rest = &rest[n..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait(self.writer.as_raw_fd(), libc::POLLOUT, -1);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    pub fn resize(&mut self, cols: u16, lines: u16, cell: (u16, u16)) {
+        if cols == self.cols && lines == self.lines {
+            return;
+        }
+        self.cols = cols;
+        self.lines = lines;
+        self.term.lock().resize(TermSize { cols: cols as usize, lines: lines as usize });
+        self.pty.on_resize(window_size(cols, lines, cell));
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.lock().mode()
+    }
+
+}
+
+fn wait(fd: i32, events: i16, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd { fd, events, revents: 0 };
+    unsafe { libc::poll(&mut pfd, 1, timeout_ms) > 0 }
+}
+
+/// Read `tmux attach`'s output until the pty closes, feeding it to the
+/// emulator through the clustering layer. Blocks in `poll`; the only timeout
+/// is a synchronized update (DEC mode 2026) left open, which the parser holds
+/// back until its deadline.
+fn read_loop(mut reader: File, term: Arc<FairMutex<Term<Proxy>>>, wake: Arc<AtomicBool>, proxy: Proxy) {
+    let mut parser: Processor<StdSyncHandler> = Processor::new();
+    let mut clusters = ClusterState::default();
+    let mut buf = vec![0u8; 64 * 1024];
+    let fd = reader.as_raw_fd();
+    loop {
+        let timeout = parser
+            .sync_timeout()
+            .sync_timeout()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()).as_millis() as i32)
+            .unwrap_or(-1);
+        if !wait(fd, libc::POLLIN, timeout) && timeout >= 0 {
+            let mut t = term.lock();
+            parser.stop_sync(&mut Clustering { term: &mut t, state: &mut clusters });
+            drop(t);
+            notify(&wake, &proxy);
+            continue;
+        }
+        match reader.read(&mut buf) {
+            // EOF or EIO: the slave side closed, `tmux attach` is gone.
+            Ok(0) => break,
+            Ok(n) => {
+                let mut t = term.lock();
+                parser.advance(&mut Clustering { term: &mut t, state: &mut clusters }, &buf[..n]);
+                drop(t);
+                notify(&wake, &proxy);
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {}
+            Err(_) => break,
+        }
+    }
+    proxy.send_event(Event::Exit);
+}
+
+fn notify(wake: &AtomicBool, proxy: &Proxy) {
+    if !wake.swap(true, Ordering::AcqRel) {
+        proxy.send_event(Event::Wakeup);
+    }
+}
+
+fn window_size(cols: u16, lines: u16, cell: (u16, u16)) -> WindowSize {
+    WindowSize { num_cols: cols, num_lines: lines, cell_width: cell.0, cell_height: cell.1 }
+}
+
+/// Copy the emulator's screen into `area` of the frame. Returns where the
+/// cursor is, when it is shown.
+pub fn draw(term: &Term<Proxy>, buf: &mut Buffer, area: Rect, truecolor: bool) -> Option<Position> {
+    let content = term.renderable_content();
+    let offset = content.display_offset as i32;
+    for indexed in content.display_iter {
+        let line = indexed.point.line.0 + offset;
+        let col = indexed.point.column.0;
+        if line < 0 || line as u16 >= area.height || col as u16 >= area.width {
+            continue;
+        }
+        let Some(out) = buf.cell_mut((area.x + col as u16, area.y + line as u16)) else { continue };
+        let cell = indexed.cell;
+        out.reset();
+        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER) {
+            // The right half of a wide character. ratatui skips the cell after
+            // a wide symbol on its own, so a blank here is never drawn.
+            out.set_bg(color(cell.bg, truecolor));
+            continue;
+        }
+        let mut symbol = String::new();
+        symbol.push(if cell.c < ' ' || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            ' '
+        } else {
+            cell.c
+        });
+        if let Some(extra) = cell.zerowidth() {
+            symbol.extend(extra.iter());
+        }
+        out.set_symbol(&symbol);
+        out.set_fg(color(cell.fg, truecolor));
+        out.set_bg(color(cell.bg, truecolor));
+        let mut modifier = Modifier::empty();
+        let flags = cell.flags;
+        if flags.contains(Flags::BOLD) {
+            modifier |= Modifier::BOLD;
+        }
+        if flags.contains(Flags::DIM) {
+            modifier |= Modifier::DIM;
+        }
+        if flags.contains(Flags::ITALIC) {
+            modifier |= Modifier::ITALIC;
+        }
+        if flags.intersects(Flags::ALL_UNDERLINES) {
+            modifier |= Modifier::UNDERLINED;
+        }
+        if flags.contains(Flags::INVERSE) {
+            modifier |= Modifier::REVERSED;
+        }
+        if flags.contains(Flags::HIDDEN) {
+            modifier |= Modifier::HIDDEN;
+        }
+        if flags.contains(Flags::STRIKEOUT) {
+            modifier |= Modifier::CROSSED_OUT;
+        }
+        out.modifier = modifier;
+    }
+    let cursor = content.cursor;
+    if !content.mode.contains(TermMode::SHOW_CURSOR) || cursor.shape == CursorShape::Hidden {
+        return None;
+    }
+    let line = cursor.point.line.0 + offset;
+    let col = cursor.point.column.0 as u16;
+    if line < 0 || line as u16 >= area.height || col >= area.width {
+        return None;
+    }
+    Some(Position { x: area.x + col, y: area.y + line as u16 })
+}
+
+/// The palette stays the outer terminal's: a named or indexed colour goes out
+/// as an index, and the default colours as "default", so a pane looks exactly
+/// like the terminal it is shown in.
+fn color(c: AColor, truecolor: bool) -> Color {
+    match c {
+        AColor::Named(named) => match named as usize {
+            n @ 0..=15 => Color::Indexed(n as u8),
+            _ => match named {
+                NamedColor::DimBlack => Color::Indexed(0),
+                NamedColor::DimRed => Color::Indexed(1),
+                NamedColor::DimGreen => Color::Indexed(2),
+                NamedColor::DimYellow => Color::Indexed(3),
+                NamedColor::DimBlue => Color::Indexed(4),
+                NamedColor::DimMagenta => Color::Indexed(5),
+                NamedColor::DimCyan => Color::Indexed(6),
+                NamedColor::DimWhite => Color::Indexed(7),
+                _ => Color::Reset,
+            },
+        },
+        AColor::Indexed(i) => Color::Indexed(i),
+        AColor::Spec(rgb) if truecolor => Color::Rgb(rgb.r, rgb.g, rgb.b),
+        AColor::Spec(rgb) => Color::Indexed(nearest_256(rgb)),
+    }
+}
+
+/// For a terminal that only has 256 colours: the nearest of the 6×6×6 cube or
+/// the grey ramp.
+pub fn nearest_256(rgb: Rgb) -> u8 {
+    const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let level = |v: u8| -> usize {
+        STEPS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, s)| (**s as i32 - v as i32).abs())
+            .map(|(i, _)| i)
+            .unwrap()
+    };
+    let (r, g, b) = (level(rgb.r), level(rgb.g), level(rgb.b));
+    let cube = 16 + 36 * r + 6 * g + b;
+    let cube_rgb = (STEPS[r], STEPS[g], STEPS[b]);
+    let avg = (rgb.r as u32 + rgb.g as u32 + rgb.b as u32) / 3;
+    let grey_index = if avg < 8 { 0 } else { ((avg - 8) / 10).min(23) };
+    let grey_value = (8 + grey_index * 10) as u8;
+    let dist = |(r2, g2, b2): (u8, u8, u8)| {
+        let d = |a: u8, b: u8| (a as i32 - b as i32).pow(2);
+        d(rgb.r, r2) + d(rgb.g, g2) + d(rgb.b, b2)
+    };
+    if dist((grey_value, grey_value, grey_value)) < dist(cube_rgb) {
+        232 + grey_index as u8
+    } else {
+        cube as u8
+    }
+}
+
+/// xterm's default for palette entry `index`, for a program that asks with
+/// OSC 4. The outer terminal's own palette is not asked for.
+pub fn xterm_palette(index: usize) -> Rgb {
+    const BASE: [(u8, u8, u8); 16] = [
+        (0, 0, 0),
+        (205, 0, 0),
+        (0, 205, 0),
+        (205, 205, 0),
+        (0, 0, 238),
+        (205, 0, 205),
+        (0, 205, 205),
+        (229, 229, 229),
+        (127, 127, 127),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (92, 92, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    let (r, g, b) = match index {
+        0..=15 => BASE[index],
+        16..=231 => {
+            let i = index - 16;
+            let step = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
+            (step(i / 36), step((i / 6) % 6), step(i % 6))
+        }
+        _ => {
+            let v = (8 + (index.min(255) - 232) * 10) as u8;
+            (v, v, v)
+        }
+    };
+    Rgb { r, g, b }
+}
