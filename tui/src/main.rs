@@ -17,6 +17,7 @@ mod model;
 mod outer;
 mod overlay;
 mod rail;
+mod restart;
 mod sidebar;
 mod tmux;
 
@@ -58,6 +59,16 @@ pub enum AppEvent {
     Later(chat::Later),
     /// A picture read and decoded, or why it could not be.
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
+    /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
+    Restart,
+}
+
+/// How `run` ended.
+enum Exit {
+    /// With a message to print, or none.
+    Quit(Option<String>),
+    /// Asked to restart, carrying this program's own state across.
+    Restart(restart::Carried),
 }
 
 /// Something a menu item does. Carries ids only: what it acts on is looked
@@ -249,12 +260,16 @@ pub struct App {
     /// The footer's message, and whether it is an error.
     status: Option<(String, bool)>,
     quit: Option<String>,
+    /// Set with `quit` when SIGUSR1 asked for a restart.
+    restart: bool,
     /// A tooltip was drawn in this frame, and in the one before.
     tooltip_shown: bool,
     tip_was: bool,
 }
 
 fn main() {
+    // Before anything else starts a thread or a child.
+    let carried = restart::take_carried();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut server = Vec::new();
     let mut i = 0;
@@ -278,9 +293,14 @@ fn main() {
             }
         }
     }
-    match run(server) {
-        Ok(Some(message)) => println!("{message}"),
-        Ok(None) => {}
+    match run(server, carried) {
+        Ok(Exit::Quit(Some(message))) => println!("{message}"),
+        Ok(Exit::Quit(None)) => {}
+        Ok(Exit::Restart(carried)) => {
+            let why = restart::exec(&carried);
+            eprintln!("attache: {why}");
+            std::process::exit(1);
+        }
         Err(message) => {
             eprintln!("attache: {message}");
             std::process::exit(1);
@@ -288,7 +308,7 @@ fn main() {
     }
 }
 
-fn run(server: Vec<String>) -> Result<Option<String>, String> {
+fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, String> {
     let socket = (server.first().map(String::as_str) == Some("-L")).then(|| server[1].clone());
     let tmux = Tmux::locate(server)?;
     preflight(&tmux)?;
@@ -337,6 +357,9 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
     let _ = execute!(std::io::stdout(), terminal::SetTitle("Attaché"));
 
     let (tx, rx) = mpsc::channel();
+    // Dropped when `run` returns: gone on a quit, made again by the new
+    // process on a restart.
+    let _restartable = restart::install(tx.clone());
     let input_tx = tx.clone();
     std::thread::spawn(move || {
         while let Ok(event) = cevent::read() {
@@ -416,6 +439,7 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         cell_px,
         status: None,
         quit: None,
+        restart: false,
         tooltip_shown: false,
         tip_was: false,
     };
@@ -426,7 +450,22 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         app.start_agents();
     }
 
+    if let Some(c) = carried {
+        app.hidden = c.hidden;
+        app.collapsed = c.collapsed;
+        app.chat.terminal = c.terminal;
+        app.show_rail = c.show_rail.unwrap_or(app.show_rail);
+        app.rail_width = c.rail_width.unwrap_or(app.rail_width);
+    }
+
     let result = app.event_loop(&mut screen, rx);
+    let carry = app.restart.then(|| restart::Carried {
+        hidden: std::mem::take(&mut app.hidden),
+        collapsed: std::mem::take(&mut app.collapsed),
+        terminal: std::mem::take(&mut app.chat.terminal),
+        show_rail: Some(app.show_rail),
+        rail_width: Some(app.rail_width),
+    });
 
     drop(app.control.take());
     app.side.term = None;
@@ -447,7 +486,13 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         cursor::SetCursorStyle::DefaultUserShape
     );
     ratatui::restore();
-    result
+    // `app` is dropped on the way out, and with it every child: the `tmux
+    // attach` pty is hung up, the control client and the attache-cli streams
+    // are killed — all before `main` can exec the new binary.
+    result.map(|message| match carry {
+        Some(c) => Exit::Restart(c),
+        None => Exit::Quit(message),
+    })
 }
 
 /// The refusals, each of which would otherwise fail later and quietly.
@@ -560,6 +605,10 @@ impl App {
             AppEvent::Stream(id, line) => self.on_stream(id, line),
             AppEvent::Later(what) => self.on_later(what),
             AppEvent::Image(key, result) => self.chat.images.arrived(key, result),
+            AppEvent::Restart => {
+                self.restart = true;
+                self.quit = Some(String::new());
+            }
         }
     }
 

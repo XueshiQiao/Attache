@@ -268,6 +268,14 @@ xcodebuild -project Attache.xcodeproj -scheme Attache -configuration Debug \
 Run the binary directly rather than `open`-ing the bundle: stdout stays
 attached, which is where the throughput report and any `NSLog` land.
 
+**The terminal version (`tui/`) is put in front of the owner with
+`tui/reload.sh`, not by asking them to restart it.** It builds and makes
+every running attache of that build exec the new binary in its own tab
+(SIGUSR1; see `tui/README.md`), and prints, per pid, that it is on the new
+build — that line is the "restarted" this file's global rule asks for. The
+owner asked for this on 2026-11-29: quitting, retyping the command and
+closing a tab behind a confirmation, after every change, was the cost.
+
 **The app is `Attaché`; everything you type at it is `Attache`.** The accent is
 on the product only — `Attaché.app`, `CFBundleName`, the menu bar, Finder. The
 repository, the source folder, the target, the scheme, the bundle identifier

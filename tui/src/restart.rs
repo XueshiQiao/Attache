@@ -1,0 +1,190 @@
+//! Restarting in place: `kill -USR1 <pid>` makes attache tidy the terminal
+//! exactly as quitting does and then exec the binary at the path it was
+//! started from — a fresh build, in the same terminal tab, with no tab to
+//! close and nothing to retype. tmux keeps every session and window across
+//! it, as it does across any quit.
+//!
+//! What the new process cannot ask tmux for is carried over in one
+//! environment variable: the state that is this program's own (hidden
+//! windows, folded sessions, windows switched to their terminal, the rail).
+//! It is read and removed before any thread or child exists, so nothing this
+//! program starts inherits it.
+
+use std::collections::HashSet;
+use std::os::unix::process::CommandExt;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::Sender;
+
+use crate::AppEvent;
+
+const CARRY: &str = "ATTACHE_CARRY";
+
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_usr1(_: libc::c_int) {
+    // Only async-signal-safe work here: one byte down a pipe. A thread
+    // blocked on the other end turns it into an event.
+    let fd = WAKE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        unsafe { libc::write(fd, b"r".as_ptr().cast(), 1) };
+    }
+}
+
+/// `~/.cache/attache/restartable/<pid>` exists while this process handles
+/// SIGUSR1. A build from before restarting existed takes SIGUSR1's default
+/// action and simply dies, leaving its tab at a shell prompt — so
+/// `reload.sh` signals only a process that has this file.
+pub struct Marker(std::path::PathBuf);
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn mark() -> Option<Marker> {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache/attache/restartable");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(std::process::id().to_string());
+    std::fs::write(&path, b"").ok()?;
+    Some(Marker(path))
+}
+
+/// SIGUSR1 becomes `AppEvent::Restart`. Nothing runs on a timer: the
+/// thread sleeps in `read` until a signal writes to the pipe. Keep the
+/// marker alive for as long as the handler should be advertised.
+pub fn install(events: Sender<AppEvent>) -> Option<Marker> {
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    for fd in fds {
+        // Neither end may leak into a child, or into the exec'd program.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    WAKE.store(fds[1], Ordering::Relaxed);
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_usr1 as extern "C" fn(libc::c_int) as usize;
+        // SA_RESTART: the other threads' blocking reads carry on rather than
+        // failing with EINTR because a signal happened to land on them.
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut());
+    }
+    let read_end = fds[0];
+    std::thread::spawn(move || {
+        let mut byte = [0u8; 1];
+        loop {
+            let n = unsafe { libc::read(read_end, byte.as_mut_ptr().cast(), 1) };
+            if n == 1 {
+                if events.send(AppEvent::Restart).is_err() {
+                    return;
+                }
+            } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                return;
+            }
+        }
+    });
+    mark()
+}
+
+/// This program's own state, the part tmux holds no copy of.
+#[derive(Default, Debug, PartialEq)]
+pub struct Carried {
+    pub hidden: HashSet<String>,
+    pub collapsed: HashSet<String>,
+    pub terminal: HashSet<String>,
+    pub show_rail: Option<bool>,
+    pub rail_width: Option<u16>,
+}
+
+impl Carried {
+    pub fn encode(&self) -> String {
+        let ids = |set: &HashSet<String>| {
+            let mut v: Vec<&str> = set.iter().map(String::as_str).collect();
+            v.sort();
+            v.join(" ")
+        };
+        let mut out = format!("hidden {}\ncollapsed {}\nterminal {}\n", ids(&self.hidden), ids(&self.collapsed), ids(&self.terminal));
+        if let Some(show) = self.show_rail {
+            out += &format!("show_rail {show}\n");
+        }
+        if let Some(width) = self.rail_width {
+            out += &format!("rail_width {width}\n");
+        }
+        out
+    }
+
+    /// Only tmux ids get through: the value is our own, but it arrives in
+    /// the environment, and every id is used to build a tmux command.
+    pub fn decode(text: &str) -> Carried {
+        let mut c = Carried::default();
+        let id = |s: &str| {
+            let mut chars = s.chars();
+            matches!(chars.next(), Some('$' | '@' | '%')) && s.len() > 1 && chars.all(|ch| ch.is_ascii_digit())
+        };
+        for line in text.lines() {
+            let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let set = || rest.split(' ').filter(|s| id(s)).map(str::to_string).collect::<HashSet<_>>();
+            match key {
+                "hidden" => c.hidden = set(),
+                "collapsed" => c.collapsed = set(),
+                "terminal" => c.terminal = set(),
+                "show_rail" => c.show_rail = rest.parse().ok(),
+                "rail_width" => c.rail_width = rest.parse().ok(),
+                _ => {}
+            }
+        }
+        c
+    }
+}
+
+/// The carried state, removed from the environment. Call before any thread
+/// is started: changing the environment is only sound while nothing else
+/// can be reading it.
+pub fn take_carried() -> Option<Carried> {
+    let text = std::env::var(CARRY).ok()?;
+    unsafe { std::env::remove_var(CARRY) };
+    Some(Carried::decode(&text))
+}
+
+/// Replaces this process with the binary at the path it was started from.
+/// Returns only when that failed.
+pub fn exec(carried: &Carried) -> String {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return format!("could not find my own binary: {e}"),
+    };
+    // Every descriptor still open is closed by the exec rather than handed
+    // to the new program: a pty or pipe end kept open would keep a child of
+    // the old program from ever seeing its end.
+    let max = unsafe { libc::getdtablesize() }.min(4096);
+    for fd in 3..max {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+    let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).env(CARRY, carried.encode()).exec();
+    format!("could not restart {}: {err}", exe.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carried_state_round_trips_and_drops_anything_but_ids() {
+        let c = Carried {
+            hidden: ["@3".to_string(), "@12".to_string()].into(),
+            collapsed: ["$2".to_string()].into(),
+            terminal: ["%40".to_string()].into(),
+            show_rail: Some(false),
+            rail_width: Some(36),
+        };
+        assert_eq!(Carried::decode(&c.encode()), c);
+        let hostile = Carried::decode("hidden @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");
+        assert_eq!(hostile.hidden, ["@1".to_string()].into());
+        assert_eq!(hostile.rail_width, None);
+    }
+}

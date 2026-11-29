@@ -14,6 +14,14 @@ target/release/attache -L some-name    # another server (tests: always a throwaw
 Run it directly in Terminal, Ghostty or iTerm2. Inside a pane of the server
 it would show, it refuses (it would draw itself inside itself).
 
+`./reload.sh` builds and then restarts every running copy of this build in
+place: each gets SIGUSR1, tidies its terminal as quitting does and execs the
+new binary in the same tab, keeping its hidden windows, folded sessions,
+the windows switched to their terminal and the rail's width (`restart.rs`).
+A running attache advertises that it can do this with
+`~/.cache/attache/restartable/<pid>`; one started before restarting existed
+has no handler and is left alone, since SIGUSR1 would simply kill it.
+
 ## Using it
 
 The screen is three columns: the rail (sessions, their windows, the usage
