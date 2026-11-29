@@ -23,6 +23,20 @@ impl App {
             MenuFor::Window { session, window } => self.window_menu(session, window),
             MenuFor::Session { session } => self.session_menu(session),
             MenuFor::Rail => self.rail_menu(),
+            MenuFor::Chat { session, window, pane, selected, message } => {
+                let mut items = Vec::new();
+                if *selected {
+                    items.push(MenuItem::action("Copy", Action::CopySelection { pane: pane.clone() }));
+                }
+                if let Some(text) = message {
+                    items.push(MenuItem::action("Copy Message", Action::CopyText { text: text.clone() }));
+                }
+                if !items.is_empty() {
+                    items.push(MenuItem::separator());
+                }
+                items.extend(self.window_menu(session, window));
+                items
+            }
             MenuFor::Pane { session, window, col, row } => {
                 let mut items = self.window_menu(session, window);
                 items.push(MenuItem::separator());
@@ -42,6 +56,13 @@ impl App {
             .map(|t| host::tag_color(&t.color))
             .collect();
         let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() }), tags];
+        // The chat page and the terminal are two faces of one window with an
+        // agent in it; this is the way between them besides Ctrl-] t.
+        if self.window_agent(window).is_some_and(|a| a.is_followed()) {
+            let label = if self.chat.terminal.contains(window) { "Show Chat" } else { "Show Terminal" };
+            items.insert(0, MenuItem::action(label, Action::ToggleChat { window: window.into() }));
+            items.insert(1, MenuItem::separator());
+        }
         items.push(MenuItem::separator());
         // Finder opens on the machine attache runs on; over ssh that is not
         // the screen the person is looking at.
@@ -345,6 +366,12 @@ impl App {
                 self.hiding_active = None;
             }
             Action::ToggleGit => self.toggle_side(),
+            Action::ToggleChat { window } => self.toggle_chat(&window),
+            Action::CopySelection { pane } => self.copy_selection(&pane),
+            Action::CopyText { text } => {
+                self.copy_to_clipboard(&text);
+                self.status = Some(("Copied the message".into(), false));
+            }
             Action::ShowKeys => self.prefix_pending = true,
             Action::NewProject => {
                 let home = std::env::var("HOME").unwrap_or_default();
@@ -464,6 +491,12 @@ impl App {
     }
 
     pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
+        let request = match request {
+            Request::Input { pane, pending } => return self.on_input_result(pane, pending, result),
+            Request::Reveal(_) => return self.on_reveal(result),
+            Request::Seen => return,
+            other => other,
+        };
         let lines = match result {
             Ok(lines) => lines,
             Err(why) => {
@@ -532,6 +565,7 @@ impl App {
                     self.refresh_wanted = true;
                 }
             },
+            Request::Input { .. } | Request::Reveal(_) | Request::Seen => {}
         }
     }
 

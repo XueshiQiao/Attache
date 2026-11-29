@@ -1,0 +1,772 @@
+//! The chat page: an agent's conversation over its window's terminal, the
+//! content half's default face for a window with Claude or Antigravity in
+//! it, as in the Mac app. The terminal keeps running underneath, so
+//! `Ctrl-] t` switches back instantly and shows exactly what this page did.
+//!
+//! Nothing here is authored by this program. The conversation is the
+//! agent's own transcript, followed by attache-cli (`follow`); what the
+//! agent is doing and what is on its screen come from attache-cli too
+//! (`agents --watch`, and `agents --watch --pane` for the page in front);
+//! and everything the person does reaches the agent through `attache-cli
+//! input`, which presses a key only after reading the screen again itself.
+//! The Mac app's `AgentChatModel` is the reference for every rule here.
+
+pub mod composer;
+pub mod images;
+pub mod markdown;
+pub mod rows;
+pub mod text;
+pub mod view;
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use crate::agents::{self, AgentRow, Condition, Phase, Screen};
+use crate::host::{Request, Stream};
+use crate::{App, AppEvent};
+use rows::{Pending, Row, Status};
+
+/// How long to wait before starting a stream again: 3 s, doubling to a
+/// minute while it keeps ending with nothing said, back to 3 s once it says
+/// something. A wait, not a poll: it only runs after a stream ended.
+#[derive(Default)]
+struct Retry(u64);
+
+impl Retry {
+    fn next(&mut self) -> Duration {
+        self.0 = if self.0 == 0 { 3 } else { (self.0 * 2).min(60) };
+        Duration::from_secs(self.0)
+    }
+    fn reset(&mut self) {
+        self.0 = 0;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Transcript {
+    Loading,
+    Live,
+    Missing,
+}
+
+/// Something to do after a wait, sent back as an event by a sleeping
+/// thread. No process is started by the wait itself.
+#[derive(Clone, Debug)]
+pub enum Later {
+    HostAgents,
+    Watch { pane: String, generation: u64 },
+    Follow { pane: String, generation: u64 },
+    Unconfirmed { pane: String, id: u64 },
+}
+
+enum Owner {
+    Host,
+    Watch(String),
+    Follow(String),
+}
+
+/// One agent's conversation and everything a click can do to it.
+pub struct Page {
+    pub agent: Option<AgentRow>,
+    pub screen: Screen,
+    pub rows: Vec<Row>,
+    /// Indexed as attache-cli indexes its rows: a row this program cannot
+    /// read keeps its place as None, because `from` counts it. Dropping it
+    /// made every later `from` land one row early or late (the Mac app, the
+    /// day `narration` was added).
+    from_here: Vec<Option<Row>>,
+    pub status: Option<Status>,
+    pub transcript: Transcript,
+    /// Reading began part-way into the file; older turns are not shown.
+    pub earlier: bool,
+    pub loading_earlier: bool,
+    pub pending: Vec<Pending>,
+    pub notice: Option<String>,
+
+    watch: Option<Stream>,
+    follow: Option<Stream>,
+    watch_generation: u64,
+    follow_generation: u64,
+    watch_retry: Retry,
+    follow_retry: Retry,
+    followed: Option<(String, String)>,
+    /// Files the followed conversation went on from (`switched`): the agent
+    /// list can still name one for a moment afterwards, and that is not
+    /// another conversation to go back to.
+    continued_from: HashSet<String>,
+    history_start: Option<i64>,
+    before: Option<i64>,
+    fresh: bool,
+    next_pending: u64,
+
+    /// What the page itself holds, as the Mac page does: which folds and
+    /// long rows are open, where it is scrolled to, the draft.
+    pub open: HashSet<String>,
+    /// Lines up from the bottom; 0 follows new rows as they come.
+    pub scroll: usize,
+    pub last_height: usize,
+    pub composer: composer::Composer,
+    /// A risky answer pressed once, waiting for its second press.
+    pub armed: Option<(String, u32)>,
+    pub cache: view::Cache,
+    /// The last frame's conversation lines, which message each came from
+    /// and those messages' text, and where they were drawn: (top, left,
+    /// first line shown, rows).
+    pub rendered: Vec<text::Line>,
+    pub origins: Vec<Option<usize>>,
+    pub sources: Vec<String>,
+    pub view: Option<(u16, u16, usize, u16)>,
+    /// A selection in the conversation, as (line, column) of where it began
+    /// and where it is now; lines count from the conversation's top, so it
+    /// stays on its text as the page scrolls.
+    pub selection: Option<((usize, u16), (usize, u16))>,
+    pub selecting: bool,
+    /// The last press: when, where, and how many in a row (double and
+    /// triple clicks).
+    pub last_press: Option<(std::time::Instant, (usize, u16), u8)>,
+}
+
+impl Page {
+    fn new(pane: String, agent: Option<AgentRow>) -> Page {
+        let _ = pane;
+        Page {
+            agent,
+            screen: Screen::default(),
+            rows: Vec::new(),
+            from_here: Vec::new(),
+            status: None,
+            transcript: Transcript::Loading,
+            earlier: false,
+            loading_earlier: false,
+            pending: Vec::new(),
+            notice: None,
+            watch: None,
+            follow: None,
+            watch_generation: 0,
+            follow_generation: 0,
+            watch_retry: Retry::default(),
+            follow_retry: Retry::default(),
+            followed: None,
+            continued_from: HashSet::new(),
+            history_start: None,
+            before: None,
+            fresh: true,
+            next_pending: 1,
+            open: HashSet::new(),
+            scroll: 0,
+            last_height: 0,
+            composer: composer::Composer::default(),
+            armed: None,
+            cache: view::Cache::default(),
+            rendered: Vec::new(),
+            origins: Vec::new(),
+            sources: Vec::new(),
+            view: None,
+            selection: None,
+            selecting: false,
+            last_press: None,
+        }
+    }
+
+    pub fn phase(&self) -> Option<Phase> {
+        self.agent.as_ref().map(|a| a.phase)
+    }
+
+    /// The docks follow the agent's phase as on the phone: a menu is
+    /// answered only while Claude says it waits, and a panel is offered
+    /// only while it neither waits nor works.
+    pub fn approval(&self) -> Option<&agents::Approval> {
+        (self.phase() == Some(Phase::NeedsYou)).then_some(self.screen.approval.as_ref()).flatten()
+    }
+    pub fn question(&self) -> Option<&agents::Question> {
+        (self.phase() == Some(Phase::NeedsYou)).then_some(self.screen.question.as_ref()).flatten()
+    }
+    pub fn activity(&self) -> Option<&(String, Option<String>)> {
+        (self.phase() == Some(Phase::Working)).then_some(self.screen.activity.as_ref()).flatten()
+    }
+    pub fn panel(&self) -> Option<&Vec<String>> {
+        match self.phase() {
+            Some(Phase::NeedsYou | Phase::Working) | None => None,
+            _ => self.screen.panel.as_ref(),
+        }
+    }
+
+    pub fn can_type(&self) -> bool {
+        self.agent.is_some() && self.phase() != Some(Phase::NeedsYou) && self.panel().is_none()
+    }
+
+    fn publish(&mut self) {
+        self.rows = self.from_here.iter().flatten().cloned().collect();
+        self.transcript = Transcript::Live;
+        self.earlier = self.history_start.unwrap_or(0) > 0;
+        // A sent message is confirmed once the agent has written it down.
+        let rows = &self.rows;
+        self.pending.retain(|p| !p.confirmed_by(rows));
+    }
+}
+
+pub fn is_followable(path: &str) -> bool {
+    path.starts_with('/') && path.ends_with(".jsonl") && path.len() <= 4096 && !path.chars().any(|c| c.is_control())
+}
+
+/// Every page, the host's agents and the guard's values.
+#[derive(Default)]
+pub struct Chat {
+    pub agents: Vec<AgentRow>,
+    host: Option<Stream>,
+    host_retry: Retry,
+    pub pages: HashMap<String, Page>,
+    /// Most recently shown last; the oldest go beyond `KEEP`.
+    recent: Vec<String>,
+    /// Windows switched to their terminal: this program's own, like the
+    /// Mac app's `terminalWindows` — tmux has no opinion about it.
+    pub terminal: HashSet<String>,
+    /// The values behind the guard's placeholders, in memory only — never
+    /// a file or a log: the vault on the host is the one place a value is
+    /// kept.
+    pub values: HashMap<String, String>,
+    asked: HashMap<String, Instant>,
+    streams: HashMap<u64, Owner>,
+    next_stream: u64,
+    /// Where each clickable thing was drawn in the last frame.
+    pub hits: Vec<(ratatui::layout::Rect, text::Target)>,
+    /// Placeholders the last frame drew without a value.
+    pub wanted: Vec<String>,
+    pub images: images::Images,
+    /// Pictures the last frame asked for, and where it placed the visible
+    /// ones (kitty and iTerm2; half-blocks are drawn into the frame).
+    pub want_images: Vec<(String, images::Source)>,
+    pub placements: Vec<images::Placement>,
+    /// The page drawn in the last frame.
+    pub shown: Option<String>,
+    seen: HashSet<(String, i64)>,
+}
+
+/// Pages kept following their conversation while not in front: switching
+/// back to one of them is instant.
+const KEEP: usize = 6;
+
+impl App {
+    fn stream(&mut self, args: Vec<String>, owner: Owner) -> Option<Stream> {
+        let cli = self.cli.clone()?;
+        self.chat.next_stream += 1;
+        let id = self.chat.next_stream;
+        let stream = cli.stream(&args, id, self.events.clone())?;
+        self.chat.streams.insert(id, owner);
+        Some(stream)
+    }
+
+    pub fn later(&self, after: Duration, what: Later) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            let _ = events.send(AppEvent::Later(what));
+        });
+    }
+
+    /// One `agents --watch` for the host, for as long as this program runs:
+    /// attache-cli reads the host when the kernel says something changed
+    /// and sends the list only when it did.
+    pub fn start_agents(&mut self) {
+        self.chat.host = self.stream(vec!["agents".into(), "--watch".into()], Owner::Host);
+    }
+
+    pub fn on_later(&mut self, what: Later) {
+        match what {
+            Later::HostAgents => {
+                if self.chat.host.is_none() {
+                    self.start_agents();
+                }
+            }
+            Later::Watch { pane, generation } => {
+                let wanted = self.chat.shown.as_deref() == Some(pane.as_str());
+                if let Some(page) = self.chat.pages.get(&pane) {
+                    if page.watch_generation == generation && page.watch.is_none() && wanted {
+                        self.start_watch(&pane);
+                    }
+                }
+            }
+            Later::Follow { pane, generation } => {
+                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                if page.follow_generation != generation || page.follow.is_some() {
+                    return;
+                }
+                if page.rows.is_empty() {
+                    page.transcript = Transcript::Missing;
+                }
+                if let Some((path, kind)) = page.followed.clone() {
+                    self.start_follow(&pane, &path, &kind);
+                }
+            }
+            Later::Unconfirmed { pane, id } => {
+                if let Some(p) = self.chat.pages.get_mut(&pane).and_then(|page| page.pending.iter_mut().find(|p| p.id == id)) {
+                    p.unconfirmed = true;
+                }
+            }
+        }
+    }
+
+    pub fn on_stream(&mut self, id: u64, line: Option<String>) {
+        let Some(owner) = self.chat.streams.get(&id) else { return };
+        let owner = match owner {
+            Owner::Host => Owner::Host,
+            Owner::Watch(p) => Owner::Watch(p.clone()),
+            Owner::Follow(p) => Owner::Follow(p.clone()),
+        };
+        match (owner, line) {
+            (Owner::Host, Some(line)) => {
+                if self.chat.host.as_ref().map(|s| s.id) != Some(id) {
+                    return;
+                }
+                let Some(o) = agents::object(&line) else { return };
+                if o.get("t").and_then(|t| t.as_str()) == Some("agents") {
+                    self.chat.host_retry.reset();
+                    self.chat.agents = agents::parse_agents(&o);
+                }
+            }
+            (Owner::Host, None) => {
+                self.chat.streams.remove(&id);
+                if self.chat.host.as_ref().map(|s| s.id) == Some(id) {
+                    self.chat.host = None;
+                    let wait = self.chat.host_retry.next();
+                    self.later(wait, Later::HostAgents);
+                }
+            }
+            (Owner::Watch(pane), Some(line)) => self.on_watch(&pane, id, &line),
+            (Owner::Watch(pane), None) => {
+                self.chat.streams.remove(&id);
+                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                if page.watch.as_ref().map(|s| s.id) != Some(id) {
+                    return;
+                }
+                page.watch = None;
+                let (wait, generation) = (page.watch_retry.next(), page.watch_generation);
+                self.later(wait, Later::Watch { pane, generation });
+            }
+            (Owner::Follow(pane), Some(line)) => self.on_follow(&pane, id, &line),
+            (Owner::Follow(pane), None) => {
+                self.chat.streams.remove(&id);
+                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                if page.follow.as_ref().map(|s| s.id) != Some(id) {
+                    return;
+                }
+                page.follow = None;
+                let (wait, generation) = (page.follow_retry.next(), page.follow_generation);
+                self.later(wait, Later::Follow { pane, generation });
+            }
+        }
+    }
+
+    /// The pane whose chat is in front: the current window's agent, when
+    /// attache-cli reads a conversation for it and the window was not
+    /// switched to its terminal.
+    pub fn chat_pane(&self) -> Option<String> {
+        let window = self.current_window()?;
+        if self.chat.terminal.contains(&window.id) {
+            return None;
+        }
+        self.window_agent(&window.id).filter(|a| a.is_followed()).map(|a| a.pane.clone())
+    }
+
+    /// The agent that speaks for a window: the most urgent of its panes.
+    pub fn window_agent(&self, window: &str) -> Option<&AgentRow> {
+        self.chat.agents.iter().find(|a| a.window == window)
+    }
+
+    /// Bring the pages in line with what is in front: the page shown has
+    /// its pane watched, every other page has not; pages beyond the few
+    /// kept are dropped with their streams. Run before every frame; it
+    /// starts something only when what is in front changed.
+    pub fn sync_chat(&mut self) {
+        // The person is looking at this window: an agent in it that
+        // finished becomes Idle (attache-cli keeps that).
+        if let Some(window) = self.current_window().map(|w| w.id.clone()) {
+            let done: Vec<Vec<String>> = self
+                .chat
+                .agents
+                .iter()
+                .filter(|a| a.window == window)
+                .filter(|a| self.chat.seen.insert((a.conversation.clone().unwrap_or_default(), a.since)))
+                .filter_map(AgentRow::seen_args)
+                .collect();
+            if let Some(cli) = self.cli.clone() {
+                for args in done {
+                    cli.run(args, Request::Seen, self.events.clone());
+                }
+            }
+        }
+
+        let shown = self.chat_pane();
+        let agents = self.chat.agents.clone();
+        for (pane, page) in self.chat.pages.iter_mut() {
+            if let Some(found) = agents.iter().find(|a| &a.pane == pane) {
+                page.agent = Some(found.clone());
+            }
+        }
+        if let Some(pane) = shown.clone() {
+            if !self.chat.pages.contains_key(&pane) {
+                let agent = agents.iter().find(|a| a.pane == pane).cloned();
+                self.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
+            }
+            self.chat.recent.retain(|p| p != &pane);
+            self.chat.recent.push(pane.clone());
+            if let Some(agent) = self.chat.pages[&pane].agent.clone() {
+                if let Some(path) = agent.transcript.clone().filter(|_| agent.is_followed()) {
+                    self.follow_transcript(&pane, &path, &agent.kind);
+                } else if self.chat.pages[&pane].transcript == Transcript::Loading && agent.transcript.is_none() {
+                    self.chat.pages.get_mut(&pane).unwrap().transcript = Transcript::Missing;
+                }
+            }
+        }
+        if shown != self.chat.shown {
+            if let Some(old) = self.chat.shown.take() {
+                if let Some(page) = self.chat.pages.get_mut(&old) {
+                    page.watch_generation += 1;
+                    page.watch = None;
+                }
+            }
+            self.chat.shown = shown.clone();
+            if let Some(pane) = &shown {
+                self.start_watch(pane);
+            }
+        }
+        // Pages whose agent is gone from the host go too, and the oldest
+        // beyond the few kept.
+        let alive: HashSet<&str> = self.chat.agents.iter().map(|a| a.pane.as_str()).collect();
+        let shown_ref = self.chat.shown.clone();
+        let mut drop: Vec<String> =
+            self.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && Some(*p) != shown_ref.as_ref()).cloned().collect();
+        while self.chat.recent.len() > KEEP {
+            drop.push(self.chat.recent.remove(0));
+        }
+        for pane in drop {
+            if Some(&pane) == shown_ref.as_ref() {
+                continue;
+            }
+            self.chat.pages.remove(&pane);
+            self.chat.recent.retain(|p| p != &pane);
+        }
+    }
+
+    fn start_watch(&mut self, pane: &str) {
+        let args = vec!["agents".into(), "--watch".into(), "--pane".into(), pane.to_string()];
+        let stream = self.stream(args, Owner::Watch(pane.to_string()));
+        if let Some(page) = self.chat.pages.get_mut(pane) {
+            page.watch_generation += 1;
+            page.watch = stream;
+        }
+    }
+
+    fn on_watch(&mut self, pane: &str, id: u64, line: &str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        if page.watch.as_ref().map(|s| s.id) != Some(id) {
+            return;
+        }
+        page.watch_retry.reset();
+        let Some(o) = agents::object(line) else { return };
+        match o.get("t").and_then(|t| t.as_str()) {
+            Some("agents") => {
+                if let Some(found) = agents::parse_agents(&o).into_iter().next() {
+                    page.agent = Some(found);
+                }
+            }
+            Some("screen") => {
+                page.screen = Screen::parse(&o);
+                if page.approval().map(|a| &a.fingerprint) != page.armed.as_ref().map(|(fp, _)| fp) {
+                    page.armed = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn follow_transcript(&mut self, pane: &str, path: &str, kind: &str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        if !is_followable(path) || !(kind == "claude" || kind == "agy") {
+            return;
+        }
+        let same = page.followed.as_ref().is_some_and(|(p, _)| p == path);
+        if (same && page.follow.is_some()) || page.continued_from.contains(path) {
+            return;
+        }
+        if same {
+            // Its stream ended and a restart is already waiting.
+            return;
+        }
+        let another = page.followed.is_some();
+        page.followed = Some((path.to_string(), kind.to_string()));
+        page.before = None;
+        if another {
+            // Another conversation in the same pane — a `/clear` starts a
+            // new file — shows only itself, at once.
+            page.continued_from.clear();
+            page.rows.clear();
+            page.from_here.clear();
+            page.history_start = None;
+            page.earlier = false;
+            page.loading_earlier = false;
+            page.status = None;
+            page.transcript = Transcript::Loading;
+            page.open.clear();
+            page.scroll = 0;
+        }
+        self.start_follow(pane, path, kind);
+    }
+
+    fn start_follow(&mut self, pane: &str, path: &str, kind: &str) {
+        let before = self.chat.pages.get(pane).and_then(|p| p.before);
+        let mut args = vec!["follow".to_string(), kind.to_string(), path.to_string()];
+        if let Some(before) = before {
+            args.push("--before".into());
+            args.push(before.to_string());
+        }
+        let stream = self.stream(args, Owner::Follow(pane.to_string()));
+        if let Some(page) = self.chat.pages.get_mut(pane) {
+            page.follow_generation += 1;
+            page.fresh = true;
+            page.follow = stream;
+        }
+    }
+
+    fn on_follow(&mut self, pane: &str, id: u64, line: &str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        if page.follow.as_ref().map(|s| s.id) != Some(id) {
+            return;
+        }
+        page.follow_retry.reset();
+        let Some(o) = agents::object(line) else { return };
+        match o.get("t").and_then(|t| t.as_str()) {
+            Some("switched") => {
+                // attache-cli follows the conversation into its new file and
+                // says so with a fresh `hello`; a restart must start there.
+                if let Some(moved) = o.get("path").and_then(|p| p.as_str()).filter(|p| is_followable(p)) {
+                    if let Some((from, kind)) = page.followed.clone() {
+                        page.continued_from.insert(from);
+                        page.followed = Some((moved.to_string(), kind));
+                    }
+                }
+            }
+            Some("waiting") => {
+                if page.rows.is_empty() {
+                    page.transcript = Transcript::Loading;
+                }
+            }
+            Some("hello") => {
+                page.history_start = o.get("start").and_then(|s| s.as_i64());
+                page.fresh = true;
+            }
+            Some("items") => {
+                let from = o.get("from").and_then(|f| f.as_u64()).unwrap_or(0) as usize;
+                let items: Vec<Option<Row>> = o
+                    .get("items")
+                    .and_then(|i| i.as_array())
+                    .map(|list| list.iter().map(|i| i.as_object().and_then(Row::parse)).collect())
+                    .unwrap_or_default();
+                if page.fresh {
+                    page.from_here = items;
+                } else {
+                    page.from_here.truncate(from);
+                    page.from_here.extend(items);
+                }
+                page.fresh = false;
+                page.before = None;
+                page.loading_earlier = false;
+                page.publish();
+            }
+            Some("status") => page.status = Some(Status::parse(&o)),
+            _ => {}
+        }
+    }
+
+    /// Reads from further back: a new follow from before where this one
+    /// started, which sends every row again with the earlier ones in front.
+    pub fn load_earlier(&mut self, pane: &str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let (Some(start), Some((path, kind))) = (page.history_start, page.followed.clone()) else { return };
+        if page.loading_earlier || start <= 0 {
+            return;
+        }
+        page.loading_earlier = true;
+        page.before = Some(start);
+        self.start_follow(pane, &path, &kind);
+    }
+
+    // MARK: what a click or a key does
+
+    /// Types the message and Enter. attache-cli puts it in only if Claude's
+    /// own input box is on screen with nothing over it. The lines go as one,
+    /// as on the phone: Claude's prompt would take a newline as a send.
+    pub fn send_message(&mut self, pane: &str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let words = page.composer.text.replace("\r\n", "\n").split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if words.is_empty() {
+            return;
+        }
+        if page.phase() == Some(Phase::NeedsYou) {
+            page.notice = Some("Answer the question first".into());
+            return;
+        }
+        if !page.can_type() {
+            page.notice =
+                Some(if page.panel().is_some() { "Close the panel first" } else { "The agent is not there to take it" }.into());
+            return;
+        }
+        let id = page.next_pending;
+        page.next_pending += 1;
+        page.pending.push(Pending { id, text: words.clone(), unconfirmed: false, anchor: page.rows.last().map(|r| r.key().to_string()) });
+        page.composer.clear();
+        page.scroll = 0;
+        let args = vec!["input".into(), pane.to_string(), "--text".into(), crate::host::b64(&words), "--enter".into()];
+        self.cli_input(args, pane, Some(id));
+    }
+
+    fn cli_input(&mut self, args: Vec<String>, pane: &str, pending: Option<u64>) {
+        let Some(cli) = self.cli.clone() else {
+            if let Some(page) = self.chat.pages.get_mut(pane) {
+                page.notice = Some(agents::refusal("unreachable"));
+                page.pending.retain(|p| Some(p.id) != pending);
+            }
+            return;
+        };
+        cli.run(args, Request::Input { pane: pane.to_string(), pending }, self.events.clone());
+    }
+
+    pub fn on_input_result(&mut self, pane: String, pending: Option<u64>, result: Result<Vec<String>, String>) {
+        let outcome = match result {
+            Ok(lines) => agents::input_result(&lines),
+            Err(_) => Err(agents::refusal("unreachable")),
+        };
+        let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+        match outcome {
+            Ok(()) => {
+                if let Some(id) = pending {
+                    self.later(Duration::from_secs(15), Later::Unconfirmed { pane, id });
+                }
+            }
+            Err(why) => {
+                page.pending.retain(|p| Some(p.id) != pending);
+                page.notice = Some(why);
+            }
+        }
+    }
+
+    fn press(&mut self, pane: &str, key: &str, condition: Condition) {
+        if !condition.allows(key) {
+            return;
+        }
+        let args = vec!["input".into(), pane.to_string(), "--key".into(), key.to_string(), "--if".into(), condition.word()];
+        self.cli_input(args, pane, None);
+    }
+
+    /// Claude stops a turn on Esc. attache-cli presses it only while the
+    /// working line is up: an Esc after the turn ended lands on the idle
+    /// prompt, and two of those open the rewind menu.
+    pub fn interrupt(&mut self, pane: &str) {
+        if self.chat.pages.get(pane).is_some_and(|p| p.activity().is_some()) {
+            self.press(pane, "Escape", Condition::Working);
+        }
+    }
+
+    /// Answers the menu by its number, on that very menu only. No Enter
+    /// follows: Claude selects on the digit. An answer with a risk needs a
+    /// second press.
+    pub fn answer(&mut self, pane: &str, number: u32) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(menu) = page.approval().cloned() else { return };
+        let Some(option) = menu.options.iter().find(|o| o.number == number) else { return };
+        if let Some(risk) = &option.risk {
+            if page.armed != Some((menu.fingerprint.clone(), number)) {
+                page.armed = Some((menu.fingerprint.clone(), number));
+                page.notice = Some(format!("{risk} — press {number} again to choose it"));
+                return;
+            }
+        }
+        page.armed = None;
+        self.press(pane, &number.to_string(), Condition::Approval(menu.fingerprint));
+    }
+
+    /// Picks an answer to the question Claude asked: attache-cli moves the
+    /// cursor there, reads the screen again, and presses Enter only if the
+    /// cursor arrived on that very question.
+    pub fn choose(&mut self, pane: &str, row: Option<u32>) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(q) = page.question().cloned() else { return };
+        let row = match row {
+            Some(n) => match q.options.iter().find(|o| o.number == n) {
+                Some(o) if o.typed => {
+                    page.notice = Some("That answer needs typing; answer it in the terminal (Ctrl-] t)".into());
+                    return;
+                }
+                Some(_) => n.to_string(),
+                None => return,
+            },
+            None if q.submit_row => "submit".into(),
+            None => return,
+        };
+        let args = vec!["input".into(), pane.to_string(), "--choose".into(), row, "--if".into(), format!("question:{}", q.fingerprint)];
+        self.cli_input(args, pane, None);
+    }
+
+    /// One of a panel's keys, while it is still open. Enter chooses whatever
+    /// is selected, so it names the panel the person was looking at.
+    pub fn panel_key(&mut self, pane: &str, key: &'static str) {
+        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        if page.panel().is_none() {
+            return;
+        }
+        let condition = if key == "Enter" {
+            match page.screen.panel_fingerprint.clone() {
+                Some(fp) => Condition::Panel(Some(fp)),
+                None => {
+                    page.notice = Some("The panel is still being read, so nothing was sent".into());
+                    return;
+                }
+            }
+        } else {
+            Condition::Panel(None)
+        };
+        self.press(pane, key, condition);
+    }
+
+    pub fn toggle_chat(&mut self, window: &str) {
+        if !self.chat.terminal.remove(window) {
+            self.chat.terminal.insert(window.to_string());
+        }
+        self.cursor_style = None;
+    }
+
+    // MARK: the guard's values
+
+    /// Asks the host for the values of placeholders a frame drew without
+    /// one. A token the host had no value for (made on another host,
+    /// forgotten) is asked again a minute later, not on every frame.
+    pub fn want_values(&mut self, wanted: Vec<String>) {
+        let now = Instant::now();
+        let fresh: Vec<String> = wanted
+            .into_iter()
+            .filter(|t| !self.chat.values.contains_key(t))
+            .filter(|t| self.chat.asked.get(t).is_none_or(|at| now.duration_since(*at) > Duration::from_secs(60)))
+            .collect();
+        let Some(cli) = self.cli.clone() else { return };
+        for chunk in fresh.chunks(64) {
+            for t in chunk {
+                self.chat.asked.insert(t.clone(), now);
+            }
+            let mut args = vec!["guard".to_string(), "reveal".to_string()];
+            args.extend(chunk.iter().cloned());
+            cli.run(args, Request::Reveal(chunk.to_vec()), self.events.clone());
+        }
+    }
+
+    pub fn on_reveal(&mut self, result: Result<Vec<String>, String>) {
+        let Ok(lines) = result else { return };
+        let Some(o) = lines.iter().find_map(|l| agents::object(l)) else { return };
+        if let Some(values) = o.get("values").and_then(|v| v.as_object()) {
+            for (k, v) in values {
+                if let (true, Some(v)) = (text::is_token(k), v.as_str()) {
+                    self.chat.values.insert(k.clone(), v.to_string());
+                }
+            }
+        }
+    }
+}

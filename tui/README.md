@@ -20,10 +20,24 @@ The screen is three columns: the rail (sessions, their windows, the usage
 block, a footer), tmux, and — when opened — a tool on the right (Git:
 lazygit). Each divider can be dragged.
 
+A window with Claude or Antigravity in it shows its **chat page** in the
+middle instead of the terminal, as the Mac app does; `Ctrl-] t` (or the
+page's Terminal button, or the window's menu) switches to the terminal and
+back, and the terminal keeps running under the page either way. Each
+window row has a second line: its Git branch (read from the repository's
+HEAD file, no `git` started; the folder's name when there is none) and
+what its agent is doing — needs you, working, done, idle.
+`sidebar_shows_git = false` and `sidebar_shows_agent_text = false` in
+`~/.config/attache.toml`, the Mac app's settings, take either away (the
+state then becomes a coloured dot before the number), and both make the
+rows one line again.
+
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session, right-click: Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
-| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸ |
+| a window row | click opens it, double-click renames it, drag reorders it within its session, right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, Open Project ▸ |
+| anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
+| tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
 | "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
 | " Git " at the top | opens or closes the Git tool, on the current window's folder |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
@@ -38,6 +52,7 @@ lazygit). Each divider can be dragged.
 | `c` | new window in the current session |
 | `r` / `h` / `x` | rename / hide / kill (asks) the current window |
 | `m` | the current window's menu, driven by the arrow keys |
+| `t` | the current window's chat page / its terminal |
 | `g` | open or close the Git tool |
 | `Tab` (or `o`) | move the keyboard between tmux and the tool |
 | `b` | hide / show the rail (tmux gets the width) |
@@ -50,11 +65,55 @@ needs the desktop app running, as on the phone. The Git tool runs
 `git_tool_command` from `~/.config/attache.toml` when set (read, never
 written), else lazygit — as this program's child, not a tmux window.
 
+## The chat page
+
+Everything on it comes from attache-cli, like the phone's and the Mac
+app's: the conversation from `follow`, what the agent is doing from
+`agents --watch` (one for the host), and what is on its screen from
+`agents --watch --pane` (only for the page in front). Every key reaches the
+agent through `attache-cli input`, which names the screen it is for and
+reads the screen again before pressing anything — never `send-keys`.
+
+| part | what |
+|---|---|
+| header | the agent, its model, context, cost and cache, from its status line; Terminal |
+| the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
+| the docks | a permission menu (digits or clicks; an answer with a risk takes a second press), a question (digits, Enter submits a multiple choice), a panel (arrows, Tab, Enter, Esc), the working line (Esc stops the turn) |
+| pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
+| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line (the lines go as one message, as on the phone); PageUp / PageDown and the wheel scroll |
+
+The privacy guard's placeholders show as their real values on an amber
+tint, asked of `guard reveal` on this host and kept in memory only; hover
+one for the placeholder the model saw, click it to copy the value.
+
+Text on the page is selected with the mouse and copied when the button is
+let go: drag for any stretch (past the top or the bottom the page scrolls
+under it), double-click for a word, triple-click for a whole line as it was
+written. Ctrl+C copies the selection again; the right-click menu has Copy
+and Copy Message (the message under the pointer, as its Markdown). What is
+copied is what was said — no quote bars, margins or card edges, lines the
+column wrapped joined back — with the guard's real values in it. It goes
+out as OSC 52, so it reaches the clipboard of the machine the terminal is
+on, over ssh too (Terminal.app ignores OSC 52; there, when attache runs on
+the same machine, pbcopy does it).
+
+Pictures are shown the best way the terminal allows, asked of it at
+startup rather than guessed from its name: the kitty graphics protocol
+(Ghostty, kitty, WezTerm; each picture is sent once and the visible part
+placed on every frame), iTerm2's inline images, or else half-block
+characters — two pixels a cell, which every terminal shows, Terminal.app
+included; there a diagram stays code, its lettering being unreadable.
+A menu or a dialog hides the pictures while it is open.
+
+Not there yet: attaching files.
+
 ## How it is put together
 
 | file | what it does |
 |---|---|
 | `rail.rs` | the rail: rows, clicks, drag to reorder, the usage block and its tooltip |
+| `chat/` | the chat page: `mod.rs` the model and its attache-cli streams, `rows.rs` the rows and how they fold, `markdown.rs`, `text.rs` (wrapping, colours, the guard's values), `view.rs` (drawing, clicks, keys), `composer.rs` |
+| `agents.rs` | attache-cli's agent rows, screen readings and `input` rules |
 | `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
 | `overlay.rs` | context menus with submenus, dialogs with text fields, tooltips |
 | `sidebar.rs` | the tool on the right (lazygit in an emulator of its own) |
@@ -101,10 +160,24 @@ no connection is made while the tmux binary and server versions differ.
 - Shift+Enter, Esc, Alt+b, Enter and the arrows reaching a program in a pane
   with the owner's `extended-keys on` / `csi-u` (bytes read in the pane)
 
+- the chat page against a fake Claude in a throwaway server (a signed copy
+  of bash named `claude`, a synthetic transcript, its own HOME so the guard
+  vault was a fresh one): rows and folds, Markdown, a placeholder shown as
+  its value (a documentation address), a message typed and confirmed, Esc
+  reaching the agent only while it worked, a risky answer needing a second
+  press, a panel's Esc, a question answered, switching to the terminal and
+  back; 0 forks in 20 s of attache with the page up, and none from the three
+  attache-cli streams once settled; 2,400 rows loaded and scrolled through in
+  well under a second of CPU, earlier rows read as the top was reached
+
 ## Not yet measured
 
 - a real Terminal.app / Ghostty / iTerm2: the colour probe, true colour, mouse, OSC 52 there
 - the version-mismatch refusal, and a tmux ≤ 3.5 server (octal-escaped replies)
+- the chat page against a real Claude Code or Antigravity
+- pictures in a real terminal: the kitty protocol (Ghostty) and iTerm2's are
+  covered only by a test of the bytes written; half-blocks were seen in the
+  harness
 
 ## Emoji sequences
 

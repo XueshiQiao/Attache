@@ -664,6 +664,7 @@ pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
     ("h", "hide it from the rail", KeyCode::Char('h')),
     ("x", "kill this window (asks)", KeyCode::Char('x')),
     ("m", "this window's menu", KeyCode::Char('m')),
+    ("t", "chat / terminal of this window", KeyCode::Char('t')),
     ("g", "Git tool on the right", KeyCode::Char('g')),
     ("Tab", "keyboard to tmux / the tool", KeyCode::Tab),
     ("b", "hide / show the rail", KeyCode::Char('b')),
@@ -734,7 +735,29 @@ fn set(buf: &mut Buffer, x: u16, y: u16, symbol: &str, style: Style) {
     }
 }
 
+/// The ground every box is filled with: the outer terminal's own
+/// background, set once at startup when it said what that is. It looks the
+/// same as no colour at all, and is not the same to a terminal showing
+/// pictures: the chat page places kitty pictures below every cell that has
+/// a background colour, so a box filled with this one covers a picture —
+/// a tooltip over a picture used to be drawn behind it (reported
+/// 2026-11-29). Unset, boxes have no ground and the pictures are hidden
+/// while a menu or dialog is open instead.
+static GROUND: std::sync::OnceLock<Color> = std::sync::OnceLock::new();
+
+pub fn set_ground(color: Color) {
+    let _ = GROUND.set(color);
+}
+
+pub fn has_ground() -> bool {
+    GROUND.get().is_some()
+}
+
 fn fill(buf: &mut Buffer, r: Rect, style: Style) {
+    let style = match (style.bg, GROUND.get()) {
+        (None, Some(ground)) => style.bg(*ground),
+        _ => style,
+    };
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {

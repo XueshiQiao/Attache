@@ -22,6 +22,7 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 x        kill this window (asks)     m     this window's menu\n\
     \x20 g        the Git tool on the right   Tab   move the keyboard between tmux and the tool\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
+    \x20 t        this window's chat / its terminal\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
     Mouse: click a window to open it, double-click to rename it, drag it to reorder,\n\
     right-click a window or a session for everything else. Drag a divider to resize.";
@@ -75,6 +76,9 @@ impl App {
                     hidden += 1;
                 } else {
                     rows.push((Row::Window(session.id.clone(), window.id.clone()), Line::default()));
+                    if self.rail_git || self.rail_agent_text {
+                        rows.push((Row::Detail(session.id.clone(), window.id.clone()), Line::default()));
+                    }
                 }
             }
             if hidden > 0 {
@@ -157,7 +161,22 @@ impl App {
                         put(buf, &mut fx, y, right, " ", style);
                     }
                     let marker = if window.active && !is_current { "·" } else { " " };
-                    put(buf, &mut x, y, right, &format!("  {marker}{:>2} ", window.index), style);
+                    // What the window's agent is doing: in words on the second
+                    // line, or — when the words are switched off — as a dot
+                    // before the number. attache-cli's word, nothing worked out here.
+                    let dot = self.window_agent(id).filter(|_| !self.rail_agent_text).and_then(|a| match a.phase {
+                        crate::agents::Phase::NeedsYou => Some(Color::Indexed(214)),
+                        crate::agents::Phase::Working => Some(Color::Indexed(74)),
+                        crate::agents::Phase::Done => Some(Color::Indexed(71)),
+                        crate::agents::Phase::Idle => None,
+                    });
+                    if !self.rail_agent_text {
+                        match dot {
+                            Some(color) => put(buf, &mut x, y, right, "●", hl.mark(style, color)),
+                            None => put(buf, &mut x, y, right, " ", style),
+                        }
+                    }
+                    put(buf, &mut x, y, right, &format!("{marker}{:>2} ", window.index), style);
                     let dots: Vec<Color> = window
                         .tags
                         .iter()
@@ -173,8 +192,42 @@ impl App {
                         }
                     }
                 }
+                Row::Detail(session, id) => {
+                    let Some(window) = self.window(id) else { continue };
+                    let selected = current_session.as_deref() == Some(session.as_str())
+                        && current_window.as_deref() == Some(id.as_str());
+                    let mut style = Style::new().add_modifier(underline);
+                    if selected {
+                        style = hl.base(style);
+                    }
+                    if dragged.as_deref() == Some(id.as_str()) {
+                        style = style.add_modifier(Modifier::DIM);
+                    }
+                    let mut fx = rail.x;
+                    while fx < right {
+                        put(buf, &mut fx, y, right, " ", style);
+                    }
+                    // Lined up under the name.
+                    x = rail.x + if self.rail_agent_text { 4 } else { 5 };
+                    let state = self.window_agent(id).filter(|_| self.rail_agent_text).map(|a| match a.phase {
+                        crate::agents::Phase::NeedsYou => ("needs you", Color::Indexed(214)),
+                        crate::agents::Phase::Working => ("working", Color::Indexed(74)),
+                        crate::agents::Phase::Done => ("done", Color::Indexed(71)),
+                        crate::agents::Phase::Idle => ("idle", DIM),
+                    });
+                    let state_w = state.map(|(w, _)| w.len() as u16 + 1).unwrap_or(0);
+                    if self.rail_git {
+                        let place = self.branches.get(id).cloned().unwrap_or_else(|| folder_name(&window.path));
+                        let room = right.saturating_sub(x + state_w + 1) as usize;
+                        put(buf, &mut x, y, right, &head_truncate(&place, room), hl.mark(style, DIM));
+                    }
+                    if let Some((word, color)) = state {
+                        let mut sx = right.saturating_sub(state_w);
+                        put(buf, &mut sx, y, right, word, hl.mark(style, color));
+                    }
+                }
                 Row::Hidden(_, count) => {
-                    let text = format!("      {count} hidden · show");
+                    let text = format!("    {count} hidden · show");
                     put(buf, &mut x, y, right, &text, Style::new().fg(DIM).add_modifier(Modifier::ITALIC | underline));
                 }
             }
@@ -357,6 +410,9 @@ impl App {
     /// What the pointer is resting on, spelled out: a usage row's every
     /// window and when it resets.
     pub fn tooltip_at(&self, at: Position, layout: &Layout) -> Vec<(String, Style)> {
+        if layout.content.contains(at) && self.chat.shown.is_some() {
+            return self.chat_tooltip(at);
+        }
         let Some(rail) = layout.rail.filter(|r| r.contains(at)) else { return Vec::new() };
         let block = self.usage_block();
         let top = rail.y + self.list_height(rail) + 1;
@@ -391,7 +447,10 @@ impl App {
         let Some(rail) = layout.rail else { return };
         let list_h = self.list_height(rail);
         let in_list = mouse.row < rail.y + list_h;
-        let row = (mouse.row.saturating_sub(rail.y) + self.rail_scroll) as usize;
+        let mut row = (mouse.row.saturating_sub(rail.y) + self.rail_scroll) as usize;
+        if matches!(self.rows.get(row), Some(Row::Detail(..))) {
+            row -= 1;
+        }
         let at = Position { x: mouse.column, y: mouse.row };
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if in_list => {
@@ -491,7 +550,7 @@ impl App {
                     self.hidden.remove(&id);
                 }
             }
-            Row::Blank => {}
+            Row::Blank | Row::Detail(..) => {}
         }
     }
 
@@ -511,7 +570,8 @@ impl App {
             Row::Window(s, t) if s == session => {
                 let to = visible.iter().position(|w| w == t)?;
                 if to > from {
-                    DropPlan { anchor: visible.get(to + 1).map(|s| s.to_string()), line_row: over }
+                    let last = if matches!(self.rows.get(over + 1), Some(Row::Detail(..))) { over + 1 } else { over };
+                    DropPlan { anchor: visible.get(to + 1).map(|s| s.to_string()), line_row: last }
                 } else if to < from {
                     DropPlan { anchor: Some(t.clone()), line_row: over.checked_sub(1)? }
                 } else {
@@ -572,6 +632,9 @@ impl App {
     /// one being hidden right now), and keep the Git tool on the current
     /// window's folder.
     pub fn after_lists_changed(&mut self) {
+        if self.rail_git {
+            self.branches = self.windows.iter().filter_map(|w| Some((w.id.clone(), branch_of(&w.path)?))).collect();
+        }
         let existing: std::collections::HashSet<String> = self.windows.iter().map(|w| w.id.clone()).collect();
         self.hidden.retain(|id| existing.contains(id));
         let current = self.current_window().map(|w| w.id.clone());
@@ -596,4 +659,68 @@ fn truncate(s: &str, width: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// A boolean from `~/.config/attache.toml`, the Mac app's settings file:
+/// read here, never written. Missing or unreadable means the Mac app's
+/// default, which for every key read this way is on.
+pub fn setting(key: &str) -> bool {
+    std::env::var_os("HOME")
+        .map(|h| std::path::PathBuf::from(h).join(".config/attache.toml"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|t| t.get(key).and_then(|v| v.as_bool()))
+        .unwrap_or(true)
+}
+
+fn folder_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
+/// Cut from the front: branches are `type/topic` and the topic is the half
+/// that tells one from another, so `…/glass-note` survives where
+/// `post/glass…` would not (the Mac rail's rule).
+fn head_truncate(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in s.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        out.push(c);
+    }
+    out.reverse();
+    format!("…{}", out.into_iter().collect::<String>())
+}
+
+/// The branch checked out in the repository holding `path`, from its HEAD
+/// file: `ref: refs/heads/<name>`, or the first seven of a detached commit.
+/// A worktree's `.git` is a file naming the real folder.
+pub fn branch_of(path: &str) -> Option<String> {
+    let mut dir = std::path::Path::new(path);
+    loop {
+        let dotgit = dir.join(".git");
+        if let Ok(meta) = std::fs::metadata(&dotgit) {
+            let gitdir = if meta.is_dir() {
+                dotgit
+            } else {
+                let text = std::fs::read_to_string(&dotgit).ok()?;
+                let named = text.trim().strip_prefix("gitdir:")?.trim().to_string();
+                let named = std::path::PathBuf::from(named);
+                if named.is_absolute() { named } else { dir.join(named) }
+            };
+            let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
+            let head = head.trim();
+            return Some(match head.strip_prefix("ref: refs/heads/") {
+                Some(name) => name.to_string(),
+                None => head.chars().take(7).collect(),
+            });
+        }
+        dir = dir.parent()?;
+    }
 }

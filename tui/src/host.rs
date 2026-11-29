@@ -31,6 +31,34 @@ pub enum Request {
     /// A new tag; when made from a window's menu, it goes on that window too.
     TagSave { put_on: Option<String> },
     TagRemove,
+    /// `input` into a chat page's pane; `pending` is the message it typed.
+    Input { pane: String, pending: Option<u64> },
+    Reveal(Vec<String>),
+    Seen,
+}
+
+/// Variables an agent sets in the processes it starts. `guard reveal`
+/// refuses where one is set; this program is not an agent, but it may have
+/// been started from inside one's shell, so they are taken out of
+/// attache-cli's environment (the Mac app's `GuardCommands.agentMarks`).
+const AGENT_MARKS: [&str; 7] =
+    ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM", "_AGY_CMD", "AI_AGENT"];
+
+/// A long-lived attache-cli child whose every line comes back as
+/// `AppEvent::Stream(id, Some(line))`, and its end as `(id, None)`. Its
+/// stdin is held open: attache-cli's watches end when it closes, so a
+/// dropped `Stream` ends the child even if the kill were missed.
+pub struct Stream {
+    pub id: u64,
+    child: std::process::Child,
+    _stdin: Option<std::process::ChildStdin>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 #[derive(Clone)]
@@ -48,8 +76,50 @@ impl Cli {
         if let Some(socket) = &self.socket {
             command.env("ATTACHE_TMUX_SOCKET", socket);
         }
+        for mark in AGENT_MARKS {
+            command.env_remove(mark);
+        }
         command.stdin(Stdio::null());
         command
+    }
+
+    /// One command run to its end on the calling thread — for a thread of
+    /// its own, never the main one.
+    pub fn output(&self, args: &[String]) -> Option<String> {
+        let out = self.command().args(args).stderr(Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    pub fn stream(&self, args: &[String], id: u64, events: Sender<AppEvent>) -> Option<Stream> {
+        let mut child = self
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take()?;
+        // The reader goes in after the spawn succeeded (AGENTS.md).
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let line = String::from_utf8_lossy(&raw).trim_end().to_string();
+                if events.send(AppEvent::Stream(id, Some(line))).is_err() {
+                    return;
+                }
+            }
+            let _ = events.send(AppEvent::Stream(id, None));
+        });
+        Some(Stream { id, child, _stdin: stdin })
     }
 
     /// Run one command on a thread of its own and hand back its output

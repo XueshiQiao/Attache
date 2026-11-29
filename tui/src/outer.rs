@@ -16,6 +16,23 @@ pub struct Outer {
     pub truecolor: bool,
     /// Terminal.app, where OSC 52 is not honoured and pbcopy is the fallback.
     pub apple_terminal: bool,
+    /// How a picture can be shown.
+    pub graphics: Graphics,
+    /// One cell in pixels, when the terminal said (`CSI 16 t`).
+    pub cell_px: Option<(u16, u16)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Graphics {
+    /// The kitty graphics protocol: Ghostty, kitty, WezTerm — asked, not
+    /// guessed from a name, so it holds over ssh where TERM_PROGRAM is not
+    /// passed on.
+    Kitty,
+    /// iTerm2's inline images (OSC 1337).
+    Iterm,
+    /// Neither: pictures drawn in half-block characters, two pixels a cell,
+    /// which every terminal can show (Terminal.app).
+    Blocks,
 }
 
 /// Must be called in raw mode, before anything else reads stdin.
@@ -24,7 +41,9 @@ pub fn probe() -> Outer {
     // DA1 last: every terminal answers it, so its reply marks the end of the
     // answers and no timeout has to be waited out on a terminal that ignores
     // the colour queries.
-    let _ = out.write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c");
+    // The kitty graphics query asks for a 1x1 picture to be checked, not
+    // shown; a terminal without the protocol ignores it.
+    let _ = out.write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b[c");
     let _ = out.flush();
     let reply = read_until_da1(Duration::from_millis(500));
 
@@ -36,7 +55,19 @@ pub fn probe() -> Outer {
         || matches!(term_program.as_str(), "ghostty" | "iTerm.app" | "WezTerm" | "vscode")
         || env("TERM").contains("ghostty")
         || env("TERM").contains("kitty");
+    let kitty = reply.windows(9).any(|w| w == b"_Gi=31;OK");
+    let iterm = term_program == "iTerm.app" || env("LC_TERMINAL") == "iTerm2";
+    let graphics = if kitty {
+        Graphics::Kitty
+    } else if iterm {
+        Graphics::Iterm
+    } else {
+        Graphics::Blocks
+    };
+    let cell_px = cell_size(&reply);
     Outer {
+        graphics,
+        cell_px,
         answered_colours: foreground.is_some() && background.is_some(),
         foreground: foreground.unwrap_or(Rgb { r: 0, g: 0, b: 0 }),
         background: background.unwrap_or(Rgb { r: 255, g: 255, b: 255 }),
@@ -119,4 +150,39 @@ pub fn base64(data: &[u8]) -> String {
         }
     }
     out
+}
+
+/// `ESC [ 6 ; height ; width t`
+fn cell_size(buf: &[u8]) -> Option<(u16, u16)> {
+    let start = buf.windows(4).position(|w| w == b"\x1b[6;")? + 4;
+    let rest = &buf[start..];
+    let end = rest.iter().position(|b| *b == b't')?;
+    let text = std::str::from_utf8(&rest[..end]).ok()?;
+    let (h, w) = text.split_once(';')?;
+    let (h, w) = (h.parse::<u16>().ok()?, w.parse::<u16>().ok()?);
+    (h > 0 && w > 0).then_some((w, h))
+}
+
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
 }

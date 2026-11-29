@@ -6,6 +6,8 @@
 //! read by an embedded emulator and copied into this program's screen.
 
 mod actions;
+mod agents;
+mod chat;
 mod cluster;
 mod control;
 mod embed;
@@ -51,6 +53,11 @@ pub enum AppEvent {
     Control(u64, ControlEvent),
     Cli(host::Request, Result<Vec<String>, String>),
     Usage(String),
+    /// A line from a long-lived attache-cli child, or None when it ended.
+    Stream(u64, Option<String>),
+    Later(chat::Later),
+    /// A picture read and decoded, or why it could not be.
+    Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
 }
 
 /// Something a menu item does. Carries ids only: what it acts on is looked
@@ -79,6 +86,9 @@ pub enum Action {
     ToggleGit,
     ShowKeys,
     PassRightClick { col: u16, row: u16 },
+    ToggleChat { window: String },
+    CopySelection { pane: String },
+    CopyText { text: String },
     RemoveProject { project: String },
 }
 
@@ -106,6 +116,8 @@ pub enum MenuFor {
     Pane { session: String, window: String, col: u16, row: u16 },
     /// A right-click anywhere else on the rail: making things.
     Rail,
+    /// A right-click on the chat page: copying, then the window's menu.
+    Chat { session: String, window: String, pane: String, selected: bool, message: Option<String> },
 }
 
 pub enum Overlay {
@@ -132,6 +144,8 @@ pub enum Drag {
     Window { session: String, window: String, start: usize, over: Option<usize>, moved: bool },
     Content,
     Side,
+    /// A press on the chat page: a selection, until the release.
+    Chat,
 }
 
 /// One row of the rail, and what a click on it means.
@@ -141,6 +155,9 @@ pub enum Row {
     Blank,
     Session(String),
     Window(String, String),
+    /// A window row's second line: its branch or folder, and what its
+    /// agent is doing. Clicks on it are clicks on the window.
+    Detail(String, String),
     Hidden(String, usize),
 }
 
@@ -206,8 +223,17 @@ pub struct App {
     side_open: bool,
     side_width: u16,
     side: sidebar::Sidebar,
+    chat: chat::Chat,
     focus: Focus,
     rail_scroll: u16,
+    /// What a window row's second line shows: the Mac app's
+    /// `sidebar_shows_git` and `sidebar_shows_agent_text`, read from
+    /// `~/.config/attache.toml` at startup and never written.
+    rail_git: bool,
+    rail_agent_text: bool,
+    /// Each window's branch, read from its repository's HEAD file when the
+    /// lists are read again — a file read, no `git` process.
+    branches: std::collections::HashMap<String, String>,
 
     overlay: Option<Overlay>,
     drag: Drag,
@@ -223,6 +249,9 @@ pub struct App {
     /// The footer's message, and whether it is an error.
     status: Option<(String, bool)>,
     quit: Option<String>,
+    /// A tooltip was drawn in this frame, and in the one before.
+    tooltip_shown: bool,
+    tip_was: bool,
 }
 
 fn main() {
@@ -322,10 +351,18 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         .ok()
         .filter(|w| w.columns > 0 && w.rows > 0)
         .map(|w| (w.width / w.columns, w.height / w.rows))
+        .filter(|(w, h)| *w > 0 && *h > 0)
+        // Over some connections the window size carries no pixels; the
+        // terminal's own answer to `CSI 16 t` then says how big a cell is.
+        .or(outer.cell_px)
         .unwrap_or((0, 0));
     let cli = host::locate_cli().map(|path| host::Cli { path, socket });
     let side_width = (size.0 * 2 / 5).max(40);
     let content = compute_layout(size, true, 30, false, side_width).content;
+    if outer.answered_colours {
+        let bg = outer.background;
+        overlay::set_ground(if outer.truecolor { Color::Rgb(bg.r, bg.g, bg.b) } else { Color::Indexed(embed::nearest_256(bg)) });
+    }
     let embedded = Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone())
         .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
@@ -361,8 +398,12 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         side_open: false,
         side_width,
         side: sidebar::Sidebar::default(),
+        chat: chat::Chat::default(),
         focus: Focus::Tmux,
         rail_scroll: 0,
+        rail_git: rail::setting("sidebar_shows_git"),
+        rail_agent_text: rail::setting("sidebar_shows_agent_text"),
+        branches: std::collections::HashMap::new(),
         overlay: None,
         drag: Drag::None,
         hover: None,
@@ -375,17 +416,24 @@ fn run(server: Vec<String>) -> Result<Option<String>, String> {
         cell_px,
         status: None,
         quit: None,
+        tooltip_shown: false,
+        tip_was: false,
     };
     if let Some(cli) = app.cli.clone() {
         app.usage_child = cli.watch_usage(app.events.clone());
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
+        app.start_agents();
     }
 
     let result = app.event_loop(&mut screen, rx);
 
     drop(app.control.take());
     app.side.term = None;
+    let mut out = Vec::new();
+    app.chat.images.clear(&mut out);
+    let _ = std::io::stdout().write_all(&out);
+    app.chat = chat::Chat::default();
     if let Some(mut child) = app.usage_child.take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -477,7 +525,17 @@ impl App {
                 return Ok(Some(reason).filter(|r| !r.is_empty()));
             }
             self.flush_refresh();
+            self.sync_chat();
             self.draw(screen);
+            let wanted = std::mem::take(&mut self.chat.wanted);
+            if !wanted.is_empty() {
+                self.want_values(wanted);
+            }
+            let pictures = std::mem::take(&mut self.chat.want_images);
+            if !pictures.is_empty() {
+                let cli = self.cli.clone();
+                self.chat.images.want(pictures, cli.as_ref(), &self.events);
+            }
         }
         Ok(None)
     }
@@ -499,6 +557,9 @@ impl App {
             }
             AppEvent::Cli(request, result) => self.on_cli(request, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
+            AppEvent::Stream(id, line) => self.on_stream(id, line),
+            AppEvent::Later(what) => self.on_later(what),
+            AppEvent::Image(key, result) => self.chat.images.arrived(key, result),
         }
     }
 
@@ -797,6 +858,11 @@ impl App {
                     dialog.on_paste(&text);
                     return;
                 }
+                if self.focus == Focus::Tmux {
+                    if let Some(pane) = self.chat_pane() {
+                        return self.chat_paste(&pane, &text);
+                    }
+                }
                 let which = self.focus;
                 if let Some(t) = self.term_mut(which) {
                     let bytes = input::paste(&text, t.mode());
@@ -805,6 +871,7 @@ impl App {
             }
             Event::Resize(w, h) => {
                 self.size = (w, h);
+                self.chat.images.screen_cleared();
                 self.relayout();
             }
             Event::FocusGained | Event::FocusLost => {
@@ -869,6 +936,11 @@ impl App {
             self.status = None;
             return;
         }
+        if self.focus == Focus::Tmux {
+            if let Some(pane) = self.chat_pane() {
+                return self.chat_key(&pane, &key);
+            }
+        }
         let which = self.focus;
         if let Some(t) = self.term_mut(which) {
             if let Some(bytes) = input::key(&key, t.mode()) {
@@ -910,6 +982,10 @@ impl App {
                 self.relayout();
             }
             KeyCode::Char('g') => self.toggle_side(),
+            KeyCode::Char('t') => match self.current_window().map(|w| w.id.clone()) {
+                Some(w) if self.window_agent(&w).is_some_and(|a| a.is_followed()) => self.toggle_chat(&w),
+                _ => self.status = Some(("No agent conversation in this window".into(), false)),
+            },
             KeyCode::Tab | KeyCode::Char('o') => {
                 if self.side_open {
                     self.focus = if self.focus == Focus::Tmux { Focus::Side } else { Focus::Tmux };
@@ -1042,6 +1118,16 @@ impl App {
                 }
                 return;
             }
+            // A selection keeps going wherever the pointer goes.
+            Drag::Chat if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                if let Some(pane) = self.chat_pane() {
+                    self.chat_mouse(&pane, mouse, layout.content);
+                }
+                if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
+            }
             Drag::Window { .. } if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
                 return self.rail_mouse(mouse, &layout);
             }
@@ -1061,6 +1147,15 @@ impl App {
             return self.side_mouse(mouse, side, &layout);
         }
         if layout.content.contains(at) {
+            if let Some(pane) = self.chat_pane() {
+                if let MouseEventKind::Down(button) = mouse.kind {
+                    self.focus = Focus::Tmux;
+                    if button == MouseButton::Left {
+                        self.drag = Drag::Chat;
+                    }
+                }
+                return self.chat_mouse(&pane, mouse, layout.content);
+            }
             // A plain right-click on tmux opens the current window's menu —
             // the owner's "session" is the agent conversation in front of
             // them, and that is where they right-click. The menu's last item
@@ -1113,7 +1208,43 @@ impl App {
 
     // MARK: drawing
 
+    /// The frame, then the pictures over it.
     fn draw(&mut self, screen: &mut Screen) {
+        self.chat.placements.clear();
+        self.draw_frame(screen);
+        // A menu, a dialog or the key panel covers the pictures under it
+        // when boxes have a ground (kitty pictures sit below it); without
+        // one, and always in iTerm2, where pictures are in the cells, the
+        // pictures are hidden while it is open.
+        let covered = self.overlay.is_some() || self.prefix_pending;
+        let hidden = covered && (self.outer.graphics == outer::Graphics::Iterm || !overlay::has_ground());
+        // iTerm2: a tooltip drawn over a picture replaced those cells; once
+        // it is gone they are blank, so the picture is put back.
+        let tip = self.tooltip_shown;
+        if self.outer.graphics == outer::Graphics::Iterm && self.tip_was && !tip {
+            self.chat.images.placed.clear();
+        }
+        self.tip_was = tip;
+        let now = if hidden { Vec::new() } else { self.chat.placements.clone() };
+        let mut out = Vec::new();
+        if self.chat.images.emit(self.outer.graphics, now.clone(), &mut out) {
+            // iTerm2's pictures are in the cells: the old ones stay until
+            // the screen is cleared and drawn again.
+            let _ = screen.clear();
+            self.draw_frame(screen);
+            out.clear();
+            self.chat.images.screen_cleared();
+            self.chat.images.emit(self.outer.graphics, now, &mut out);
+        }
+        if !out.is_empty() {
+            let mut stdout = std::io::stdout();
+            let _ = stdout.write_all(&out);
+            let _ = stdout.flush();
+        }
+    }
+
+    fn draw_frame(&mut self, screen: &mut Screen) {
+        self.tooltip_shown = false;
         self.rows = self.build_rows().into_iter().map(|(r, _)| r).collect();
         let layout = self.layout();
         let mut cursor: Option<Position> = None;
@@ -1140,7 +1271,12 @@ impl App {
                 }
                 cursor = self.draw_side(buf, side, layout.side_body().unwrap());
             }
-            {
+            if let Some(pane) = self.chat_pane().filter(|p| self.chat.pages.contains_key(p)) {
+                let at = self.draw_chat(buf, layout.content, &pane);
+                if self.focus == Focus::Tmux {
+                    cursor = at;
+                }
+            } else {
                 let term = self.embedded.term.lock();
                 let at = embed::draw(&term, buf, layout.content, self.outer.truecolor);
                 if self.focus == Focus::Tmux {
@@ -1165,6 +1301,7 @@ impl App {
                 None => {
                     if let Some(hover) = self.hover {
                         let lines = self.tooltip_at(hover, &layout);
+                        self.tooltip_shown = !lines.is_empty();
                         if !lines.is_empty() {
                             overlay::draw_tooltip(buf, screen_rect, hover, &lines);
                         }
@@ -1180,6 +1317,7 @@ impl App {
         // it made it.
         let style = match self.focus {
             Focus::Side => self.side.term.as_ref().map(|t| t.term.lock().cursor_style()),
+            Focus::Tmux if self.chat_pane().is_some() => Some(CursorStyle { shape: CursorShape::Beam, blinking: true }),
             Focus::Tmux => Some(self.embedded.term.lock().cursor_style()),
         };
         if let Some(style) = style {
