@@ -119,11 +119,34 @@ pub struct Said {
     pub cache_ttl: Option<u64>,
 }
 
+/// One step of the plan an agent keeps while a turn runs: agy's
+/// `update_steps`. `status` is the agent's own word — agy's are `pending`,
+/// `in_progress`, `done`, `skipped` and `failed` — passed on as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanStep {
+    pub title: String,
+    pub status: String,
+}
+
+impl PlanStep {
+    pub fn to_json(&self) -> Value {
+        json!({ "title": self.title, "status": self.status })
+    }
+}
+
 /// A reader for one agent's transcript, fed one line at a time.
 pub trait Transcript {
     fn accept(&mut self, line: &str);
     fn items(&self) -> &[Item];
     fn said(&self) -> Said;
+    /// The plan of the turn running now, empty when it has none.
+    fn plan(&self) -> &[PlanStep] {
+        &[]
+    }
+    /// Called once after the first read, which started at `start` in
+    /// `path`: a reader whose plan may have been set before that point
+    /// looks back for it.
+    fn look_back(&mut self, _path: &std::path::Path, _start: u64) {}
     /// The session this conversation continues in, when the file says it
     /// moved on (Claude's `continued-in`).
     fn continued_in(&self) -> Option<String> {

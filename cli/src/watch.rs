@@ -620,6 +620,10 @@ impl<'a> Watch<'a> {
                     let rows = self.capture.get_or_insert_with(|| screen::capture(pane));
                     Reading::from_lines(rows).to_json(a)
                 }
+                Some(a) if a.kind == "agy" => {
+                    let rows = self.capture.get_or_insert_with(|| screen::capture(pane));
+                    Reading::from_agy_lines(rows).to_json(a)
+                }
                 Some(a) => Reading::nothing().to_json(a),
                 None => json!({ "pane": pane, "kind": null }),
             };

@@ -822,6 +822,11 @@ pub fn agy_state(screen: &[String]) -> State {
     }) {
         return State::Working;
     }
+    // With a plan of six rows, its "more" row, a tip and a background task
+    // under it, the spinner sits further up than the twelve lines above.
+    if crate::screen::agy_activity(screen).is_some() {
+        return State::Working;
+    }
     State::Idle
 }
 

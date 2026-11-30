@@ -14,8 +14,12 @@
 //!   `GENERIC` step per call in call order (10,262 of 10,272 calls here);
 //!   the ledger carries no call id.
 //! - Only `DONE` steps are shown, and `ERROR` for a result.
+//! - The plan is the steps of the latest `update_steps` call since the
+//!   person last spoke. agy draws it under its spinner, cut to the pane's
+//!   width and to six rows ("⋮ 6 more"), and only while the turn runs; the
+//!   call's arguments have it whole. A message from the person ends it.
 
-use crate::chat::{line_diff, lines, take, DiffLine, Item, Said, Transcript};
+use crate::chat::{line_diff, lines, take, DiffLine, Item, PlanStep, Said, Transcript};
 use crate::claude_transcript::str_of;
 use serde_json::{Map, Value};
 use std::collections::VecDeque;
@@ -31,6 +35,13 @@ pub struct AgyTranscript {
     /// as positions in `items`.
     waiting: VecDeque<usize>,
     context_tokens: Option<u64>,
+    plan: Vec<PlanStep>,
+    /// The plan found before the first read's window (`look_back`), which
+    /// a rebuild starts from.
+    plan_before: Vec<PlanStep>,
+    /// Whether the steps read hold a message from the person: a plan from
+    /// before it is over.
+    spoke: bool,
 }
 
 impl AgyTranscript {
@@ -42,6 +53,8 @@ impl AgyTranscript {
         self.items.clear();
         self.waiting.clear();
         self.context_tokens = None;
+        self.plan = self.plan_before.clone();
+        self.spoke = false;
         let steps = std::mem::take(&mut self.steps);
         for (index, line) in &steps {
             if let Ok(Value::Object(step)) = serde_json::from_str::<Value>(line) {
@@ -61,6 +74,8 @@ impl AgyTranscript {
                     return;
                 }
                 self.waiting.clear();
+                self.plan.clear();
+                self.spoke = true;
                 let images = step
                     .get("media")
                     .and_then(Value::as_array)
@@ -124,6 +139,11 @@ impl AgyTranscript {
                         .get("args")
                         .and_then(Value::as_object)
                         .unwrap_or(&empty);
+                    if str_of(call, "name") == Some("update_steps") {
+                        if let Some(plan) = plan_of(args) {
+                            self.plan = plan;
+                        }
+                    }
                     self.items.push(tool_step(
                         format!("{key}-{i}"),
                         str_of(call, "name").unwrap_or(""),
@@ -195,6 +215,20 @@ impl Transcript for AgyTranscript {
         &self.items
     }
 
+    fn plan(&self) -> &[PlanStep] {
+        &self.plan
+    }
+
+    fn look_back(&mut self, path: &std::path::Path, start: u64) {
+        if self.spoke || !self.plan.is_empty() || start == 0 {
+            return;
+        }
+        self.plan_before = plan_before(path, start);
+        if self.plan.is_empty() {
+            self.plan = self.plan_before.clone();
+        }
+    }
+
     fn said(&self) -> Said {
         // agy writes no model into this file; its settings supply that.
         Said {
@@ -202,6 +236,78 @@ impl Transcript for AgyTranscript {
             ..Said::default()
         }
     }
+}
+
+/// The steps of one `update_steps` call: `{"steps": [{"title", "status"}]}`.
+fn plan_of(args: &Map<String, Value>) -> Option<Vec<PlanStep>> {
+    let steps = args.get("steps")?.as_array()?;
+    Some(
+        steps
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|s| PlanStep {
+                title: str_of(s, "title").unwrap_or("").trim().to_owned(),
+                status: str_of(s, "status").unwrap_or("pending").trim().to_lowercase(),
+            })
+            .filter(|s| !s.title.is_empty())
+            .collect(),
+    )
+}
+
+/// The plan in force at `start`, read backwards from there: the latest
+/// `update_steps`, unless the person spoke after it. The first read keeps
+/// only the last rows, and one long turn runs far past them — the
+/// FunnyDogHub turn of 2026-11-30 made 84 more calls after its last plan
+/// update. Only lines naming either are parsed, and the look stops after
+/// `LIMIT` bytes.
+fn plan_before(path: &std::path::Path, start: u64) -> Vec<PlanStep> {
+    const CHUNK: u64 = 1 << 20;
+    const LIMIT: u64 = 32 << 20;
+    let mut end = start;
+    // The start of a line cut by the previous chunk's lower edge.
+    let mut carry: Vec<u8> = Vec::new();
+    while end > 0 && start - end < LIMIT {
+        let from = end.saturating_sub(CHUNK);
+        let Ok(mut bytes) = crate::follow::read_range(path, from, end) else {
+            return Vec::new();
+        };
+        bytes.extend_from_slice(&carry);
+        let mut lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+        let head = if from > 0 { lines.remove(0).to_vec() } else { Vec::new() };
+        for line in lines.iter().rev() {
+            let named = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+            if !named(b"update_steps") && !named(b"USER_INPUT") {
+                continue;
+            }
+            let Ok(Value::Object(step)) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if str_of(&step, "status") != Some("DONE") {
+                continue;
+            }
+            match str_of(&step, "type") {
+                Some("USER_INPUT") => return Vec::new(),
+                Some("PLANNER_RESPONSE") => {
+                    let found = step
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_object)
+                        .filter(|c| str_of(c, "name") == Some("update_steps"))
+                        .filter_map(|c| c.get("args").and_then(Value::as_object).and_then(plan_of))
+                        .last();
+                    if let Some(plan) = found {
+                        return plan;
+                    }
+                }
+                _ => {}
+            }
+        }
+        carry = head;
+        end = from;
+    }
+    Vec::new()
 }
 
 /// agy's tools under the names the clients already draw: a command's output
@@ -367,6 +473,63 @@ fn without_spinner(output: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn plan_call(index: i64, steps: &[(&str, &str)]) -> String {
+        step(index, "PLANNER_RESPONSE", "DONE", json!({ "tool_calls": [{ "name": "update_steps", "args": {
+            "steps": steps.iter().map(|(t, s)| json!({ "title": t, "status": s })).collect::<Vec<_>>() } }] }))
+    }
+
+    fn titles(t: &AgyTranscript) -> Vec<(String, String)> {
+        t.plan().iter().map(|s| (s.title.clone(), s.status.clone())).collect()
+    }
+
+    #[test]
+    fn the_plan_is_the_latest_update_until_the_person_speaks() {
+        let mut t = AgyTranscript::new();
+        t.accept(&step(1, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>go</USER_REQUEST>" })));
+        assert!(t.plan().is_empty());
+        t.accept(&plan_call(2, &[("A", "in_progress"), ("B", "pending")]));
+        t.accept(&step(3, "GENERIC", "DONE", json!({ "content": "OK" })));
+        t.accept(&plan_call(4, &[("A", "done"), ("B", "in_progress")]));
+        assert_eq!(titles(&t), vec![("A".into(), "done".into()), ("B".into(), "in_progress".into())]);
+        // A rewind to before the second update brings the first back.
+        t.accept(&step(4, "GENERIC", "DONE", json!({ "content": "x" })));
+        assert_eq!(titles(&t)[0], ("A".into(), "in_progress".into()));
+        t.accept(&step(5, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>next</USER_REQUEST>" })));
+        assert!(t.plan().is_empty());
+    }
+
+    #[test]
+    fn a_plan_set_before_the_first_read_is_looked_back_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut lines = vec![
+            step(1, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>go</USER_REQUEST>" })),
+            plan_call(2, &[("Scaffold", "in_progress"), ("Ship", "pending")]),
+        ];
+        // Enough calls after it to cross more than one chunk.
+        let big = "x".repeat(300_000);
+        for i in 3..12 {
+            lines.push(step(i, "GENERIC", "DONE", json!({ "content": big })));
+        }
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        std::fs::write(&path, &text).unwrap();
+        // The first read starts at the last line only.
+        let start = text[..text.len() - 1].rfind('\n').unwrap() as u64 + 1;
+        let mut t = AgyTranscript::new();
+        t.accept(lines.last().unwrap());
+        t.look_back(&path, start);
+        assert_eq!(titles(&t), vec![("Scaffold".into(), "in_progress".into()), ("Ship".into(), "pending".into())]);
+        // The person spoke after it: no plan.
+        lines.insert(5, step(5, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>stop</USER_REQUEST>" })));
+        let text = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        std::fs::write(&path, &text).unwrap();
+        let start = text[..text.len() - 1].rfind('\n').unwrap() as u64 + 1;
+        let mut t = AgyTranscript::new();
+        t.accept(lines.last().unwrap());
+        t.look_back(&path, start);
+        assert!(t.plan().is_empty());
+    }
+
     use super::*;
     use serde_json::json;
 

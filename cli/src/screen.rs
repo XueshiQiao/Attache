@@ -73,10 +73,21 @@ pub struct Reading {
 
 impl Reading {
     pub fn of(agent: &Agent) -> Reading {
-        if agent.kind != "claude" {
-            return Reading::nothing();
+        match agent.kind {
+            "claude" => Reading::from_lines(&capture(&agent.pane.id)),
+            "agy" => Reading::from_agy_lines(&capture(&agent.pane.id)),
+            _ => Reading::nothing(),
         }
-        Reading::from_lines(&capture(&agent.pane.id))
+    }
+
+    /// An agy pane: its status line and nothing else. Its menus and its
+    /// input box are not Claude's, and every key to agy is decided
+    /// elsewhere (`input`), so only what is being done is read here.
+    pub fn from_agy_lines(rows: &[String]) -> Reading {
+        Reading {
+            activity: agy_activity(rows),
+            ..Reading::nothing()
+        }
     }
 
     pub fn nothing() -> Reading {
@@ -274,6 +285,112 @@ fn activity_line(line: &str) -> Option<Activity> {
         verb: verb.to_owned(),
         detail,
     })
+}
+
+/// agy's status line while a turn runs, measured on agy 1.5.20
+/// (2026-11-30): a braille spinner, then what it is doing and for how long,
+/// with the plan's progress in front once it has one, and the plan's rows
+/// (or a tip) between it and the input box.
+///
+/// ```text
+/// ⣯  Running command... 2s
+/// ⣷  Initial presumption favors direct plan execution, yet workspace… 3s
+/// ⣯  0/12 steps · Running command... 13s
+///   ⎿  ● Audit regional database replicatio...
+///      ○ Migrate legacy authentication toke...
+///      ⋮ 6 more
+/// └ Tip: Press shift+tab to cycle modes (default, accept-edits, plan).
+/// ──────────────────────────────────────────
+/// >
+/// ──────────────────────────────────────────
+///   ● [18:52:47] sleep 12                       ← a background task, if any
+/// ──────────────────────────────────────────
+/// ```
+///
+/// Read as verb `Running command…` and detail `0/12 steps · 13s`. The rows
+/// of the plan are not read here: they are cut to the pane's width and to
+/// six, and `follow` has them whole from agy's own record.
+pub fn agy_activity(rows: &[String]) -> Option<Activity> {
+    // The plan's six rows and its "more" row, a tip, and a blank or two.
+    const SEARCH_ROWS: usize = 12;
+    let lines: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_box_rule(lines[i])).collect();
+    // The box is the pair of rules with `>` on the row under the upper one;
+    // a background task gets a strip of its own below it, ruled the same.
+    let box_top = rules
+        .windows(2)
+        .rev()
+        .find(|pair| lines.get(pair[0] + 1).is_some_and(|l| l.starts_with('>')))?[0];
+    for i in (box_top.saturating_sub(SEARCH_ROWS)..box_top).rev() {
+        let line = lines[i];
+        let first = line.trim_start().chars().next();
+        match first {
+            Some(c) if is_braille(c) => return agy_activity_line(line),
+            // A plan row or a tip under the spinner, or a blank.
+            None | Some('⎿' | '└') => continue,
+            Some(_) if line.starts_with(char::is_whitespace) => continue,
+            // Anything else at the left edge is output, not the status.
+            Some(_) => return None,
+        }
+    }
+    None
+}
+
+fn is_braille(c: char) -> bool {
+    ('\u{2801}'..='\u{28FF}').contains(&c)
+}
+
+fn agy_activity_line(line: &str) -> Option<Activity> {
+    let rest = line.trim_start();
+    let glyph = rest.chars().next()?;
+    let rest = rest[glyph.len_utf8()..].trim();
+    let mut detail: Vec<String> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    for part in rest.split(" · ").map(str::trim).filter(|p| !p.is_empty()) {
+        let progress = part
+            .strip_suffix(" steps")
+            .and_then(|n| n.split_once('/'))
+            .is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok());
+        if progress {
+            detail.push(part.to_owned());
+        } else if !part.to_lowercase().starts_with("esc to") {
+            words.push(part);
+        }
+    }
+    let joined = words.join(" · ");
+    let mut text = joined.as_str();
+    // The time goes last: `13s`, `1m 3s`, `17.4s`.
+    let mut time: Vec<&str> = Vec::new();
+    while let Some((head, last)) = text.rsplit_once(' ') {
+        if !is_duration(last) {
+            break;
+        }
+        time.insert(0, last);
+        text = head.trim_end();
+    }
+    if !time.is_empty() {
+        detail.push(time.join(" "));
+    }
+    let text = text.to_owned();
+    let verb = match text.strip_suffix("...") {
+        Some(t) => format!("{t}…"),
+        None => text,
+    };
+    if verb.is_empty() {
+        return None;
+    }
+    Some(Activity {
+        verb,
+        detail: (!detail.is_empty()).then(|| detail.join(" · ")),
+    })
+}
+
+fn is_duration(word: &str) -> bool {
+    let Some(unit) = word.chars().last().filter(|c| matches!(c, 'h' | 'm' | 's')) else {
+        return false;
+    };
+    let n = &word[..word.len() - unit.len_utf8()];
+    !n.is_empty() && n.parse::<f64>().is_ok() && n.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 // ---------------------------------------------------------------- question
@@ -1083,6 +1200,41 @@ mod tests {
         rows.extend((0..10).map(|i| format!("  output line {i}")));
         rows.extend(v(&["", &rule, "❯ ", &rule, "  status line"]));
         assert_eq!(activity(&rows), None);
+    }
+
+    fn agy_screen(above: &[&str], below_box: &[&str]) -> Vec<String> {
+        let rule = "─".repeat(60);
+        let mut s = v(&["● Ran 2 commands (ctrl+o to expand)"]);
+        s.extend(v(above));
+        s.extend(v(&[&rule, ">", &rule]));
+        if !below_box.is_empty() {
+            s.extend(v(below_box));
+            s.push(rule.clone());
+        }
+        s.extend(v(&["[Orchestrator·Neon] | Ctx: 30.8% | Gemini: 5h"]));
+        s
+    }
+
+    #[test]
+    fn agy_status_lines_as_measured() {
+        let a = |above: &[&str]| agy_activity(&agy_screen(above, &[]));
+        let act = |verb: &str, detail: Option<&str>| Some(Activity { verb: verb.into(), detail: detail.map(Into::into) });
+        assert_eq!(a(&["⣾  Generating..."]), act("Generating…", None));
+        assert_eq!(a(&["⣯  Running command... 2s"]), act("Running command…", Some("2s")));
+        assert_eq!(a(&["⣷  Initial reliance on backgrounding parameters proves ineffective because workspace guideline... 7s"]),
+            act("Initial reliance on backgrounding parameters proves ineffective because workspace guideline…", Some("7s")));
+        assert_eq!(a(&["⣯  0/3 steps · Running command... 1m 3s", "  ⎿  ● A", "     ○ B", "     ○ C"]),
+            act("Running command…", Some("0/3 steps · 1m 3s")));
+        assert_eq!(a(&["⣯  Generating...", "└ Tip: Press shift+tab to cycle modes (default, accept-edits, plan)."]),
+            act("Generating…", None));
+        // Six rows, the "more" row and a background task under the box.
+        let rows = agy_screen(&["⣟  0/12 steps · Running command... 13s", "  ⎿  ● Audit regional database replicatio...",
+            "     ○ b...", "     ○ c...", "     ○ d...", "     ○ e...", "     ○ f...", "     ⋮ 6 more"], &["  ● [18:52:47] sleep 12"]);
+        assert_eq!(agy_activity(&rows), act("Running command…", Some("0/12 steps · 13s")));
+        assert_eq!(crate::agents::agy_state(&rows), crate::agents::State::Working);
+        // Idle: the reply above the box, a bullet at the left edge before it.
+        assert_eq!(a(&["● Ran 3 commands", "  Marked A done.", "  OK"]), None);
+        assert_eq!(agy_activity(&agy_screen(&["  OK"], &["  ● [18:52:47] sleep 12"])), None);
     }
 
     fn asked() -> Vec<String> {

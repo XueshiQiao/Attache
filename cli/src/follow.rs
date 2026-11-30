@@ -6,6 +6,7 @@
 //! {"t":"hello","protocol":2,"kind":…,"path":…,"start":<offset>,"earlier":<bool>}
 //! {"t":"items","from":<n>,"items":[…]}         rows n.. replaced by these
 //! {"t":"status",…}                             when what the header shows changed
+//! {"t":"plan","steps":[{"title","status"}]}    the running turn's plan, when it changed
 //! {"t":"switched","path":…}                    the conversation moved to another file
 //! ```
 //!
@@ -25,7 +26,7 @@
 
 use crate::agents::agy_model;
 use crate::agy_transcript::AgyTranscript;
-use crate::chat::{first_change, Item, Said, Transcript};
+use crate::chat::{first_change, Item, PlanStep, Said, Transcript};
 use crate::claude_transcript::ClaudeTranscript;
 use crate::paths;
 use serde_json::{json, Value};
@@ -89,6 +90,7 @@ pub(crate) fn watch_stdin(gone: Arc<AtomicBool>) {
 #[derive(Default)]
 pub(crate) struct Out {
     last_status: Option<String>,
+    last_plan: Option<String>,
 }
 
 impl Out {
@@ -142,9 +144,11 @@ impl Follow<'_> {
             let mut shown: Vec<Item> = transcript.items().to_vec();
             self.out.send(json!({ "t": "items", "from": 0, "items": shown.iter().map(Item::to_json).collect::<Vec<_>>() }));
             self.out.last_status = None;
+            self.out.last_plan = None;
             let mut pending = Vec::new();
             loop {
                 self.send_status(&transcript.said());
+                self.send_plan(transcript.plan());
                 if let Some(next) = transcript
                     .continued_in()
                     .filter(|n| crate::fsutil::safe_id(n))
@@ -206,6 +210,15 @@ impl Follow<'_> {
         true
     }
 
+    fn send_plan(&mut self, plan: &[PlanStep]) {
+        let steps: Vec<Value> = plan.iter().map(PlanStep::to_json).collect();
+        let text = Value::from(steps.clone()).to_string();
+        if self.out.last_plan.as_deref() != Some(text.as_str()) {
+            self.out.last_plan = Some(text);
+            self.out.send(json!({ "t": "plan", "steps": steps }));
+        }
+    }
+
     fn send_status(&mut self, said: &Said) {
         let status = match self.kind {
             "agy" => agy_status(said),
@@ -242,6 +255,7 @@ fn load(kind: &str, path: &Path, before: Option<u64>) -> (Box<dyn Transcript>, u
     };
     let mut transcript = reader(kind);
     let stopped = feed(&mut *transcript, path, start, len);
+    transcript.look_back(path, start);
     (transcript, start, stopped)
 }
 
@@ -288,7 +302,7 @@ fn align(path: &Path, at: u64) -> u64 {
     }
 }
 
-fn read_range(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_range(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<u8>> {
     let mut f = File::open(path)?;
     f.seek(SeekFrom::Start(from))?;
     let mut bytes = Vec::with_capacity(to.saturating_sub(from) as usize);

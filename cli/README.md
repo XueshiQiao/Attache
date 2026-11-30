@@ -134,7 +134,11 @@ several are asked, `multi`, `review` with `answers` of `question`, `answer`
 on the last tab, `options` of `number`, `label`, `description`, `typed`,
 `checked`, plus `cursor` (an option's number, 0 for Submit), `submit_row`,
 and `fingerprint`, which leaves the cursor and the hint line out), `activity` (`verb`, `detail`).
-Only Claude's screen is read; on another agent all of them are empty.
+Claude's screen is read whole. On agy's only `activity` is (0.3.26): its
+spinner line, `⣯  0/3 steps · Running command... 13s`, as verb `Running
+command…` and detail `0/3 steps · 13s`; the rows of the plan under it are
+cut to the pane's width and to six, so they come from `follow`'s `plan`.
+On any other agent all of them are empty.
 
 `rename` sets the pane's `allow-set-title` off, marks it `@attache_renamed`
 and sets its title, every `#` doubled because `select-pane -T` expands
@@ -175,8 +179,18 @@ Protocol 2 (attache-cli 0.2.0) removed `--key` without `--if`.
 {"t":"hello","protocol":2,"kind":…,"path":…,"start":<offset>,"earlier":<bool>}
 {"t":"items","from":<n>,"items":[…]}   rows n.. replaced by these
 {"t":"status",…}                       what the header shows, when it changed
+{"t":"plan","steps":[…]}               the running turn's plan, when it changed
 {"t":"switched","path":…}              the conversation moved to another file
 ```
+
+`plan` (0.3.26): `steps` of `title` and `status`, the agent's own word —
+agy's are `pending`, `in_progress` (several at once when it works on them
+in parallel), `done`, `skipped` and `failed`. It is agy's latest
+`update_steps` since the person last spoke, sent once after `hello` (empty
+when there is none) and again whenever it changes; a message from the
+person empties it. agy draws its plan only while the turn runs, so a
+client shows it with the working indicator and not after. Claude's
+conversations have none yet.
 
 Rows: `user` (`text`, `queued`), `agent` (`text`), `narration` (`text`),
 `thinking` (`text`), `tool` (`name`, `summary`, `detail`, `result`,
