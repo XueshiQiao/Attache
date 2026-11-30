@@ -68,6 +68,9 @@ pub struct Refresher {
     running: bool,
     generation: u64,
     started: Option<Instant>,
+    /// How long the running timer waits: the rest of the period, not a
+    /// whole one (kept for the tests).
+    armed_for: Duration,
     /// When the last ask ended (epoch seconds) and what it said.
     pub last: Option<(i64, Result<Vec<(String, String)>, String>)>,
 }
@@ -85,7 +88,7 @@ impl Refresher {
                 None => Err(Off::NotInstalled(PathBuf::from("~/.local/bin/aiusage"))),
             }
         };
-        Refresher { path, focused: true, running: false, generation: 0, started: None, last: None }
+        Refresher { path, focused: true, running: false, generation: 0, started: None, armed_for: EVERY, last: None }
     }
 
     /// Why this TUI does not ask, or None when it does.
@@ -139,15 +142,23 @@ impl Refresher {
         self.started.is_none_or(|t| t.elapsed() + Duration::from_secs(5) >= EVERY)
     }
 
+    /// Starts the timer for when the next ask is due: the rest of the period
+    /// since the last ask, never a whole new one. A whole one was the first
+    /// version, and every focus change inside a period pushed the ask a full
+    /// period further — switching windows now and then kept the TUI from
+    /// ever asking (2026-11-30: no ask from 22:12 to past 22:19, focused).
     fn arm(&mut self, events: &Sender<AppEvent>) {
         if self.path.is_err() {
             return;
         }
+        let gone = self.started.map_or(EVERY, |t| t.elapsed());
+        let wait = EVERY.saturating_sub(gone).max(Duration::from_secs(1));
+        self.armed_for = wait;
         self.generation += 1;
         let generation = self.generation;
         let events = events.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(EVERY);
+            std::thread::sleep(wait);
             let _ = events.send(AppEvent::AiUsage(Event::Tick(generation)));
         });
     }
@@ -222,9 +233,11 @@ mod tests {
             running: false,
             generation: 0,
             started: None,
+            armed_for: EVERY,
             last: None,
         };
         r.start(&tx);
+        assert!(r.armed_for > EVERY - Duration::from_secs(1), "{:?}", r.armed_for);
         assert!(r.running);
         let g = r.generation;
         // Focus lost: the timer that was running is dropped.
@@ -235,8 +248,12 @@ mod tests {
         let AppEvent::AiUsage(done) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!() };
         r.on_event(done, &tx);
         assert!(!r.running);
+        // Regained 200 s into the period: the timer waits the remaining
+        // 100 s, not a whole new period.
+        r.started = Some(Instant::now() - Duration::from_secs(200));
         r.focus(true, &tx);
         assert!(!r.running);
+        assert!(r.armed_for <= Duration::from_secs(100) && r.armed_for >= Duration::from_secs(98), "{:?}", r.armed_for);
         // A due tick of the current timer while focused asks again.
         r.started = Some(Instant::now() - EVERY);
         let g = r.generation;
