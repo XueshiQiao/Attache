@@ -91,6 +91,12 @@ impl Refresher {
         Refresher { path, focused: true, running: false, generation: 0, started: None, armed_for: EVERY, last: None }
     }
 
+    /// Whether the TUI counts as looked at: the terminal's focus reports,
+    /// overruled by any input (`App::on_input`).
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
     /// Why this TUI does not ask, or None when it does.
     pub fn off(&self) -> Option<&Off> {
         self.path.as_ref().err()

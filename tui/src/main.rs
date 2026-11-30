@@ -916,6 +916,14 @@ impl App {
     // MARK: input
 
     fn on_input(&mut self, event: Event) {
+        // A key, a click, the wheel or a paste is someone looking, whatever
+        // the terminal last said about the focus: measured 2026-11-30, the TUI
+        // in Otty was told the focus was lost and never told it came back,
+        // and stopped refreshing usage while the owner typed into it.
+        if matches!(event, Event::Key(_) | Event::Mouse(_) | Event::Paste(_)) {
+            let events = self.events.clone();
+            self.refresher.focus(true, &events);
+        }
         match event {
             Event::Key(key) => self.on_key(key),
             Event::Mouse(mouse) => self.on_mouse(mouse),

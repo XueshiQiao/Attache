@@ -523,7 +523,8 @@ impl App {
                     Some((at, _)) => format!(" · last {}", host::clock(*at)),
                     None => String::new(),
                 };
-                lines.push((format!("this TUI refreshes them every 5 minutes while in front{last}"), dim));
+                let now = if self.refresher.focused() { "in front now" } else { "in the background now" };
+                lines.push((format!("this TUI refreshes them every 5 minutes while in front ({now}){last}"), dim));
                 if let Some((_, result)) = &self.refresher.last {
                     match result {
                         Ok(failed) => {
