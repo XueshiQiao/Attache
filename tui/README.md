@@ -1,14 +1,15 @@
-# attache (terminal) — prototype
+# Attaché TUI (`attache-tui`) — prototype
 
-Attaché as a program that runs in a terminal: a rail of tmux sessions and
+Attaché as a program that runs in a terminal — the TUI, a client of its own
+beside the Mac app and the phone, with its own binary, `attache-tui`: a rail of tmux sessions and
 windows on the left, a real `tmux attach` on the right. tmux owns every
-session, window and pane; quitting attache, or losing the ssh connection it
+session, window and pane; quitting attache-tui, or losing the ssh connection it
 runs over, leaves all of them running.
 
 ```sh
 cargo build --release
-target/release/attache                 # the default tmux server
-target/release/attache -L some-name    # another server (tests: always a throwaway one)
+target/release/attache-tui                 # the default tmux server
+target/release/attache-tui -L some-name    # another server (tests: always a throwaway one)
 ```
 
 Run it directly in Terminal, Ghostty or iTerm2. Inside a pane of the server
@@ -18,7 +19,7 @@ it would show, it refuses (it would draw itself inside itself).
 place: each gets SIGUSR1, tidies its terminal as quitting does and execs the
 new binary in the same tab, keeping its hidden windows, folded sessions,
 the windows switched to their terminal and the rail's width (`restart.rs`).
-A running attache advertises that it can do this with
+A running attache-tui advertises that it can do this with
 `~/.cache/attache/restartable/<pid>`; one started before restarting existed
 has no handler and is left alone, since SIGUSR1 would simply kill it.
 
@@ -67,7 +68,7 @@ rows one line again.
 | `P` / `i` | open or close the pull requests / the issues of the window's repository |
 | `Tab` (or `o`) | move the keyboard between tmux and the tool |
 | `b` | hide / show the rail (tmux gets the width) |
-| `q` | quit attache; tmux and everything in it keep running |
+| `q` | quit attache-tui; tmux and everything in it keep running |
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
 
 Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
@@ -134,7 +135,7 @@ and Copy Message (the message under the pointer, as its Markdown). What is
 copied is what was said — no quote bars, margins or card edges, lines the
 column wrapped joined back — with the guard's real values in it. It goes
 out as OSC 52, so it reaches the clipboard of the machine the terminal is
-on, over ssh too (Terminal.app ignores OSC 52; there, when attache runs on
+on, over ssh too (Terminal.app ignores OSC 52; there, when attache-tui runs on
 the same machine, pbcopy does it).
 
 Pictures are shown the best way the terminal allows, asked of it at
@@ -170,7 +171,7 @@ Not there yet: attaching files.
 Rules kept from the Mac app (see the repository's `AGENTS.md`): tmux is
 targeted by id only; any notification is answered by reading the lists
 again through the control client, so nothing runs on a timer; the control
-client attaches only after `tmux attach` has drawn, so attache's own
+client attaches only after `tmux attach` has drawn, so attache-tui's own
 terminal is the first client and answers a pane's background-colour
 question; colours are also reported with `refresh-client -r` (tmux ≥ 3.5);
 no connection is made while the tmux binary and server versions differ.
@@ -183,24 +184,24 @@ no connection is made while the tmux binary and server versions differ.
 - bracketed paste; copy in tmux copy mode reaching the outer terminal as OSC 52
 - resizing the outer terminal; hiding the rail gives tmux the full width
 - the control client has no say in window size (`ignore-size`)
-- destroying the shown session moves to another one; `prefix d` quits attache
-- **0 forks, 0 execs in 15 s** of a running attache (kqueue `NOTE_FORK` on its pid)
+- destroying the shown session moves to another one; `prefix d` quits attache-tui
+- **0 forks, 0 execs in 15 s** of a running attache-tui (kqueue `NOTE_FORK` on its pid)
   while windows were added, renamed and killed and text was typed
 - the "inside its own server" refusal
-- the window menu, tags (made, ticked, recoloured from outside attache and
+- the window menu, tags (made, ticked, recoloured from outside attache-tui and
   followed through the `@attache_tags_rev` subscription), double-click
   rename, hide and show, kill behind a confirmation whose default is Cancel,
   drag to reorder up and down (the active window stays active), drag into
   another session — after a window, first on a session's row, and a
-  session's last window behind a confirmation, with attache following the
+  session's last window behind a confirmation, with attache-tui following the
   window it was showing and its control client switched out of the session
   before tmux ends it (2026-11-30), Save as
   Project from attache-cli's draft and Open Project, the Git tool opening on
-  the window's folder as attache's own child and closing with it, dragging
+  the window's folder as attache-tui's own child and closing with it, dragging
   both dividers, the usage block and its tooltip — all against a throwaway
   server with attache-cli pointed at it (`ATTACHE_TMUX_SOCKET`) and a
   throwaway HOME, so no real tag or project file was touched
-- 0 forks in 20 s of a running attache with the usage watch and both
+- 0 forks in 20 s of a running attache-tui with the usage watch and both
   subscriptions live, while windows were added, renamed and killed
 - Shift+Enter, Esc, Alt+b, Enter and the arrows reaching a program in a pane
   with the owner's `extended-keys on` / `csi-u` (bytes read in the pane)
@@ -211,7 +212,7 @@ no connection is made while the tmux binary and server versions differ.
   its value (a documentation address), a message typed and confirmed, Esc
   reaching the agent only while it worked, a risky answer needing a second
   press, a panel's Esc, a question answered, switching to the terminal and
-  back; 0 forks in 20 s of attache with the page up, and none from the three
+  back; 0 forks in 20 s of attache-tui with the page up, and none from the three
   attache-cli streams once settled; 2,400 rows loaded and scrolled through in
   well under a second of CPU, earlier rows read as the top was reached
 
@@ -223,7 +224,7 @@ no connection is made while the tmux binary and server versions differ.
   wheel, a click on a row, Back, the tab clicked; a window in a folder that
   is no repository, and back; an attache-cli from before `github`; 100
   columns wide. **0 forks in 20 s** with the list up and nothing pressed
-  (kqueue `NOTE_FORK` on attache's pid)
+  (kqueue `NOTE_FORK` on attache-tui's pid)
 
 ## Not yet measured
 
@@ -249,7 +250,7 @@ measured on tmux 3.6a; `cargo test` runs them.
 
 ## Keys that a legacy terminal cannot tell apart
 
-attache asks the outer terminal for the kitty keyboard protocol's first level
+attache-tui asks the outer terminal for the kitty keyboard protocol's first level
 (`disambiguate`), so Shift+Enter arrives as itself, and passes it to tmux as
 `ESC[13;2u`; tmux hands it on in the pane's own format (`extended-keys`).
 Without the request, Shift+Enter did nothing at all in the owner's terminal —

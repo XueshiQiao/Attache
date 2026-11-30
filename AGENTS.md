@@ -156,7 +156,7 @@ that session's windows, and a global option's subscription fires from any.
 github` (0.3.24, protocol in `cli/README.md`) lists them for the repository a
 window's folder is in and reads one of them, through `gh` on that host with
 that host's login — the folder and the login are both the host's, and the
-terminal version (`tui/src/github.rs`, the first client to show them), the Mac
+TUI (`tui/src/github.rs`, the first client to show them), the Mac
 app and the phone are all to draw the same lines. A client draws rows and
 names commands; it does not call GitHub, parse `gh` or keep a token. There is
 no watch on purpose: each ask starts a `gh`, so a client asks when the person
@@ -278,9 +278,16 @@ xcodebuild -project Attache.xcodeproj -scheme Attache -configuration Debug \
 Run the binary directly rather than `open`-ing the bundle: stdout stays
 attached, which is where the throughput report and any `NSLog` land.
 
-**The terminal version (`tui/`) is put in front of the owner with
+**The terminal version is called the TUI, and its binary is `attache-tui`.**
+Say "the TUI" for it, never "the terminal version" or plain `attache`
+(the owner's naming, 2026-11-30). It is a client of its own — its own crate
+(`tui/`), binary and process — beside the Mac app and the phone, and like
+them it reads the host through attache-cli, which it starts by full path as
+child processes; it links none of attache-cli's code.
+
+**The TUI is put in front of the owner with
 `tui/reload.sh`, not by asking them to restart it.** It builds and makes
-every running attache of that build exec the new binary in its own tab
+every running attache-tui of that build exec the new binary in its own tab
 (SIGUSR1; see `tui/README.md`), and prints, per pid, that it is on the new
 build — that line is the "restarted" this file's global rule asks for. The
 owner asked for this on 2026-11-29: quitting, retyping the command and

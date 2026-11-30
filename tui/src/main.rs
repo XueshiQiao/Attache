@@ -285,15 +285,15 @@ fn main() {
                 i += 2;
             }
             "-V" | "--version" => {
-                println!("attache {VERSION}");
+                println!("attache-tui {VERSION}");
                 return;
             }
             "-h" | "--help" => {
-                println!("usage: attache [-L socket-name | -S socket-path]\n\n{}", rail::KEYS_HELP);
+                println!("usage: attache-tui [-L socket-name | -S socket-path]\n\n{}", rail::KEYS_HELP);
                 return;
             }
             other => {
-                eprintln!("attache: unknown argument {other:?} (try --help)");
+                eprintln!("attache-tui: unknown argument {other:?} (try --help)");
                 std::process::exit(2);
             }
         }
@@ -303,11 +303,11 @@ fn main() {
         Ok(Exit::Quit(None)) => {}
         Ok(Exit::Restart(carried)) => {
             let why = restart::exec(&carried);
-            eprintln!("attache: {why}");
+            eprintln!("attache-tui: {why}");
             std::process::exit(1);
         }
         Err(message) => {
-            eprintln!("attache: {message}");
+            eprintln!("attache-tui: {message}");
             std::process::exit(1);
         }
     }

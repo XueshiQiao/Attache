@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build attache, then restart every running copy of this build in place:
+# Build attache-tui, then restart every running copy of this build in place:
 # each one gets SIGUSR1, tidies its terminal as a quit does and execs the new
 # binary in the same tab (src/restart.rs). tmux and everything in it keep
 # running throughout.
@@ -11,7 +11,7 @@
 set -e
 cd "$(dirname "$0")"
 cargo build --release
-BIN="$PWD/target/release/attache"
+BIN="$PWD/target/release/attache-tui"
 MARKS="$HOME/.cache/attache/restartable"
 built_inode=$(stat -f %i "$BIN")
 
@@ -21,7 +21,7 @@ running_inode() {
     /usr/sbin/lsof -a -p "$1" -d txt -Fin 2>/dev/null | awk -v bin="$BIN" '/^i/{i=substr($0,2)} /^n/{if (substr($0,2)==bin) {print i; exit}}'
 }
 
-# A tab closed under attache kills it with SIGHUP, which leaves its marker
+# A tab closed under attache-tui kills it with SIGHUP, which leaves its marker
 # behind; only markers of processes that no longer exist are removed.
 for f in "$MARKS"/*; do
     [ -e "$f" ] || continue
@@ -29,7 +29,7 @@ for f in "$MARKS"/*; do
 done
 
 found=0
-for pid in $(/usr/bin/pgrep -x attache); do
+for pid in $(/usr/bin/pgrep -x attache-tui); do
     cmd=$(/bin/ps -o command= -p "$pid")
     case "$cmd" in "$BIN" | "$BIN "*) ;; *) continue ;; esac
     found=1
@@ -56,4 +56,4 @@ for pid in $(/usr/bin/pgrep -x attache); do
         echo "pid $pid: still on the old build after 5 s"
     fi
 done
-[ $found = 1 ] || echo "no attache from $BIN is running"
+[ $found = 1 ] || echo "no attache-tui from $BIN is running"
