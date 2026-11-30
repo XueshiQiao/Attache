@@ -66,6 +66,11 @@ MainActor.assumeIsolated {
     check(panel.panel == ["Usage", "Esc to exit"] && panel.panelFingerprint == "00000000000000ff", "a panel and its fingerprint")
     let working = ScreenReading(object(#"{"prompt":true,"activity":{"verb":"Pondering…","detail":"2m 4s"}}"#))
     check(working.activity == AgentActivity(verb: "Pondering…", detail: "2m 4s"), "the working line")
+    let plan = PlanStep.list(object(#"{"t":"plan","steps":[{"title":"Scaffold","status":"done"},{"title":"Ship","status":"in_progress"},{"title":"","status":"pending"},{"title":"Test"}]}"#))
+    check(plan == [PlanStep(title: "Scaffold", status: "done"), PlanStep(title: "Ship", status: "in_progress"),
+                   PlanStep(title: "Test", status: "pending")],
+          "a plan reads its steps in order, drops an untitled one, and a missing status is pending")
+    check(PlanStep.list(object(#"{"t":"plan","steps":[]}"#)).isEmpty, "an empty plan is no plan")
 
     // Keys: each names its screen, Enter on a panel only with the panel's
     // fingerprint, Esc only to stop a turn.

@@ -53,6 +53,8 @@ final class AgentChatModel {
     private(set) var screen = ScreenReading.nothing
     private(set) var rows: [ChatRow] = []
     private(set) var status: ChatStatus?
+    /// The running turn's plan, as attache-cli last sent it.
+    private(set) var plan: [PlanStep] = []
     private(set) var transcriptState = TranscriptState.loading
     /// Reading began part-way into the file; older turns are not shown.
     private(set) var earlierNotLoaded = false
@@ -153,6 +155,8 @@ final class AgentChatModel {
     var approval: ApprovalMenu? { agent?.phase == .needsYou ? screen.approval : nil }
     var question: QuestionMenu? { agent?.phase == .needsYou ? screen.question : nil }
     var activity: AgentActivity? { agent?.phase == .working ? screen.activity : nil }
+    /// agy draws its plan under its spinner only while the turn runs.
+    var workingPlan: [PlanStep] { agent?.phase == .working ? plan : [] }
     var panel: [String]? {
         guard let phase = agent?.phase, phase != .needsYou, phase != .working else { return nil }
         return screen.panel
@@ -294,6 +298,12 @@ final class AgentChatModel {
             case "status":
                 self.status = ChatStatus(event)
                 if !self.freshRead { self.onChange?() }
+            case "plan":
+                let plan = PlanStep.list(event)
+                if plan != self.plan {
+                    self.plan = plan
+                    if !self.freshRead { self.onChange?() }
+                }
             default:
                 break
             }

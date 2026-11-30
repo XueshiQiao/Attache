@@ -199,6 +199,21 @@ nonisolated struct AgentActivity: Equatable, Sendable {
     let detail: String?
 }
 
+/// One step of the plan an agent keeps while a turn runs (`follow`'s
+/// `plan`, attache-cli 0.3.26): agy's `update_steps`. `status` is the
+/// agent's own word — `pending`, `in_progress`, `done`, `skipped`, `failed`.
+nonisolated struct PlanStep: Equatable, Sendable {
+    let title: String
+    let status: String
+
+    static func list(_ event: [String: Any]) -> [PlanStep] {
+        (event["steps"] as? [[String: Any]] ?? []).compactMap { o in
+            guard let title = o["title"] as? String, !title.isEmpty else { return nil }
+            return PlanStep(title: title, status: o["status"] as? String ?? "pending")
+        }
+    }
+}
+
 /// What attache-cli read off a Claude pane; all empty on any other agent.
 nonisolated struct ScreenReading: Equatable, Sendable {
     /// Claude's own input box is on screen.

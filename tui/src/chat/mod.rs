@@ -76,6 +76,9 @@ pub struct Page {
     /// day `narration` was added).
     from_here: Vec<Option<Row>>,
     pub status: Option<Status>,
+    /// The running turn's plan as attache-cli last sent it (`follow`'s
+    /// `plan`, 0.3.26): (title, status), status in the agent's own words.
+    pub plan: Vec<(String, String)>,
     pub transcript: Transcript,
     /// Reading began part-way into the file; older turns are not shown.
     pub earlier: bool,
@@ -138,6 +141,7 @@ impl Page {
             rows: Vec::new(),
             from_here: Vec::new(),
             status: None,
+            plan: Vec::new(),
             transcript: Transcript::Loading,
             earlier: false,
             loading_earlier: false,
@@ -187,6 +191,16 @@ impl Page {
     }
     pub fn activity(&self) -> Option<&(String, Option<String>)> {
         (self.phase() == Some(Phase::Working)).then_some(self.screen.activity.as_ref()).flatten()
+    }
+    /// agy draws its plan under its spinner only while the turn runs.
+    pub fn working_plan(&self) -> &[(String, String)] {
+        if self.phase() == Some(Phase::Working) { &self.plan } else { &[] }
+    }
+    /// Esc stops a turn on Claude only: attache-cli presses no key on any
+    /// other agent (`not_claude`), and agy has had a working line since
+    /// 0.3.26, which must not turn Esc into a stop that is always refused.
+    pub fn can_stop(&self) -> bool {
+        self.activity().is_some() && self.agent.as_ref().is_some_and(|a| a.kind == "claude")
     }
     pub fn panel(&self) -> Option<&Vec<String>> {
         match self.phase() {
@@ -578,6 +592,21 @@ impl App {
                 page.publish();
             }
             Some("status") => page.status = Some(Status::parse(&o)),
+            Some("plan") => {
+                page.plan = o
+                    .get("steps")
+                    .and_then(|s| s.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|s| {
+                                let title = s.get("title")?.as_str()?.trim();
+                                let status = s.get("status").and_then(|x| x.as_str()).unwrap_or("pending");
+                                (!title.is_empty()).then(|| (title.to_string(), status.to_string()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
             _ => {}
         }
     }
@@ -668,7 +697,7 @@ impl App {
     /// working line is up: an Esc after the turn ended lands on the idle
     /// prompt, and two of those open the rewind menu.
     pub fn interrupt(&mut self, pane: &str) {
-        if self.chat.pages.get(pane).is_some_and(|p| p.activity().is_some()) {
+        if self.chat.pages.get(pane).is_some_and(|p| p.can_stop()) {
             self.press(pane, "Escape", Condition::Working);
         }
     }

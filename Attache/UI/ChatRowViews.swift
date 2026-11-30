@@ -1043,12 +1043,16 @@ final class SolidCard: NSView {
     }
 }
 
-/// Claude's `✻ Verb… (13s · ↓ 649 tokens)`, and Stop.
+/// Claude's `✻ Verb… (13s · ↓ 649 tokens)`, and Stop; under it, the plan
+/// the agent keeps for this turn (agy's `update_steps`), a step a row.
 final class ChatWorkingBar: NSView {
     var onStop: (() -> Void)?
     var guardContext = ChatLinkContext.localDefault
     private let line = NSTextField(labelWithString: "")
     private lazy var stop = ChatRowViews.button("Stop") { [weak self] in self?.onStop?() }
+    private let steps = NSStackView()
+    private var stopAtBottom: NSLayoutConstraint!
+    private var stepsAtBottom: NSLayoutConstraint!
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1056,15 +1060,25 @@ final class ChatWorkingBar: NSView {
         line.lineBreakMode = .byTruncatingTail
         line.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         stop.controlSize = .small
+        steps.orientation = .vertical
+        steps.alignment = .leading
+        steps.spacing = 2
+        steps.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
         addSubview(stop)
+        addSubview(steps)
+        stopAtBottom = stop.bottomAnchor.constraint(equalTo: bottomAnchor)
+        stepsAtBottom = steps.bottomAnchor.constraint(equalTo: bottomAnchor)
         NSLayoutConstraint.activate([
             line.leadingAnchor.constraint(equalTo: leadingAnchor),
-            line.centerYAnchor.constraint(equalTo: centerYAnchor),
+            line.centerYAnchor.constraint(equalTo: stop.centerYAnchor),
             line.trailingAnchor.constraint(lessThanOrEqualTo: stop.leadingAnchor, constant: -8),
             stop.trailingAnchor.constraint(equalTo: trailingAnchor),
             stop.topAnchor.constraint(equalTo: topAnchor),
-            stop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stopAtBottom,
+            steps.topAnchor.constraint(equalTo: stop.bottomAnchor, constant: 4),
+            steps.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            steps.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
         ])
     }
 
@@ -1073,6 +1087,7 @@ final class ChatWorkingBar: NSView {
 
     private var ticker: Timer?
     private var shown: (AgentActivity?, Int?) = (nil, nil)
+    private var shownPlan: [PlanStep] = []
 
     override var isHidden: Bool {
         didSet { if isHidden { ticker?.invalidate(); ticker = nil } else { tick() } }
@@ -1089,9 +1104,13 @@ final class ChatWorkingBar: NSView {
         }
     }
 
-    func show(_ activity: AgentActivity?, since: Int?) {
+    func show(_ activity: AgentActivity?, since: Int?, plan: [PlanStep] = []) {
         shown = (activity, since)
         draw(activity, since: since)
+        if plan != shownPlan {
+            shownPlan = plan
+            drawPlan(plan)
+        }
     }
 
     private func draw(_ activity: AgentActivity?, since: Int?) {
@@ -1102,6 +1121,40 @@ final class ChatWorkingBar: NSView {
         line.stringValue = "✻ " + [activity?.verb ?? "Working…", activity?.detail ?? elapsed]
             .compactMap { $0 }.joined(separator: "  ")
         ChatRowViews.guarded(line, guardContext)
+    }
+
+    /// A step a row, glyph first, the way agy draws them: ✓ done, ● the one
+    /// it is on, ○ still to come — whole, where agy cuts them to the pane.
+    private func drawPlan(_ plan: [PlanStep]) {
+        steps.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let theme = ChromeTheme.current
+        for step in plan {
+            let (glyph, colour, titleColour): (String, NSColor, NSColor) = switch step.status {
+            case "done": ("✓", .systemGreen, theme.mutedText)
+            case "in_progress": ("●", theme.accent, theme.text)
+            case "failed": ("✗", .systemRed, theme.text)
+            case "skipped": ("–", theme.faintText, theme.faintText)
+            default: ("○", theme.faintText, theme.mutedText)
+            }
+            let mark = NSTextField(labelWithString: glyph)
+            mark.font = .systemFont(ofSize: 12)
+            mark.textColor = colour
+            mark.setContentHuggingPriority(.required, for: .horizontal)
+            let title = NSTextField(labelWithString: step.title)
+            title.font = .systemFont(ofSize: 12, weight: step.status == "in_progress" ? .medium : .regular)
+            title.textColor = titleColour
+            title.lineBreakMode = .byTruncatingTail
+            title.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+            ChatRowViews.guarded(title, guardContext)
+            let row = NSStackView(views: [mark, title])
+            row.orientation = .horizontal
+            row.spacing = 6
+            row.alignment = .firstBaseline
+            steps.addArrangedSubview(row)
+        }
+        steps.isHidden = plan.isEmpty
+        stopAtBottom.isActive = plan.isEmpty
+        stepsAtBottom.isActive = !plan.isEmpty
     }
 
     private static func elapsed(_ s: Int) -> String {

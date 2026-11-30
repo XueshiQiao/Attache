@@ -491,7 +491,7 @@ final class ChatPaneView: NSView {
         questionDock.guardContext = guardContext
         panel.guardContext = guardContext
         tip.guardContext = guardContext
-        working.show(model.activity, since: agent?.since)
+        working.show(model.activity, since: agent?.since, plan: model.workingPlan)
         approval.show(model.approval)
         approval.isHidden = model.approval == nil
         questionDock.show(model.question)

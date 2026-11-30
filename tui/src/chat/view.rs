@@ -522,13 +522,31 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx) -> Vec<Line> {
         if let Some(d) = detail {
             runs.push(Run::new(format!("  {d}"), dim));
         }
-        let stop = " [Esc: Stop] ";
-        let room = width.saturating_sub(str_width(stop) + 1);
-        let mut line = cut(runs, room);
-        let used: usize = line.iter().map(Run::width).sum::<usize>() + 1;
-        line.push(Run::new(" ".repeat(room.saturating_sub(used - 1)), Style::new()));
-        line.push(Run::new(stop, bold(accent)).on(Target::Stop));
-        out.push(card_line(line, width, card));
+        if page.can_stop() {
+            let stop = " [Esc: Stop] ";
+            let room = width.saturating_sub(str_width(stop) + 1);
+            let mut line = cut(runs, room);
+            let used: usize = line.iter().map(Run::width).sum::<usize>() + 1;
+            line.push(Run::new(" ".repeat(room.saturating_sub(used - 1)), Style::new()));
+            line.push(Run::new(stop, bold(accent)).on(Target::Stop));
+            out.push(card_line(line, width, card));
+        } else {
+            out.push(card_line(cut(runs, width.saturating_sub(1)), width, card));
+        }
+    }
+    // The plan, a step a row the way agy draws it, whole where agy cuts
+    // each title to the pane.
+    for (title, status) in page.working_plan() {
+        let (glyph, mark, text) = match status.as_str() {
+            "done" => ("✓", Style::new().fg(g.paint.green()), dim),
+            "in_progress" => ("●", Style::new().fg(g.paint.amber()), bold(Style::new())),
+            "failed" => ("✗", Style::new().fg(g.paint.red()), Style::new()),
+            "skipped" => ("–", dim, dim),
+            _ => ("○", dim, dim),
+        };
+        let mut runs = vec![Run::new(format!("  {glyph} "), mark)];
+        runs.extend(g.apply(plain(title, text)));
+        out.push(card_line(cut(runs, width.saturating_sub(1)), width, card));
     }
     out
 }
@@ -1063,7 +1081,7 @@ impl App {
             // the draft. On an idle page Esc is the draft's alone — none
             // reaches the agent, where two on the idle prompt open the
             // rewind menu.
-            if page.activity().is_some() {
+            if page.can_stop() {
                 page.esc_armed = false;
                 return self.interrupt(pane);
             }
