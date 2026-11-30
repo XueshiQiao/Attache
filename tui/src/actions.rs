@@ -228,6 +228,7 @@ impl App {
         vec![
             MenuItem::action("Rename…", Action::RenameSession { session: session.into() }),
             MenuItem::separator(),
+            MenuItem::action("New Window", Action::NewWindow { session: session.into() }),
             self.projects_submenu(session),
         ]
     }
