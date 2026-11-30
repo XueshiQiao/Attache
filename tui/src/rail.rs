@@ -456,6 +456,9 @@ impl App {
         let Some(rail) = layout.rail.filter(|r| r.contains(at)) else { return Vec::new() };
         let block = self.usage_block();
         let top = rail.y + self.list_height(rail) + 1;
+        if !block.is_empty() && at.y + 1 == top {
+            return self.usage_heading_tooltip();
+        }
         let Some(i) = at.y.checked_sub(top).map(usize::from) else { return Vec::new() };
         let Some(provider) = block.get(i).and_then(UsageLine::provider) else { return Vec::new() };
         if provider == "!" {
@@ -476,9 +479,48 @@ impl App {
             lines.push((format!("{}: {:.0}% used{gone}{reset}", w.title, w.used), Style::new().fg(color)));
         }
         if let Some(error) = &p.error {
-            lines.push((error.clone(), Style::new().fg(Color::Indexed(167))));
+            let when = if p.failed_at > 0 { format!(" (at {})", host::clock(p.failed_at)) } else { String::new() };
+            lines.push((format!("{error}{when}"), Style::new().fg(Color::Indexed(167))));
         }
+        lines.push((p.data_time(), Style::new().fg(DIM)));
+        lines.extend(self.usage_refresher_line());
         lines
+    }
+
+    /// The Usage heading's tooltip: how old each provider's numbers are, and
+    /// who is refreshing them — shown always, since a number that stopped
+    /// moving looks exactly like a fresh one.
+    fn usage_heading_tooltip(&self) -> Vec<(String, Style)> {
+        let mut lines = vec![("Usage".to_string(), Style::new().add_modifier(Modifier::BOLD))];
+        let rank = |p: &str| match p {
+            "claude" => 0,
+            "antigravity" => 1,
+            "grok" => 2,
+            _ => 3,
+        };
+        let mut providers: Vec<&host::ProviderUsage> = self.usage.providers.values().collect();
+        providers.sort_by_key(|p| (rank(&p.provider), p.provider.clone()));
+        if providers.is_empty() {
+            lines.push(("no data yet".into(), Style::new().fg(DIM)));
+        }
+        for p in providers {
+            lines.push((format!("{}: {}", host::provider_label(&p.provider), p.data_time()), Style::new()));
+        }
+        lines.extend(self.usage_refresher_line());
+        lines
+    }
+
+    /// Who refreshes the numbers: today only the Mac app does (attache-cli
+    /// asks it over its socket), so when it is not running they are as old
+    /// as the times above and will stay so.
+    fn usage_refresher_line(&self) -> Option<(String, Style)> {
+        let warn = Style::new().fg(Color::Indexed(167));
+        match self.usage.desktop.as_ref().map(|(s, w)| (s.as_str(), w.as_str())) {
+            Some(("not_running", _)) => Some(("not refreshing: the Mac app is not running".into(), warn)),
+            Some(("failed", why)) => Some((format!("refresh failed: {why}"), warn)),
+            Some(("ok", _)) => Some(("refreshed by the Mac app every 5 minutes".into(), Style::new().fg(DIM))),
+            _ => None,
+        }
     }
 
     // MARK: mouse

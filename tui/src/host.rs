@@ -326,6 +326,13 @@ pub struct ProviderUsage {
     pub plan: Option<String>,
     pub windows: Vec<UsageWindow>,
     pub error: Option<String>,
+    /// When the provider was last asked successfully (epoch seconds, 0 when
+    /// never): how old every number on its rows is. Shown on hover always,
+    /// not only when a refresh failed, because a number that stopped moving
+    /// looks exactly like a fresh one.
+    pub fetched_at: i64,
+    /// When the last attempt failed, 0 when it did not.
+    pub failed_at: i64,
 }
 
 #[derive(Default)]
@@ -364,7 +371,10 @@ impl Usage {
                     .unwrap_or_default();
                 let error = o.get("error").and_then(Value::as_str).map(str::to_string);
                 let plan = o.get("plan").and_then(Value::as_str).map(str::to_string);
-                self.providers.insert(provider.clone(), ProviderUsage { provider, plan, windows, error });
+                let fetched_at = o.get("fetched_at").and_then(Value::as_i64).unwrap_or(0);
+                let failed_at = o.get("failed_at").and_then(Value::as_i64).unwrap_or(0);
+                self.providers
+                    .insert(provider.clone(), ProviderUsage { provider, plan, windows, error, fetched_at, failed_at });
             }
             _ => {}
         }
@@ -400,6 +410,49 @@ impl UsageWindow {
     }
 }
 
+/// `21:54` on the same day, `11-29 21:54` on another — `at` (epoch seconds)
+/// on this machine's clock.
+pub fn clock(at: i64) -> String {
+    fn local(t: i64) -> Option<libc::tm> {
+        let t = t as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: both pointers are to live locals; localtime_r is reentrant.
+        (!unsafe { libc::localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+    }
+    let (Some(tm), Some(today)) = (local(at), local(now())) else { return String::new() };
+    let time = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+    if (tm.tm_year, tm.tm_yday) == (today.tm_year, today.tm_yday) {
+        time
+    } else {
+        format!("{:02}-{:02} {time}", tm.tm_mon + 1, tm.tm_mday)
+    }
+}
+
+/// `just now`, `12m ago`, `2h05m ago` — how long since `at`.
+pub fn ago(at: i64) -> String {
+    let s = (now() - at).max(0);
+    if s < 60 {
+        "just now".into()
+    } else if s < 3600 {
+        format!("{}m ago", s / 60)
+    } else if s < 86_400 {
+        format!("{}h{:02}m ago", s / 3600, (s % 3600) / 60)
+    } else {
+        format!("{}d{}h ago", s / 86_400, (s % 86_400) / 3600)
+    }
+}
+
+impl ProviderUsage {
+    /// `data from 21:54 (12m ago)`, or that there is none yet.
+    pub fn data_time(&self) -> String {
+        if self.fetched_at > 0 {
+            format!("data from {} ({})", clock(self.fetched_at), ago(self.fetched_at))
+        } else {
+            "no data yet".into()
+        }
+    }
+}
+
 /// "3h12m", "4d", "now" — how long until `at`.
 pub fn until(at: i64) -> String {
     if at <= 0 {
@@ -423,4 +476,40 @@ pub fn until(at: i64) -> String {
 
 fn printable(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_lines_carry_when_the_numbers_are_from() {
+        let mut u = Usage::default();
+        u.apply(r#"{"t":"usage","provider":"claude","fetched_at":1794114468,"windows":[]}"#);
+        assert_eq!(u.providers["claude"].fetched_at, 1_794_114_468);
+        assert_eq!(u.providers["claude"].failed_at, 0);
+        u.apply(r#"{"t":"usage","provider":"grok","error":"timeout","failed_at":1794114500}"#);
+        assert_eq!(u.providers["grok"].fetched_at, 0);
+        assert_eq!(u.providers["grok"].data_time(), "no data yet");
+    }
+
+    #[test]
+    fn data_time_is_a_clock_time_and_an_age() {
+        let t = now() - 12 * 60;
+        let shown = clock(t);
+        // Same day: `HH:MM`; just after midnight it is `MM-DD HH:MM`.
+        assert!(shown.len() == 5 || shown.len() == 11, "{shown}");
+        assert_eq!(ago(t), "12m ago");
+        assert_eq!(ago(now()), "just now");
+        assert_eq!(ago(now() - 2 * 3600 - 5 * 60), "2h05m ago");
+        let p = ProviderUsage {
+            provider: "claude".into(),
+            plan: None,
+            windows: vec![],
+            error: None,
+            fetched_at: t,
+            failed_at: 0,
+        };
+        assert_eq!(p.data_time(), format!("data from {shown} (12m ago)"));
+    }
 }
