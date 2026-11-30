@@ -155,10 +155,20 @@ impl Cli {
     /// usage changes. attache-cli asks the desktop app for fresh numbers
     /// itself (every 5 minutes, over a Unix socket — no process); nothing
     /// here asks again.
+    ///
+    /// stdin is a pipe left inside the returned `Child`, not the `/dev/null`
+    /// `command()` gives: a watch takes the end of its stdin as "the client
+    /// went away", so on `/dev/null` it read the files once and exited two
+    /// seconds in, and the rail kept the numbers from launch for good
+    /// (measured 2026-11-30 in `usage.log`: every watch this program started
+    /// ended 2 s later with "stdin closed"). The write end closes when the
+    /// `Child` is dropped or on exec (Rust's pipes are close-on-exec), which
+    /// is when the watch should end.
     pub fn watch_usage(&self, events: Sender<AppEvent>) -> Option<std::process::Child> {
         let mut child = self
             .command()
             .args(["usage", "--watch"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
