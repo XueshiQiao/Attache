@@ -300,9 +300,13 @@ impl App {
         let dim = Style::new().fg(DIM);
         let text = |t: &str, style: Style, about: Option<&str>| UsageLine::Text(vec![(t.to_string(), style)], about.map(str::to_string));
         match self.usage.desktop.as_ref().map(|(s, w)| (s.as_str(), w.as_str())) {
-            Some(("not_running", _)) if self.usage.providers.is_empty() => {
-                return vec![text(" The Mac app is not running", dim, None)];
+            // Nothing read yet and the Mac app is not there: only a message
+            // when this TUI cannot ask either — otherwise its own first ask is
+            // on its way, and the Mac app is not needed for usage.
+            Some(("not_running", _)) if self.usage.providers.is_empty() && self.refresher.off().is_some() => {
+                return vec![text(" Nothing refreshes usage here", dim, Some("!"))];
             }
+            Some(("not_running", _)) if self.usage.providers.is_empty() => return vec![text(" …", dim, None)],
             Some(("failed", _)) if self.usage.providers.is_empty() => {
                 return vec![text(" Could not read usage", Style::new().fg(Color::Indexed(167)), Some("!"))];
             }
@@ -463,7 +467,9 @@ impl App {
         let Some(provider) = block.get(i).and_then(UsageLine::provider) else { return Vec::new() };
         if provider == "!" {
             let why = self.usage.desktop.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
-            return vec![(why, Style::new())];
+            let mut lines = vec![(why, Style::new())];
+            lines.extend(self.usage_refresher_lines());
+            return lines;
         }
         let Some(p) = self.usage.providers.get(provider) else { return Vec::new() };
         let mut lines = vec![(

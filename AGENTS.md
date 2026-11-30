@@ -241,6 +241,13 @@ pass may run, once a minute, and must say why it exists. Measure a change
 here by counting the processes a quiet watch starts in a minute (kqueue
 `NOTE_FORK` on it is exact); the answer is zero.
 
+**The TUI must show and refresh usage with no Mac app at all** (the owner's
+requirement, 2026-11-30). It is a client of its own, not a viewer of the
+Mac app's work: it refreshes through `aiusage` itself, and nothing it says
+about usage may read as if the Mac app were needed. The one dependency
+left is that attache-cli, which it reads usage through, is installed by
+the Mac app.
+
 Usage refreshing is the one stated exception, because nothing tells anyone
 the numbers moved: they move only by asking the providers. Every program
 that shows usage takes its share (AIUsageKit's design — whoever asks first
