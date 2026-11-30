@@ -305,17 +305,17 @@ fn type_text(pane: &str, text: &str, enter: bool, claude: bool) -> Result<(), &'
     // A pane scrolled back in copy mode would take the text as copy-mode
     // keys.
     leave_copy_mode(pane);
-    let sent = if text.starts_with('/') || text.starts_with('!') {
-        // Typed, not pasted: `/` and `!` mean something to Claude Code only
-        // as the first key typed on an empty prompt.
-        tmux::run(&["send-keys", "-t", pane, "-l", "--", text]).is_some()
-    } else {
-        // A bracketed paste: the text arrives as one piece, and nothing in it
-        // is read as a key binding.
-        let buffer = format!("attache-input-{}", std::process::id());
-        tmux::run(&["set-buffer", "-b", &buffer, "--", text]).is_some()
-            && tmux::run(&["paste-buffer", "-d", "-p", "-b", &buffer, "-t", pane]).is_some()
+    // `/` and `!` mean something to Claude Code only as the first key typed
+    // on an empty prompt, so that one key is typed and the rest pasted.
+    // Measured 2026-11-30 on Claude Code 2.1.332: `!` typed and then two
+    // lines pasted stays in shell mode and runs both lines; `/` typed and
+    // `help` pasted opens /help.
+    let (typed, pasted) = match text.chars().next() {
+        Some(c @ ('/' | '!')) => text.split_at(c.len_utf8()),
+        _ => ("", text),
     };
+    let sent = (typed.is_empty() || tmux::run(&["send-keys", "-t", pane, "-l", "--", typed]).is_some())
+        && (pasted.is_empty() || paste(pane, pasted));
     if !sent {
         return Err("tmux");
     }
@@ -337,6 +337,16 @@ fn type_text(pane: &str, text: &str, enter: bool, claude: bool) -> Result<(), &'
     tmux::run(&["send-keys", "-t", pane, "Enter"])
         .map(|_| ())
         .ok_or("tmux")
+}
+
+/// A bracketed paste: the text arrives as one piece, and nothing in it is
+/// read as a key binding — its newlines stay newlines in the message rather
+/// than an Enter that sends the first line (measured 2026-11-30: three
+/// pasted lines stay three lines in both Claude Code's and agy's input box).
+fn paste(pane: &str, text: &str) -> bool {
+    let buffer = format!("attache-input-{}", std::process::id());
+    tmux::run(&["set-buffer", "-b", &buffer, "--", text]).is_some()
+        && tmux::run(&["paste-buffer", "-d", "-p", "-b", &buffer, "-t", pane]).is_some()
 }
 
 /// Standard base64, padding optional.

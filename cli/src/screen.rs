@@ -143,13 +143,22 @@ fn is_box_rule(line: &str) -> bool {
 /// under a long draft, which made the screen read as a panel and let its
 /// keys through (found by review, 2026-11-06). Only the nearest rule above
 /// the lower one is its top: a draft holds no rules.
+///
+/// In shell mode the box's first row starts with `!` in place of the `❯`, and
+/// a box missed there withheld the Enter of every `!` message a client sent:
+/// the command went into the box and was never run (measured 2026-11-30 on
+/// Claude Code 2.1.332). Only the first row counts, so a draft line of the
+/// person's own that starts with `!` does not make a box.
 fn input_box(lines: &[&str]) -> Option<(usize, usize)> {
     const BOTTOM_SEARCH: usize = 14;
     let from = lines.len().saturating_sub(BOTTOM_SEARCH);
     let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_box_rule(lines[i])).collect();
     rules.windows(2).rev().find_map(|pair| {
         let (top, bottom) = (pair[0], pair[1]);
-        (bottom >= from && (top + 1..bottom).any(|i| lines[i].trim_start().starts_with('❯')))
+        // Claude draws a no-break space after the `!`, as after the `❯`.
+        let shell_mode = top + 1 < bottom
+            && lines[top + 1].strip_prefix('!').and_then(|r| r.chars().next()).is_some_and(char::is_whitespace);
+        (bottom >= from && (shell_mode || (top + 1..bottom).any(|i| lines[i].trim_start().starts_with('❯'))))
             .then_some((top, bottom))
     })
 }
@@ -827,6 +836,14 @@ mod tests {
         let r = Reading::from_lines(&idle());
         assert!(r.prompt);
         assert!(r.approval.is_none() && r.panel.is_none() && r.activity.is_none());
+    }
+
+    #[test]
+    fn the_shell_mode_box_is_a_prompt() {
+        // The bytes of the box as captured: a no-break space after the `!`.
+        let s = rows(&format!("{RULE}\n!\u{a0}echo one\n  echo two\n{RULE}\n  ! for shell mode\n"));
+        let r = Reading::from_lines(&s);
+        assert!(r.prompt && r.panel.is_none());
     }
 
     #[test]

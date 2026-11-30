@@ -598,11 +598,13 @@ impl App {
     // MARK: what a click or a key does
 
     /// Types the message and Enter. attache-cli puts it in only if Claude's
-    /// own input box is on screen with nothing over it. The lines go as one,
-    /// as on the phone: Claude's prompt would take a newline as a send.
+    /// own input box is on screen with nothing over it. The lines go as they
+    /// were written: attache-cli pastes them, and a pasted newline is a new
+    /// line in the agent's box, not a send — joining them with spaces turned
+    /// a two-line `!` command into one command with an argument.
     pub fn send_message(&mut self, pane: &str) {
         let Some(page) = self.chat.pages.get_mut(pane) else { return };
-        let words = page.composer.text.replace("\r\n", "\n").split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        let words = page.composer.text.replace("\r\n", "\n").trim().to_string();
         if words.is_empty() {
             return;
         }

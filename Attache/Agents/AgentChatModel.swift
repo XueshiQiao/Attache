@@ -336,11 +336,13 @@ final class AgentChatModel {
     // MARK: - What a click does
 
     /// Types `text` and Enter. attache-cli puts it in only if Claude's own
-    /// input box is on screen with nothing over it.
+    /// input box is on screen with nothing over it. The lines go as they
+    /// were written: attache-cli pastes them, and a pasted newline is a new
+    /// line in the agent's box, not a send — joining them with spaces turned
+    /// a two-line `!` command into one command with an argument.
     func send(_ text: String) {
         let words = text.replacingOccurrences(of: "\r\n", with: "\n")
-            .split(whereSeparator: \.isNewline).joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         if agent?.phase == .needsYou {
             notice = "Answer the question first"

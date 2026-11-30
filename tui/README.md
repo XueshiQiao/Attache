@@ -88,7 +88,7 @@ reads the screen again before pressing anything — never `send-keys`.
 | the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
 | the docks | a permission menu (digits or clicks; an answer with a risk takes a second press), a question (digits, Enter submits a multiple choice), a panel (arrows, Tab, Enter, Esc), the working line (Esc stops the turn) |
 | pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
-| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line (the lines go as one message, as on the phone); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll |
+| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll |
 
 The privacy guard's placeholders show as their real values on an amber
 tint, asked of `guard reveal` on this host and kept in memory only; hover
