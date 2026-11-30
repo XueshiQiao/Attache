@@ -73,9 +73,13 @@ fn has_placeholder(v: &Value) -> bool {
     }
 }
 
-/// Applies `f` to every string in `v`; true when any changed.
+/// Applies `f` to every string in `v`; true when any changed. An image
+/// (`{"type": "image", …}`, which is how Claude Code's Read hands back a
+/// picture, base64 and all) is left alone: the guard does not read pictures
+/// (issue #44), and its patterns run over base64 would only ever find noise.
 fn map_strings(v: &mut Value, f: &mut dyn FnMut(&str) -> String) -> bool {
     match v {
+        Value::Object(o) if o.get("type").and_then(Value::as_str) == Some("image") => false,
         Value::String(s) => {
             let new = f(s);
             let changed = new != *s;
@@ -343,7 +347,7 @@ fn unreadable(engine: &Engine, path: &str, cwd: &str) -> Option<&'static str> {
         p = std::path::Path::new(cwd).join(p);
     }
     let meta = std::fs::metadata(&p).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || is_image(&p) {
         return None;
     }
     if meta.len() > 8 << 20 {
@@ -355,6 +359,38 @@ fn unreadable(engine: &Engine, path: &str, cwd: &str) -> Option<&'static str> {
         .iter()
         .any(|h| h.verdict != super::detect::Verdict::Pass)
         .then_some("holds private values")
+}
+
+/// Whether a file is a picture, by its first bytes. Pictures are handed to
+/// agy as they are (issue #44): the guard has no OCR, so it cannot know what
+/// a picture shows, and its byte patterns run over compressed image data
+/// found "addresses" in every screenshot — and then told the model to `cat`
+/// a JPEG. Checked by content rather than extension, so a text file named
+/// `.png` is still checked.
+fn is_image(p: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 32];
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    let h = &head[..n];
+    h.starts_with(&[0xFF, 0xD8, 0xFF])                       // JPEG
+        || h.starts_with(b"\x89PNG\r\n\x1a\n")                 // PNG
+        || h.starts_with(b"GIF87a") || h.starts_with(b"GIF89a")
+        || (h.starts_with(b"RIFF") && h.get(8..12) == Some(b"WEBP"))
+        // BMP, with its info header's size behind it: "BM" alone is how
+        // plenty of text files start.
+        || (h.starts_with(b"BM") && matches!(h.get(14..18), Some([12 | 40 | 52 | 56 | 64 | 108 | 124, 0, 0, 0])))
+        || h.starts_with(b"II*\0") || h.starts_with(b"MM\0*")  // TIFF
+        || h.starts_with(&[0, 0, 1, 0])                       // ICO
+        // ISO media: HEIC, HEIF, AVIF.
+        || (h.get(4..8) == Some(b"ftyp")
+            && matches!(h.get(8..12), Some(b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"avif" | b"avis")))
 }
 
 #[cfg(test)]
@@ -522,6 +558,34 @@ mod tests {
         assert_eq!(handle("agy-pre", &ev, &mut e).0.unwrap()["decision"], "deny");
         let ev = json!({"cwd": cwd, "toolCall": {"name": "view_file", "args": {"AbsolutePath": "plain.txt"}}});
         assert_eq!(handle("agy-pre", &ev, &mut e).0.unwrap()["decision"], "allow");
+    }
+
+    #[test]
+    fn agy_reads_pictures_unchecked_and_text_named_like_one_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        // A JPEG whose header bytes happen to look like an address, as
+        // a real screenshot's did (issue #44).
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend_from_slice(b"Exif 10.1.2.3 fe80::1:2:3");
+        std::fs::write(dir.path().join("shot.jpg"), &jpeg).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(b"192.0.2.7");
+        std::fs::write(dir.path().join("shot.png"), &png).unwrap();
+        std::fs::write(dir.path().join("fake.png"), "server = 192.0.2.7\n").unwrap();
+        std::fs::write(dir.path().join("bm.txt"), "BMW host 192.0.2.7 is up\n").unwrap();
+        let mut e = engine(Rules::default());
+        let cwd = dir.path().to_string_lossy();
+        for (file, want) in [("shot.jpg", "allow"), ("shot.png", "allow"), ("fake.png", "deny"), ("bm.txt", "deny")] {
+            let ev = json!({"cwd": cwd, "toolCall": {"name": "view_file", "args": {"AbsolutePath": file}}});
+            assert_eq!(handle("agy-pre", &ev, &mut e).0.unwrap()["decision"], want, "{file}");
+        }
+    }
+
+    #[test]
+    fn claude_post_leaves_a_picture_alone() {
+        let mut e = engine(Rules::default());
+        let ev = json!({"tool_name": "Read", "tool_response": {"type": "image", "file": {"base64": "AKIAIOSFODNN7EXAMPLE192.0.2.7", "type": "image/jpeg"}}});
+        assert_eq!(handle("claude-post", &ev, &mut e).0, None);
     }
 
     #[test]

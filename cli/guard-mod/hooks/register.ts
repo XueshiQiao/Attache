@@ -48,7 +48,14 @@ async function mask($: any, texts: string[], where: string): Promise<{ texts: st
   return r
 }
 
+// A picture (`{type: 'image', …}`, which is how Read hands one back, base64
+// and all) is never sent to be masked: the guard does not read pictures
+// (issue #44), and its patterns run over base64 would only find noise.
+// `strings` and `refill` must skip exactly the same things.
+const isImage = (x: any) => x && typeof x === 'object' && !Array.isArray(x) && x.type === 'image'
+
 function strings(x: unknown, out: string[] = []): string[] {
+  if (isImage(x)) return out
   if (typeof x === 'string') out.push(x)
   else if (Array.isArray(x)) x.forEach(v => strings(v, out))
   else if (x && typeof x === 'object') Object.values(x).forEach(v => strings(v, out))
@@ -56,6 +63,7 @@ function strings(x: unknown, out: string[] = []): string[] {
 }
 
 function refill(x: unknown, next: () => string): unknown {
+  if (isImage(x)) return x
   if (typeof x === 'string') return next()
   if (Array.isArray(x)) return x.map(v => refill(v, next))
   if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, refill(v, next)]))
