@@ -6,6 +6,7 @@ use ratatui::style::Color;
 
 use crate::host::{self, Request};
 use crate::overlay::{Choice, Dialog, Field, MenuItem};
+use crate::sidebar::Tool;
 use crate::{Action, App, MenuFor, Overlay, Purpose, tmux};
 
 /// For the one place real text goes to tmux — a name. Control characters
@@ -215,7 +216,10 @@ impl App {
             hidden.hint = Some(self.hidden.len().to_string());
         }
         items.push(hidden);
-        items.push(MenuItem::action(if self.side_open { "Close Git Tool" } else { "Open Git Tool" }, Action::ToggleGit));
+        for (tool, name) in [(Tool::Git, "Git Tool"), (Tool::Prs, "Pull Requests"), (Tool::Issues, "Issues")] {
+            let up = self.side_open && self.side.tool == tool;
+            items.push(MenuItem::action(format!("{} {name}", if up { "Close" } else { "Open" }), Action::ShowTool(tool)));
+        }
         items.push(MenuItem::action("Keyboard Commands…", Action::ShowKeys));
         items
     }
@@ -365,7 +369,7 @@ impl App {
                 self.hidden.clear();
                 self.hiding_active = None;
             }
-            Action::ToggleGit => self.toggle_side(),
+            Action::ShowTool(tool) => self.show_tool(tool),
             Action::ToggleChat { window } => self.toggle_chat(&window),
             Action::CopySelection { pane } => self.copy_selection(&pane),
             Action::CopyText { text } => {
@@ -506,6 +510,8 @@ impl App {
             Request::Input { pane, pending } => return self.on_input_result(pane, pending, result),
             Request::Reveal(_) => return self.on_reveal(result),
             Request::Seen => return,
+            Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
+            Request::GitHubOne { serial } => return self.github_read(serial, result),
             other => other,
         };
         let lines = match result {
@@ -576,7 +582,11 @@ impl App {
                     self.refresh_wanted = true;
                 }
             },
-            Request::Input { .. } | Request::Reveal(_) | Request::Seen => {}
+            Request::Input { .. }
+            | Request::Reveal(_)
+            | Request::Seen
+            | Request::GitHubList { .. }
+            | Request::GitHubOne { .. } => {}
         }
     }
 

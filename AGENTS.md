@@ -152,6 +152,16 @@ one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
 
+**A repository's pull requests and issues are attache-cli's too.** `attache-cli
+github` (0.3.24, protocol in `cli/README.md`) lists them for the repository a
+window's folder is in and reads one of them, through `gh` on that host with
+that host's login — the folder and the login are both the host's, and the
+terminal version (`tui/src/github.rs`, the first client to show them), the Mac
+app and the phone are all to draw the same lines. A client draws rows and
+names commands; it does not call GitHub, parse `gh` or keep a token. There is
+no watch on purpose: each ask starts a `gh`, so a client asks when the person
+opens the list, filters, opens an item or asks again, and never on a timer.
+
 **The privacy guard is attache-cli's too, per host.** It keeps IP
 addresses, email addresses, keys and words the owner names out of every
 agent's conversation: values become placeholders (`⟦ip:7f3a9c⟧`) before a

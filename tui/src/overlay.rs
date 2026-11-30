@@ -666,6 +666,8 @@ pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
     ("m", "this window's menu", KeyCode::Char('m')),
     ("t", "chat / terminal of this window", KeyCode::Char('t')),
     ("g", "Git tool on the right", KeyCode::Char('g')),
+    ("P", "pull requests on the right", KeyCode::Char('P')),
+    ("i", "issues on the right", KeyCode::Char('i')),
     ("Tab", "keyboard to tmux / the tool", KeyCode::Tab),
     ("b", "hide / show the rail", KeyCode::Char('b')),
     ("q", "quit (tmux keeps running)", KeyCode::Char('q')),

@@ -35,6 +35,12 @@ pub enum Request {
     Input { pane: String, pending: Option<u64> },
     Reveal(Vec<String>),
     Seen,
+    /// A page of the repository's pull requests or issues; `append` when it
+    /// goes after the rows already listed. `serial` names the ask, so a
+    /// late answer to an older one is dropped.
+    GitHubList { kind: crate::github::Kind, serial: u64, append: bool },
+    /// One pull request or issue, opened to read.
+    GitHubOne { serial: u64 },
 }
 
 /// Variables an agent sets in the processes it starts. `guard reveal`

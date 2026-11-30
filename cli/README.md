@@ -36,6 +36,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
 | `mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]` | clients | draws a Mermaid diagram as a PNG, for a ```` ```mermaid ```` block in a reply |
+| `github prs\|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]` | clients | a page of the pull requests or issues of the GitHub repository that folder belongs to, newest change first |
+| `github pr\|issue <number> --path <base64>` | clients | that one, with its description and what was said under it |
 | `guard status` | clients | the privacy guard on this host: on, paused, and whether each agent (Claude Code, Codex, agy) is wired up, with what that does and does not cover |
 | `guard rules [--set <base64 json>]` | clients | the guard's rules as JSON (`{"rules","errors","path"}`); `--set` replaces them and answers `{"saved":…}` |
 | `guard test --text <base64> [--rules <base64 json>]` | clients | what the rules (saved, or the ones given) would find in a text: byte offsets, rule, verdict, and the masked text; records nothing |
@@ -199,6 +201,62 @@ Hiragino Sans GB, STHeiti or Noto Sans CJK, else a Latin font
 (`src/mermaid.rs`); a host with none of them is refused. Pixels
 and not SVG because merman's SVG needs CSS applied to draw, and neither
 client may use a web view for it.
+
+`github`: the pull requests and issues of the repository a folder (a
+window's, usually) belongs to on GitHub. Each run starts one `gh`,
+GitHub's own CLI, by its full path, in that folder — `gh api graphql`, so
+which repository the folder means (its remotes, `gh repo set-default`) and
+whose login reads it are gh's to say, and a private repository works
+wherever `gh` does. One run is one request to GitHub and at most 25
+seconds. There is no `--watch` and a client must not build one: it asks
+when the person opens the list, changes the filter, asks for more or asks
+again — never on a timer.
+
+```text
+{"t":"repo","name":"owner/repo","url":…,"open_prs":<n>,"open_issues":<n>}
+{"t":"pr",…} or {"t":"issue",…}        one a row, newest change first
+{"t":"end","more":<bool>,"cursor":…}   always the last line
+```
+
+A row: `number`, `title`, `state`, `author`, `created_at`, `updated_at`
+(epoch seconds), `url`, `labels` of `name`, `color` (six hex digits,
+GitHub's own) and `comments` (how many). A `pr` has `state` `open`,
+`closed` or `merged`, and `draft`, `head`, `base` (branch names), `review`
+(`approved`, `changes_requested`, `review_required` or null), `checks`
+(`success`, `failure`, `pending`, `error`, `expected` or null: the last
+commit's checks rolled into one), `additions`, `deletions`,
+`changed_files`. An `issue` has `state` `open` or `closed`, `reason`
+(`completed`, `not_planned`, `duplicate`, `reopened` or null) and
+`assignees`. Anything GitHub left out is null — a deleted account has no
+`author` — and the row is still there.
+
+`--state` is `open` (when left out), `closed`, `all`, and for pull
+requests `merged`; `--limit` is 1 to 100 rows, 30 when left out (GitHub's
+most for one request is 100, and on a large repository 50 pull requests
+with their checks took 4 to 6 seconds, 30 about 2.5; measured 2026-11-30).
+When `more` is true, the same command with `--after <cursor>` gives the
+rows after these. The `repo` line's two counts are of everything open,
+whatever the filter, so a client can label both of its lists from either
+answer.
+
+`github pr <number>` and `github issue <number>`: the `repo` line, the row
+again with `body` (Markdown, as written) and for a pull request `mergeable`
+(`mergeable`, `conflicting`, `unknown`), then what was said, oldest first:
+`{"t":"comment","kind","author","created_at","body","url"}`, `kind` being
+`comment` or `review`, a review also carrying `review` (`approved`,
+`changes_requested`, `commented`, `dismissed`). A review with no words that
+only wraps comments on lines of code is left out; those comments are not
+read. Then `{"t":"end","more"}`, `more` when GitHub has more than the first
+100 comments or 50 reviews.
+
+When there is nothing to give, the one line is
+`{"t":"error","why","detail"}` and the exit status 1: `no_gh` (gh is not
+installed on this host), `not_logged_in` (`gh auth login` has not been run
+there), `no_repo` (the folder is in no repository, or in one GitHub does not
+host or this login cannot see), `no_folder`, `not_found` (no such number),
+`network`, `timeout`, or `failed`; `detail` is gh's own words. An
+attache-cli from before 0.3.24 prints its usage on stderr and nothing else.
+`ATTACHE_GH` names another `gh` (a test's stand-in).
 
 ## Files
 

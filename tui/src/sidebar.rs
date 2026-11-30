@@ -1,8 +1,9 @@
-//! The right-hand tool. One tool so far, Git: lazygit in an emulator of its
-//! own, opened on the current window's folder. It is this program's child,
-//! not a tmux window — inside tmux it would show up in every client's window
-//! list and outlive attache there, the reason the Mac app's Git tool is its
-//! own process too.
+//! The right-hand tool: one of three up at a time, chosen by the tabs in its
+//! header row. Git is lazygit in an emulator of its own, opened on the
+//! current window's folder. It is this program's child, not a tmux window —
+//! inside tmux it would show up in every client's window list and outlive
+//! attache there, the reason the Mac app's Git tool is its own process too.
+//! PRs and Issues are the repository's on GitHub (`github.rs`).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -16,8 +17,21 @@ use crate::embed::{self, Embedded};
 use crate::overlay::put;
 use crate::{App, Drag, Focus, Layout};
 
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Tool {
+    #[default]
+    Git,
+    Prs,
+    Issues,
+}
+
+/// The tabs, left to right, and what each is called.
+pub const TOOLS: [(Tool, &str); 3] = [(Tool::Git, "Git"), (Tool::Prs, "PRs"), (Tool::Issues, "Issues")];
+
 #[derive(Default)]
 pub struct Sidebar {
+    /// Which tool is up. Authored here: tmux has no opinion about it.
+    pub tool: Tool,
     pub term: Option<Embedded>,
     /// The folder lazygit was started in.
     pub path: Option<String>,
@@ -49,19 +63,68 @@ fn git_tool_command() -> (String, Vec<String>) {
 }
 
 impl App {
-    pub fn toggle_side(&mut self) {
-        if self.side_open {
-            self.side_open = false;
-            self.side.term = None;
-            self.side.path = None;
-            self.focus = Focus::Tmux;
+    /// A tool's key, button or menu item: puts that tool up with the
+    /// keyboard in it, or closes the right side when it is up already.
+    pub fn show_tool(&mut self, tool: Tool) {
+        if self.side_open && self.side.tool == tool {
+            self.close_side();
         } else {
-            self.side_open = true;
+            self.switch_tool(tool);
+        }
+    }
+
+    pub fn close_side(&mut self) {
+        self.side_open = false;
+        self.side.term = None;
+        self.side.path = None;
+        self.focus = Focus::Tmux;
+        self.cursor_style = None;
+        self.relayout();
+    }
+
+    /// Put `tool` up, opening the right side if it is closed.
+    pub fn switch_tool(&mut self, tool: Tool) {
+        let was_open = self.side_open;
+        if was_open && self.side.tool == tool {
             self.focus = Focus::Side;
-            self.start_side();
+            return;
+        }
+        self.side_open = true;
+        self.side.tool = tool;
+        self.focus = Focus::Side;
+        match tool {
+            Tool::Git => self.start_side(),
+            Tool::Prs | Tool::Issues => {
+                // One tool up means one tool running: lazygit behind another
+                // tab would go on fetching on its own timer with nobody
+                // looking at it. It starts again, in a moment, when asked for.
+                self.side.term = None;
+                self.side.path = None;
+                self.side.message = None;
+                self.github_show(!was_open);
+            }
         }
         self.cursor_style = None;
         self.relayout();
+    }
+
+    /// Each tab's cells in the header row, with the count it carries: how
+    /// many pull requests and issues are open, once GitHub has said.
+    fn side_tabs(&self, side: Rect) -> Vec<(Rect, Tool, String)> {
+        let mut x = side.x;
+        let mut tabs = Vec::new();
+        for (tool, name) in TOOLS {
+            let count = match (tool, &self.github.repo) {
+                (Tool::Prs, Some(repo)) => format!(" {}", repo.open_prs),
+                (Tool::Issues, Some(repo)) => format!(" {}", repo.open_issues),
+                _ => String::new(),
+            };
+            let label = format!(" {name}{count} ");
+            let width = label.chars().count() as u16;
+            tabs.push((Rect { x, y: side.y, width, height: 1 }, tool, label));
+            x += width + 1;
+        }
+        tabs
     }
 
     /// Start lazygit in the current window's folder. A previous one, if
@@ -100,7 +163,13 @@ impl App {
     /// starts it again there. Only on a fresh list from tmux, never on a
     /// timer.
     pub fn follow_window(&mut self) {
-        if !self.side_open || self.side.term.is_none() {
+        if !self.side_open {
+            return;
+        }
+        if self.side.tool != Tool::Git {
+            return self.github_follow();
+        }
+        if self.side.term.is_none() {
             return;
         }
         let path = self.current_window().map(|w| w.path.clone()).filter(|p| std::path::Path::new(p).is_dir());
@@ -121,17 +190,29 @@ impl App {
 
     /// The header (tabs, the folder, a close button) and the tool. Returns
     /// where the cursor goes when the tool has the keyboard.
-    pub fn draw_side(&self, buf: &mut Buffer, side: Rect, body: Rect) -> Option<Position> {
+    pub fn draw_side(&mut self, buf: &mut Buffer, side: Rect, body: Rect) -> Option<Position> {
         let focused = self.focus == Focus::Side;
+        let dim = Style::new().fg(Color::Indexed(244));
         let mut x = side.x;
-        let tab = if focused { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new().add_modifier(Modifier::BOLD) };
-        put(buf, &mut x, side.y, side.right(), " Git ", tab);
-        if let Some(path) = &self.side.path {
+        for (rect, tool, label) in self.side_tabs(side) {
+            let style = match (tool == self.side.tool, focused) {
+                (true, true) => Style::new().add_modifier(Modifier::REVERSED),
+                (true, false) => Style::new().add_modifier(Modifier::BOLD),
+                _ => dim,
+            };
+            x = rect.x;
+            put(buf, &mut x, side.y, side.right().saturating_sub(3), &label, style);
+        }
+        if let (Tool::Git, Some(path)) = (self.side.tool, &self.side.path) {
             let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            put(buf, &mut x, side.y, side.right().saturating_sub(3), &format!("  {name}"), Style::new().fg(Color::Indexed(244)));
+            put(buf, &mut x, side.y, side.right().saturating_sub(3), &format!("  {name}"), dim);
         }
         let mut cx = side.right().saturating_sub(2);
-        put(buf, &mut cx, side.y, side.right(), "×", Style::new().fg(Color::Indexed(244)));
+        put(buf, &mut cx, side.y, side.right(), "×", dim);
+        if self.side.tool != Tool::Git {
+            self.draw_github(buf, body, focused && self.overlay.is_none() && !self.prefix_pending);
+            return None;
+        }
         match &self.side.term {
             Some(term) => {
                 let term = term.term.lock();
@@ -141,7 +222,7 @@ impl App {
             None => {
                 let mut x = body.x + 1;
                 let text = self.side.message.as_deref().unwrap_or("");
-                put(buf, &mut x, body.y + 1, body.right(), text, Style::new().fg(Color::Indexed(244)));
+                put(buf, &mut x, body.y + 1, body.right(), text, dim);
                 None
             }
         }
@@ -151,13 +232,20 @@ impl App {
         let Some(body) = layout.side_body() else { return };
         if mouse.row == side.y {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                let at = Position { x: mouse.column, y: mouse.row };
+                let tab = self.side_tabs(side).into_iter().find(|(r, _, _)| r.contains(at)).map(|(_, tool, _)| tool);
                 if mouse.column + 3 >= side.right() {
-                    self.toggle_side();
+                    self.close_side();
+                } else if let Some(tool) = tab {
+                    self.switch_tool(tool);
                 } else {
                     self.focus = Focus::Side;
                 }
             }
             return;
+        }
+        if self.side.tool != Tool::Git {
+            return self.github_mouse(mouse);
         }
         if self.side.term.is_none() {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) {

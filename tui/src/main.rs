@@ -11,6 +11,7 @@ mod chat;
 mod cluster;
 mod control;
 mod embed;
+mod github;
 mod host;
 mod input;
 mod model;
@@ -94,7 +95,7 @@ pub enum Action {
     NewProject,
     NewSession,
     ShowHidden,
-    ToggleGit,
+    ShowTool(sidebar::Tool),
     ShowKeys,
     PassRightClick { col: u16, row: u16 },
     ToggleChat { window: String },
@@ -236,6 +237,8 @@ pub struct App {
     side_open: bool,
     side_width: u16,
     side: sidebar::Sidebar,
+    /// attache-cli's last answers about the repository on GitHub.
+    github: github::GitHub,
     chat: chat::Chat,
     focus: Focus,
     rail_scroll: u16,
@@ -423,6 +426,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         side_open: false,
         side_width,
         side: sidebar::Sidebar::default(),
+        github: github::GitHub::default(),
         chat: chat::Chat::default(),
         focus: Focus::Tmux,
         rail_scroll: 0,
@@ -992,6 +996,11 @@ impl App {
                 return self.chat_key(&pane, &key);
             }
         }
+        // The GitHub tabs are this program's own drawing: their keys are
+        // read here, not written to a terminal.
+        if self.focus == Focus::Side && self.side_open && self.side.tool != sidebar::Tool::Git {
+            return self.github_key(&key);
+        }
         let which = self.focus;
         if let Some(t) = self.term_mut(which) {
             if let Some(bytes) = input::key(&key, t.mode()) {
@@ -1032,7 +1041,9 @@ impl App {
                 self.show_rail = !self.show_rail;
                 self.relayout();
             }
-            KeyCode::Char('g') => self.toggle_side(),
+            KeyCode::Char('g') => self.show_tool(sidebar::Tool::Git),
+            KeyCode::Char('P') => self.show_tool(sidebar::Tool::Prs),
+            KeyCode::Char('i') => self.show_tool(sidebar::Tool::Issues),
             KeyCode::Char('t') => match self.current_window().map(|w| w.id.clone()) {
                 Some(w) if self.window_agent(&w).is_some_and(|a| a.is_followed()) => self.toggle_chat(&w),
                 _ => self.status = Some(("No agent conversation in this window".into(), false)),

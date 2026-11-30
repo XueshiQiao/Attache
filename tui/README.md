@@ -25,8 +25,10 @@ has no handler and is left alone, since SIGUSR1 would simply kill it.
 ## Using it
 
 The screen is three columns: the rail (sessions, their windows, the usage
-block, a footer), tmux, and — when opened — a tool on the right (Git:
-lazygit). Each divider can be dragged.
+block, a footer), tmux, and — when opened — a tool on the right, one of
+three chosen by the tabs in its header: Git (lazygit), PRs and Issues (the
+pull requests and issues, on GitHub, of the repository the current
+window's folder is in). Each divider can be dragged.
 
 A window with Claude or Antigravity in it shows its **chat page** in the
 middle instead of the terminal, as the Mac app does; `Ctrl-] t` (or the
@@ -47,7 +49,7 @@ rows one line again.
 | anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
 | "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
-| " Git " at the top | opens or closes the Git tool, on the current window's folder |
+| " Git ", " PRs ", " Issues " at the top | opens that tool on the current window's folder, or closes it when it is the one up |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
 
 `Ctrl-]` and then:
@@ -62,6 +64,7 @@ rows one line again.
 | `m` | the current window's menu, driven by the arrow keys |
 | `t` | the current window's chat page / its terminal |
 | `g` | open or close the Git tool |
+| `P` / `i` | open or close the pull requests / the issues of the window's repository |
 | `Tab` (or `o`) | move the keyboard between tmux and the tool |
 | `b` | hide / show the rail (tmux gets the width) |
 | `q` | quit attache; tmux and everything in it keep running |
@@ -72,6 +75,35 @@ installed by the desktop app); without it those items are greyed out. Usage
 needs the desktop app running, as on the phone. The Git tool runs
 `git_tool_command` from `~/.config/attache.toml` when set (read, never
 written), else lazygit — as this program's child, not a tmux window.
+
+## Pull requests and issues
+
+The PRs and Issues tabs list what `attache-cli github` reads (through
+`gh`, GitHub's own CLI, with its login) for the repository the current
+window's folder is in: thirty rows at a time, newest change first, each
+with its state, number and title, and under it who, when, a pull
+request's checks and review, the comments and the labels. The tab's label
+carries how many are open. Switching to a window in another repository
+takes the tab there.
+
+| where | what |
+|---|---|
+| a row | click, or Enter on the selected one, opens it: its description as Markdown, then the comments and a pull request's reviews, oldest first |
+| `open` `closed` `merged` `all` | the filter; a click, or `f` for the next one |
+| ↑ ↓ `j` `k`, PageUp / PageDown, `g` / `G`, the wheel | move in the list, or scroll what is opened |
+| `o` / `y` | the selected or opened one in the browser / its link to the clipboard (over ssh `o` copies too: the browser would be the host's) |
+| `r` | ask GitHub again |
+| `Tab` | the other of the two lists |
+| "Load 30 more…" | the row after the last one, when GitHub has more |
+| `Esc` | from an opened one back to the list; from the list, the keyboard back to tmux |
+
+Nothing is asked on a timer: GitHub is asked when a tab is put up, when
+the filter changes, on `r`, when an item is opened, when more is asked
+for, and when the current window turns out to be in another repository —
+one attache-cli, which starts one `gh`, each time. Without `gh`, without
+a login, in a folder GitHub does not host, or with an attache-cli older
+than 0.3.24, the tab says which it is. Putting one of these tabs up stops
+lazygit (it starts again with its tab): one tool up is one tool running.
 
 ## The chat page
 
@@ -124,7 +156,8 @@ Not there yet: attaching files.
 | `agents.rs` | attache-cli's agent rows, screen readings and `input` rules |
 | `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
 | `overlay.rs` | context menus with submenus, dialogs with text fields, tooltips |
-| `sidebar.rs` | the tool on the right (lazygit in an emulator of its own) |
+| `sidebar.rs` | the tool on the right: its tabs, and Git (lazygit in an emulator of its own) |
+| `github.rs` | the PRs and Issues tabs: attache-cli's rows as a list, one of them opened as a page |
 | `host.rs` | attache-cli: tags, projects, `usage --watch` |
 | `cluster.rs` | folds emoji sequences into one cell, as tmux does (below) |
 | `embed.rs` | alacritty_terminal runs `tmux attach` on a pty and keeps its screen; each frame copies that grid into the content half |
@@ -182,7 +215,21 @@ no connection is made while the tmux binary and server versions differ.
   attache-cli streams once settled; 2,400 rows loaded and scrolled through in
   well under a second of CPU, earlier rows read as the top was reached
 
+- the PRs and Issues tabs (2026-11-30, attache-cli 0.3.24 in a throwaway
+  HOME, gh's login handed over as `GH_TOKEN`): this repository's 32 open
+  issues listed and one opened with its table and its comment; a public
+  repository with pull requests (`GH_REPO`) listed with drafts, checks,
+  reviews and labels, and one opened; the filter by key and by click, the
+  wheel, a click on a row, Back, the tab clicked; a window in a folder that
+  is no repository, and back; an attache-cli from before `github`; 100
+  columns wide. **0 forks in 20 s** with the list up and nothing pressed
+  (kqueue `NOTE_FORK` on attache's pid)
+
 ## Not yet measured
+
+- the PRs and Issues tabs' colours (the captures were plain text), `o`
+  opening a browser, "Load 30 more…", and gh missing or logged out (those
+  two only as attache-cli's own lines)
 
 - a real Terminal.app / Ghostty / iTerm2: the colour probe, true colour, mouse, OSC 52 there
 - the version-mismatch refusal, and a tmux ≤ 3.5 server (octal-escaped replies)

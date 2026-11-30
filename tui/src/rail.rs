@@ -13,6 +13,7 @@ use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 use crate::overlay::{Menu, put};
+use crate::sidebar::{TOOLS, Tool};
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
 
 pub const KEYS_HELP: &str = "Ctrl-] then:\n\
@@ -21,6 +22,7 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 r        rename this window          h     hide it from the rail\n\
     \x20 x        kill this window (asks)     m     this window's menu\n\
     \x20 g        the Git tool on the right   Tab   move the keyboard between tmux and the tool\n\
+    \x20 P        pull requests on the right  i     issues on the right (the folder's GitHub repository)\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
     \x20 t        this window's chat / its terminal\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
@@ -29,7 +31,34 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     Drag a divider to resize.";
 
 const DIM: Color = Color::Indexed(244);
-const GIT_BUTTON: &str = " Git ";
+const TITLE: &str = " Attaché";
+
+/// The tools' buttons on the title row: where each starts, right-aligned,
+/// as many as fit beside the name (Git first, so a narrow rail keeps the
+/// button it always had).
+fn tool_buttons(rail: Rect) -> Vec<(u16, Tool, String)> {
+    let room = rail.width.saturating_sub(TITLE.width() as u16 + 1);
+    let mut fitting = Vec::new();
+    let mut used = 0;
+    for (tool, name) in TOOLS {
+        let label = format!(" {name} ");
+        let width = label.width() as u16;
+        if used + width > room {
+            break;
+        }
+        used += width;
+        fitting.push((tool, label));
+    }
+    let mut x = rail.right().saturating_sub(used + 1);
+    fitting
+        .into_iter()
+        .map(|(tool, label)| {
+            let at = x;
+            x += label.width() as u16;
+            (at, tool, label)
+        })
+        .collect()
+}
 
 /// Where a dragged window would land: the session, the window it would go
 /// in front of (None for the end of that session), and the row to underline.
@@ -121,14 +150,15 @@ impl App {
             let underline = if drop == Some(i) { Modifier::UNDERLINED } else { Modifier::empty() };
             match row {
                 Row::Title => {
-                    put(buf, &mut x, y, right, " Attaché", Style::new().add_modifier(Modifier::BOLD));
-                    let mut bx = right.saturating_sub(GIT_BUTTON.width() as u16 + 1);
-                    let style = if self.side_open {
-                        Style::new().add_modifier(Modifier::REVERSED)
-                    } else {
-                        Style::new().fg(DIM)
-                    };
-                    put(buf, &mut bx, y, right, GIT_BUTTON, style);
+                    put(buf, &mut x, y, right, TITLE, Style::new().add_modifier(Modifier::BOLD));
+                    for (mut bx, tool, label) in tool_buttons(rail) {
+                        let style = if self.side_open && self.side.tool == tool {
+                            Style::new().add_modifier(Modifier::REVERSED)
+                        } else {
+                            Style::new().fg(DIM)
+                        };
+                        put(buf, &mut bx, y, right, &label, style);
+                    }
                 }
                 Row::Blank => {}
                 Row::Session(id) => {
@@ -420,6 +450,9 @@ impl App {
         if layout.content.contains(at) && self.chat.shown.is_some() {
             return self.chat_tooltip(at);
         }
+        if layout.side.is_some_and(|s| s.contains(at)) && self.side.tool != Tool::Git {
+            return self.github_tooltip(at);
+        }
         let Some(rail) = layout.rail.filter(|r| r.contains(at)) else { return Vec::new() };
         let block = self.usage_block();
         let top = rail.y + self.list_height(rail) + 1;
@@ -532,8 +565,11 @@ impl App {
         self.last_click = if double { None } else { Some((clicked.clone(), Instant::now())) };
         match clicked {
             Row::Title => {
-                if column + GIT_BUTTON.width() as u16 + 1 >= rail.width {
-                    self.toggle_side();
+                let hit = tool_buttons(rail)
+                    .into_iter()
+                    .find(|(x, _, label)| (*x..*x + label.width() as u16).contains(&(rail.x + column)));
+                if let Some((_, tool, _)) = hit {
+                    self.show_tool(tool);
                 }
             }
             Row::Session(id) => {
