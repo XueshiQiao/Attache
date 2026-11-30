@@ -24,15 +24,17 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
     \x20 t        this window's chat / its terminal\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
-    Mouse: click a window to open it, double-click to rename it, drag it to reorder,\n\
-    right-click a window or a session for everything else. Drag a divider to resize.";
+    Mouse: click a window to open it, double-click to rename it, drag it to reorder\n\
+    or into another session, right-click a window or a session for everything else.\n\
+    Drag a divider to resize.";
 
 const DIM: Color = Color::Indexed(244);
 const GIT_BUTTON: &str = " Git ";
 
-/// Where a dragged window would land: the window it would go in front of
-/// (None for the end of its session), and the row to underline.
+/// Where a dragged window would land: the session, the window it would go
+/// in front of (None for the end of that session), and the row to underline.
 struct DropPlan {
+    session: String,
     anchor: Option<String>,
     line_row: usize,
 }
@@ -485,7 +487,11 @@ impl App {
                 if let Drag::Window { session, window, start, over, moved } = std::mem::replace(&mut self.drag, Drag::None) {
                     if moved {
                         if let Some(plan) = over.and_then(|o| self.drop_plan(&session, &window, o)) {
-                            self.move_window(&session, &window, plan.anchor);
+                            if plan.session == session {
+                                self.move_window(&session, &window, plan.anchor);
+                            } else {
+                                self.move_into_session(&session, &window, &plan.session, plan.anchor);
+                            }
                         }
                     } else if start == row {
                         self.click_row(row, mouse.column - rail.x, rail);
@@ -561,24 +567,43 @@ impl App {
 
     /// Dropping on a row of the same session puts the window there: in front
     /// of the row when dragging up, after it when dragging down; on the
-    /// session's own row, first. Anywhere else, nowhere.
+    /// session's own row, first. On another session the window leaves its
+    /// own: after the row dropped on, or first on that session's row — so
+    /// every place in it can be reached. Anywhere else, nowhere.
     fn drop_plan(&self, session: &str, window: &str, over: usize) -> Option<DropPlan> {
-        let visible: Vec<&str> = self
-            .windows
-            .iter()
-            .filter(|w| w.session == session && !self.hidden.contains(&w.id))
-            .map(|w| w.id.as_str())
-            .collect();
+        let visible_in = |s: &str| -> Vec<&str> {
+            self.windows.iter().filter(|w| w.session == s && !self.hidden.contains(&w.id)).map(|w| w.id.as_str()).collect()
+        };
+        let visible = visible_in(session);
         let from = visible.iter().position(|w| *w == window)?;
+        let here = |anchor: Option<&str>, line_row: usize| DropPlan {
+            session: session.to_string(),
+            anchor: anchor.map(str::to_string),
+            line_row,
+        };
+        match self.rows.get(over)? {
+            Row::Session(s) if s != session => {
+                let first = visible_in(s).first().map(|w| w.to_string());
+                return Some(DropPlan { session: s.clone(), anchor: first, line_row: over });
+            }
+            Row::Window(s, t) if s != session => {
+                let theirs = visible_in(s);
+                let at = theirs.iter().position(|w| w == t)?;
+                let last = if matches!(self.rows.get(over + 1), Some(Row::Detail(..))) { over + 1 } else { over };
+                let anchor = theirs.get(at + 1).map(|w| w.to_string());
+                return Some(DropPlan { session: s.clone(), anchor, line_row: last });
+            }
+            _ => {}
+        }
         let plan = match self.rows.get(over)? {
-            Row::Session(s) if s == session => DropPlan { anchor: visible.first().map(|s| s.to_string()), line_row: over },
+            Row::Session(s) if s == session => here(visible.first().copied(), over),
             Row::Window(s, t) if s == session => {
                 let to = visible.iter().position(|w| w == t)?;
                 if to > from {
                     let last = if matches!(self.rows.get(over + 1), Some(Row::Detail(..))) { over + 1 } else { over };
-                    DropPlan { anchor: visible.get(to + 1).map(|s| s.to_string()), line_row: last }
+                    here(visible.get(to + 1).copied(), last)
                 } else if to < from {
-                    DropPlan { anchor: Some(t.clone()), line_row: over.checked_sub(1)? }
+                    here(Some(t.as_str()), over.checked_sub(1)?)
                 } else {
                     return None;
                 }

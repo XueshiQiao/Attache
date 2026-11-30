@@ -411,6 +411,17 @@ impl App {
                     self.command(format!("kill-window -t {window}"));
                 }
             }
+            Purpose::MoveWindowEmptying { window, from, to, anchor } => {
+                // Checked again after the person answered: `-s @N` takes the
+                // window from wherever it is by then, and the sentence they
+                // agreed to named this session.
+                if self.window(&window).is_none_or(|w| w.session != from) {
+                    self.status = Some(("The window moved while you were being asked; nothing was done".into(), true));
+                    return;
+                }
+                let emptying = self.windows.iter().filter(|w| w.session == from).count() == 1;
+                self.send_into_session(&from, &window, &to, anchor, emptying);
+            }
             Purpose::NewTag { window } => {
                 if name.is_empty() {
                     dialog.error = Some("A tag needs a name.".into());
@@ -647,24 +658,107 @@ impl App {
         if !tmux::is_id(session, '$') || !tmux::is_id(window, '@') {
             return;
         }
-        let in_session: Vec<&crate::Window> = self.windows.iter().filter(|w| w.session == session).collect();
-        let was_active = in_session.iter().any(|w| w.id == window && w.active);
-        match anchor.and_then(|a| in_session.iter().find(|w| w.id == a).map(|w| w.index)) {
-            Some(index) => self.command(format!("move-window -b -d -s {window} -t {session}:{index}")),
-            None => {
-                let last = in_session.iter().map(|w| w.index as i64).max().unwrap_or(0);
-                if last >= i32::MAX as i64 {
-                    return;
-                }
-                let free = (last + 1000).min(i32::MAX as i64);
-                self.command(format!("move-window -d -s {window} -t {session}:{free}"));
-            }
+        let was_active = self.windows.iter().any(|w| w.session == session && w.id == window && w.active);
+        if !self.send_move(session, window, anchor) {
+            return;
         }
         self.command(format!("move-window -r -t {session}"));
         if was_active {
             self.command(format!("select-window -t {window}"));
         }
         self.refresh_wanted = true;
+    }
+
+    /// Moves a window out of `from` and into `to`, the Mac app's
+    /// cross-session drop. One server, so `-s @N` names the window wherever
+    /// it is. tmux ends a session the moment its last window leaves — nothing
+    /// running dies, the window arrives intact, but the session and its name
+    /// are gone — so that drop asks first.
+    pub fn move_into_session(&mut self, from: &str, window: &str, to: &str, anchor: Option<String>) {
+        if !tmux::is_id(from, '$') || !tmux::is_id(to, '$') || !tmux::is_id(window, '@') || from == to {
+            return;
+        }
+        let Some(w) = self.window(window).filter(|w| w.session == from) else { return };
+        let emptying = self.windows.iter().filter(|w| w.session == from).count() == 1;
+        if !emptying {
+            self.send_into_session(from, window, to, anchor, false);
+            return;
+        }
+        let name = |id: &str| self.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+        let mut d = Dialog::new(
+            format!("Move window {}:{} into “{}”?", w.index, w.name, name(to)),
+            Purpose::MoveWindowEmptying {
+                window: window.to_string(),
+                from: from.to_string(),
+                to: to.to_string(),
+                anchor,
+            },
+        );
+        d.message = vec![
+            format!("It is the last window of “{}”, so tmux ends that session.", name(from)),
+            "The window and everything running in it arrive intact; only the session and its name go.".into(),
+        ];
+        d.confirm = "Move".into();
+        d.destructive = true;
+        self.overlay = Some(Overlay::Dialog(d.ready()));
+    }
+
+    /// The move itself. `-d` keeps the destination's current window where it
+    /// is for every client attached there (the Mac app measured that it
+    /// holds across sessions on tmux 3.6a). The one exception is the window
+    /// this client is looking at: dragging it is asking to keep looking at
+    /// it, so this client goes with it.
+    fn send_into_session(&mut self, from: &str, window: &str, to: &str, anchor: Option<String>, emptying: bool) {
+        let following = self.current_session().as_deref() == Some(from)
+            && self.current_window().map(|w| w.id.as_str()) == Some(window);
+        // tmux detaches a client whose session ends (`detach-on-destroy`
+        // defaults to on), and this client's `tmux attach` is the whole
+        // content half: it has to be in the destination before the source
+        // goes.
+        if following && emptying {
+            self.select(to, None);
+        }
+        // The control client is detached the same way when it sits in the
+        // session that ends, and the rail then stops following tmux — seen
+        // once on 2026-11-30 not to come back by itself. Without `-c`,
+        // `switch-client` moves the client that sent it, which is this one.
+        let control_pid = self.control.as_ref().map(|c| c.pid());
+        let control_in_from = self.clients.iter().any(|c| Some(c.pid) == control_pid && c.session == from);
+        if emptying && control_in_from {
+            self.command(format!("switch-client -t {to}"));
+        }
+        if !self.send_move(to, window, anchor) {
+            return;
+        }
+        self.command(format!("move-window -r -t {to}"));
+        if !emptying {
+            self.command(format!("move-window -r -t {from}"));
+        }
+        if following {
+            self.select(to, Some(window));
+        }
+        self.collapsed.remove(to);
+        self.refresh_wanted = true;
+    }
+
+    /// In front of `anchor` with `-b`, or onto a free index far past the end
+    /// when there is no anchor (`move-window -b` cannot append; it clamps).
+    /// The index is looked up now, from tmux's latest list.
+    fn send_move(&mut self, session: &str, window: &str, anchor: Option<String>) -> bool {
+        let in_session: Vec<&crate::Window> = self.windows.iter().filter(|w| w.session == session).collect();
+        let command = match anchor.and_then(|a| in_session.iter().find(|w| w.id == a).map(|w| w.index)) {
+            Some(index) => format!("move-window -b -d -s {window} -t {session}:{index}"),
+            None => {
+                let last = in_session.iter().map(|w| w.index as i64).max().unwrap_or(0);
+                if last >= i32::MAX as i64 {
+                    return false;
+                }
+                let free = (last + 1000).min(i32::MAX as i64);
+                format!("move-window -d -s {window} -t {session}:{free}")
+            }
+        };
+        self.command(command);
+        true
     }
 }
 

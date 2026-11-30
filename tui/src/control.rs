@@ -64,6 +64,11 @@ impl Control {
         Ok(Control { child, stdin, pending: VecDeque::new(), generation })
     }
 
+    /// The tmux process's pid, which is the client's `#{client_pid}`.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn send(&mut self, command: &str, tag: Tag) {
         let mut line = command.replace('\n', " ");
         line.push('\n');

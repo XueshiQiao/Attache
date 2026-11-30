@@ -42,7 +42,7 @@ rows one line again.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session, right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
 | a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, Open Project ▸ |
 | anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
@@ -119,7 +119,7 @@ Not there yet: attaching files.
 
 | file | what it does |
 |---|---|
-| `rail.rs` | the rail: rows, clicks, drag to reorder, the usage block and its tooltip |
+| `rail.rs` | the rail: rows, clicks, drag to reorder or into another session, the usage block and its tooltip |
 | `chat/` | the chat page: `mod.rs` the model and its attache-cli streams, `rows.rs` the rows and how they fold, `markdown.rs`, `text.rs` (wrapping, colours, the guard's values), `view.rs` (drawing, clicks, keys), `composer.rs` |
 | `agents.rs` | attache-cli's agent rows, screen readings and `input` rules |
 | `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
@@ -157,7 +157,11 @@ no connection is made while the tmux binary and server versions differ.
 - the window menu, tags (made, ticked, recoloured from outside attache and
   followed through the `@attache_tags_rev` subscription), double-click
   rename, hide and show, kill behind a confirmation whose default is Cancel,
-  drag to reorder up and down (the active window stays active), Save as
+  drag to reorder up and down (the active window stays active), drag into
+  another session — after a window, first on a session's row, and a
+  session's last window behind a confirmation, with attache following the
+  window it was showing and its control client switched out of the session
+  before tmux ends it (2026-11-30), Save as
   Project from attache-cli's draft and Open Project, the Git tool opening on
   the window's folder as attache's own child and closing with it, dragging
   both dividers, the usage block and its tooltip — all against a throwaway

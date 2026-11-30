@@ -114,6 +114,8 @@ pub enum Purpose {
     SaveProject { id: Option<String> },
     RemoveProject { project: String },
     KillWindow { window: String },
+    /// Moving a session's only window into another, which ends the session.
+    MoveWindowEmptying { window: String, from: String, to: String, anchor: Option<String> },
     NewSession,
 }
 
