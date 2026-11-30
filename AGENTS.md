@@ -241,6 +241,15 @@ pass may run, once a minute, and must say why it exists. Measure a change
 here by counting the processes a quiet watch starts in a minute (kqueue
 `NOTE_FORK` on it is exact); the answer is zero.
 
+Usage refreshing is the one stated exception, because nothing tells anyone
+the numbers moved: they move only by asking the providers. Every program
+that shows usage takes its share (AIUsageKit's design — whoever asks first
+refreshes the shared cache for all), at most every five minutes and only
+while someone is looking: the TUI asks through `aiusage` once at start,
+then only while its terminal has the focus (`tui/src/aiusage.rs`; decided
+2026-11-30, XueshiQiao/Attache#45). A young cache means the ask starts
+nothing beyond `aiusage` itself.
+
 **Start every program by its full path.** A bare name goes to `posix_spawnp`,
 which tries each PATH folder in turn, and on macOS each try that misses still
 makes a process and discards it: with tmux in the 19th of 42 PATH folders, one

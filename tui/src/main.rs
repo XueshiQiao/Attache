@@ -6,6 +6,7 @@
 //! read by an embedded emulator and copied into this program's screen.
 
 mod actions;
+mod aiusage;
 mod agents;
 mod chat;
 mod cluster;
@@ -55,6 +56,8 @@ pub enum AppEvent {
     Control(u64, ControlEvent),
     Cli(host::Request, Result<Vec<String>, String>),
     Usage(String),
+    /// The TUI's own asks of AIUsageKit (`aiusage.rs`).
+    AiUsage(aiusage::Event),
     /// A line from a long-lived attache-cli child, or None when it ended.
     Stream(u64, Option<String>),
     Later(chat::Later),
@@ -219,6 +222,7 @@ pub struct App {
 
     cli: Option<host::Cli>,
     usage_child: Option<std::process::Child>,
+    refresher: aiusage::Refresher,
     tags: Vec<host::Tag>,
     projects: Vec<host::Project>,
     usage: host::Usage,
@@ -415,6 +419,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         refresh_wanted: false,
         cli,
         usage_child: None,
+        refresher: aiusage::Refresher::new(),
         tags: Vec::new(),
         projects: Vec::new(),
         usage: host::Usage::default(),
@@ -451,6 +456,8 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
     };
     if let Some(cli) = app.cli.clone() {
         app.usage_child = cli.watch_usage(app.events.clone());
+        let events = app.events.clone();
+        app.refresher.start(&events);
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
         app.start_agents();
@@ -608,6 +615,10 @@ impl App {
             }
             AppEvent::Cli(request, result) => self.on_cli(request, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
+            AppEvent::AiUsage(event) => {
+                let events = self.events.clone();
+                self.refresher.on_event(event, &events);
+            }
             AppEvent::Stream(id, line) => self.on_stream(id, line),
             AppEvent::Later(what) => self.on_later(what),
             AppEvent::Image(key, result) => self.chat.images.arrived(key, result),
@@ -931,6 +942,8 @@ impl App {
             }
             Event::FocusGained | Event::FocusLost => {
                 let gained = matches!(event, Event::FocusGained);
+                let events = self.events.clone();
+                self.refresher.focus(gained, &events);
                 let which = self.focus;
                 if let Some(t) = self.term_mut(which) {
                     if t.mode().contains(TermMode::FOCUS_IN_OUT) {

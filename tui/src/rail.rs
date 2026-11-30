@@ -483,7 +483,7 @@ impl App {
             lines.push((format!("{error}{when}"), Style::new().fg(Color::Indexed(167))));
         }
         lines.push((p.data_time(), Style::new().fg(DIM)));
-        lines.extend(self.usage_refresher_line());
+        lines.extend(self.usage_refresher_lines());
         lines
     }
 
@@ -506,21 +506,53 @@ impl App {
         for p in providers {
             lines.push((format!("{}: {}", host::provider_label(&p.provider), p.data_time()), Style::new()));
         }
-        lines.extend(self.usage_refresher_line());
+        lines.extend(self.usage_refresher_lines());
         lines
     }
 
-    /// Who refreshes the numbers: today only the Mac app does (attache-cli
-    /// asks it over its socket), so when it is not running they are as old
-    /// as the times above and will stay so.
-    fn usage_refresher_line(&self) -> Option<(String, Style)> {
+    /// Who refreshes the numbers: this TUI (through `aiusage`, while it is
+    /// in front) and the Mac app. In the warning colour only when neither
+    /// does, because then the times above will not move.
+    fn usage_refresher_lines(&self) -> Vec<(String, Style)> {
+        let dim = Style::new().fg(DIM);
         let warn = Style::new().fg(Color::Indexed(167));
+        let mut lines = Vec::new();
+        let tui = match self.refresher.off() {
+            None => {
+                let last = match &self.refresher.last {
+                    Some((at, _)) => format!(" · last {}", host::clock(*at)),
+                    None => String::new(),
+                };
+                lines.push((format!("this TUI refreshes them every 5 minutes while in front{last}"), dim));
+                if let Some((_, result)) = &self.refresher.last {
+                    match result {
+                        Ok(failed) => {
+                            for (provider, why) in failed {
+                                lines.push((format!("{}: {why}", host::provider_label(provider)), warn));
+                            }
+                        }
+                        Err(why) => lines.push((why.clone(), warn)),
+                    }
+                }
+                true
+            }
+            Some(crate::aiusage::Off::NotInstalled(path)) => {
+                lines.push((format!("this TUI does not refresh them: no {}", path.display()), dim));
+                false
+            }
+            Some(crate::aiusage::Off::OverSsh) => {
+                lines.push(("this TUI does not refresh them: it runs over SSH".into(), dim));
+                false
+            }
+        };
+        let quiet = if tui { dim } else { warn };
         match self.usage.desktop.as_ref().map(|(s, w)| (s.as_str(), w.as_str())) {
-            Some(("not_running", _)) => Some(("not refreshing: the Mac app is not running".into(), warn)),
-            Some(("failed", why)) => Some((format!("refresh failed: {why}"), warn)),
-            Some(("ok", _)) => Some(("refreshed by the Mac app every 5 minutes".into(), Style::new().fg(DIM))),
-            _ => None,
+            Some(("not_running", _)) => lines.push(("the Mac app is not running".into(), quiet)),
+            Some(("failed", why)) => lines.push((format!("asking the Mac app failed: {why}"), quiet)),
+            Some(("ok", _)) => lines.push(("the Mac app refreshes them every 5 minutes".into(), dim)),
+            _ => {}
         }
+        lines
     }
 
     // MARK: mouse
