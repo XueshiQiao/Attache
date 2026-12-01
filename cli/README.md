@@ -196,6 +196,50 @@ Rows: `user` (`text`, `queued`), `agent` (`text`), `narration` (`text`),
 `thinking` (`text`), `tool` (`name`, `summary`, `detail`, `result`,
 `error`, `diff` as `[kind, text]` pairs), `output` (`text`, `error`, `raw`),
 `note` (`text`); each has a `key` that stays the same across rereads.
+A `user` row also carries, where the transcript says (0.3.27), `at`, when
+it was sent; `previous_at`, when the conversation last moved before it —
+the previous turn's last record, so the time from a message's `at` to the
+next unqueued message's `previous_at` is how long the agent took to answer
+it; and, for Claude only, `cache_expired`, whether the last main-thread
+request was longer ago than the cache lifetime it wrote — the message paid
+to write the whole conversation again. All are epoch seconds or a bool,
+and absent when unknown. `status` carries `last_at`, the latest record's
+time: the end of the last turn, once the agent is done.
+
+Also on a `user` row: `number`, which of the person's messages it is in
+the file, from 1 — counted from the file's start even when the window read
+begins later (each `follow` reads the earlier part once, only the lines
+that can hold a message); and `previous_turn`, what the turn before it
+cost and took, on a message sent outside a turn. A turn runs from such a
+message to the next; a queued message is answered inside one and carries
+none. `status` carries the running (or last) turn as `turn`. Both are
+`{requests, input, cache_read, cache_write, output, thinking,
+timed_output, model_ms, tools, tools_failed, files, added, removed,
+interrupted, cost_usd}`: `input` is everything sent, summed over the requests
+(fresh, cache read and cache written — each request sends the whole
+conversation again); `output` includes `thinking`; `model_ms` is the
+requests' time from going out to their last record, and `timed_output`
+the output of those requests, so their ratio is a rate that includes the
+wait for the first token and excludes running tools. Claude's replies are
+matched to their request by `requestRef`, and a reply's records, which
+repeat its usage, count once. agy writes no time a request went out, so
+its turns have no `model_ms`, and no cache writes or thinking.
+`cost_usd` prices each request at list price with LiteLLM's table — the
+one ccusage and CCSwitcher use, so the three agree — by CCSwitcher's rules
+(exact model id, else the longest prefix; one-hour cache writes at their
+own rate, else twice the input price; the over-200k rate past 200,000
+tokens of a kind in one request; fast mode's multiplier). The Claude rows
+are a snapshot in `prices/claude.json`, compiled in, so pricing never needs
+the network (`prices/fetch.sh` refreshes it before a release), and the host
+keeps a newer copy that wins model by model: opening a Claude conversation
+(`follow`) fetches the table again in the background when the copy was last
+confirmed over a day ago — a conditional GET with the last `ETag`, at most
+one try an hour, one fetch at a time under a lock in
+`~/.local/state/attache/prices/` — and a copy confirmed within 30 days is
+used. Nothing fetches on a timer, and an unreachable GitHub only leaves the
+compiled prices in use. `attache-cli prices` says which table is in use;
+`attache-cli prices update` fetches now. `cost_usd` is null when no
+request's model is in the table, and for agy, which is not Claude.
 `narration` (0.3.17) is a line the agent wrote to the person along the way
 that Claude Code files as a thinking block; a client shows it like `agent`,
 not folded with the work. Claude Code keeps its real thinking empty, so a

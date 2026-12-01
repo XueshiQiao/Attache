@@ -11,6 +11,22 @@ pub enum Item {
         key: String,
         text: String,
         queued: bool,
+        /// When it was sent, epoch seconds.
+        at: Option<u64>,
+        /// When the conversation last moved before it — the previous turn's
+        /// last record — so a client can say how long that turn took and
+        /// how long the person was away.
+        previous_at: Option<u64>,
+        /// Whether the prompt cache had lapsed by the time it was sent: the
+        /// last main-thread request was longer ago than the lifetime that
+        /// request wrote. Only Claude's transcripts say enough to know.
+        cache_expired: Option<bool>,
+        /// Which of the person's messages this is in the file, from 1 —
+        /// counted from the file's start, not the window read.
+        number: Option<u64>,
+        /// What the turn before it cost and took, when the person sent it
+        /// outside a turn (a queued message arrives inside one).
+        previous_turn: Option<Turn>,
     },
     Agent {
         key: String,
@@ -72,8 +88,33 @@ impl DiffLine {
 impl Item {
     pub fn to_json(&self) -> Value {
         match self {
-            Item::User { key, text, queued } => {
-                json!({ "type": "user", "key": key, "text": text, "queued": queued })
+            Item::User {
+                key,
+                text,
+                queued,
+                at,
+                previous_at,
+                cache_expired,
+                number,
+                previous_turn,
+            } => {
+                let mut v = json!({ "type": "user", "key": key, "text": text, "queued": queued });
+                if let Some(n) = number {
+                    v["number"] = json!(n);
+                }
+                if let Some(t) = previous_turn {
+                    v["previous_turn"] = t.to_json();
+                }
+                if let Some(at) = at {
+                    v["at"] = json!(at);
+                }
+                if let Some(p) = previous_at {
+                    v["previous_at"] = json!(p);
+                }
+                if let Some(c) = cache_expired {
+                    v["cache_expired"] = json!(c);
+                }
+                v
             }
             Item::Agent { key, text } => json!({ "type": "agent", "key": key, "text": text }),
             Item::Thinking { key, text } => json!({ "type": "thinking", "key": key, "text": text }),
@@ -117,6 +158,62 @@ pub struct Said {
     pub last_request_at: Option<u64>,
     /// The cache lifetime the latest requests wrote, in seconds.
     pub cache_ttl: Option<u64>,
+    /// The latest record's time, epoch seconds: once the agent is done,
+    /// when its last turn ended.
+    pub last_at: Option<u64>,
+    /// The running (or last) turn so far.
+    pub turn: Option<Turn>,
+}
+
+/// What one turn — from a message the person sent outside a turn to the
+/// next — cost and took, summed over its requests to the model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Turn {
+    pub requests: u64,
+    /// Everything sent, summed over the requests: fresh input, what was read
+    /// from the cache and what was written to it. Each request sends the
+    /// whole conversation again, so this is large.
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// What the model wrote, its thinking included.
+    pub output: u64,
+    pub thinking: u64,
+    /// The output of the requests whose start and end are both known, and
+    /// how long those took from going out to their last record: a rate is
+    /// one over the other. Running tools is in no request, so it is not in
+    /// here.
+    pub timed_output: u64,
+    pub model_ms: u64,
+    pub tools: u64,
+    pub tools_failed: u64,
+    pub files: u64,
+    pub added: u64,
+    pub removed: u64,
+    /// The person stopped it.
+    pub interrupted: bool,
+    /// What its requests cost at list price (`prices.rs`), in dollars; None
+    /// when no request's model is in the price table.
+    pub cost_usd: Option<f64>,
+}
+
+impl Turn {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "requests": self.requests, "input": self.input, "cache_read": self.cache_read,
+            "cache_write": self.cache_write, "output": self.output, "thinking": self.thinking,
+            "timed_output": self.timed_output, "model_ms": self.model_ms,
+            "tools": self.tools, "tools_failed": self.tools_failed,
+            "files": self.files, "added": self.added, "removed": self.removed,
+            "interrupted": self.interrupted, "cost_usd": self.cost_usd,
+        })
+    }
+
+    /// Counts a file change shown as a diff.
+    pub fn count_diff(&mut self, diff: &[DiffLine]) {
+        self.added += diff.iter().filter(|d| d.kind == '+').count() as u64;
+        self.removed += diff.iter().filter(|d| d.kind == '-').count() as u64;
+    }
 }
 
 /// One step of the plan an agent keeps while a turn runs: agy's
@@ -147,6 +244,9 @@ pub trait Transcript {
     /// `path`: a reader whose plan may have been set before that point
     /// looks back for it.
     fn look_back(&mut self, _path: &std::path::Path, _start: u64) {}
+    /// How many of the person's messages came before the window read, so
+    /// the ones in it are numbered from the file's start.
+    fn count_from(&mut self, _people_before: u64) {}
     /// The session this conversation continues in, when the file says it
     /// moved on (Claude's `continued-in`).
     fn continued_in(&self) -> Option<String> {

@@ -56,6 +56,11 @@ pub fn run(args: &[String]) -> i32 {
     if !matches!(kind, "claude" | "agy") || !path.starts_with('/') || !path.ends_with(".jsonl") {
         return usage();
     }
+    // Opening a Claude conversation is when the price table is looked at:
+    // fetched again in the background if the host's copy is a day old.
+    if kind == "claude" {
+        crate::prices::refresh_if_due();
+    }
     let gone = Arc::new(AtomicBool::new(false));
     watch_stdin(gone.clone());
     let mut out = Out::default();
@@ -254,9 +259,41 @@ fn load(kind: &str, path: &Path, before: Option<u64>) -> (Box<dyn Transcript>, u
         window *= 2;
     };
     let mut transcript = reader(kind);
+    transcript.count_from(people_before(kind, path, start));
     let stopped = feed(&mut *transcript, path, start, len);
     transcript.look_back(path, start);
     (transcript, start, stopped)
+}
+
+/// How many of the person's messages the file holds before `start`, so the
+/// window's are numbered from the file's start. The count is the reader's
+/// own: only lines that can hold one are fed to a fresh reader (a cheap
+/// substring test first — a file reaches 100 MB), and its rows counted.
+fn people_before(kind: &str, path: &Path, start: u64) -> u64 {
+    use std::io::BufRead;
+    if start == 0 {
+        return 0;
+    }
+    let Ok(f) = fs::File::open(path) else { return 0 };
+    let marks: &[&str] = match kind {
+        "agy" => &["USER_INPUT"],
+        _ => &["\"type\":\"user\"", "\"type\":\"attachment\"", "local_command"],
+    };
+    let mut r = reader(kind);
+    let mut lines = std::io::BufReader::new(f).take(start);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match lines.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else { continue };
+        if marks.iter().any(|m| line.contains(m)) {
+            r.accept(line.trim_end());
+        }
+    }
+    r.items().iter().filter(|i| matches!(i, Item::User { .. })).count() as u64
 }
 
 /// Feeds the complete lines in `[from, to)`; returns where the last one ended.
@@ -412,6 +449,8 @@ fn claude_status(said: &Said, transcript: &Path) -> Value {
         "fast_mode": snap("/fast_mode"),
         "cache_warm": cache_warm,
         "cache_expires_at": cache_expires_at,
+        "last_at": said.last_at,
+        "turn": said.turn.as_ref().map(crate::chat::Turn::to_json),
         "limits": limits,
         "version": said.version.clone().map(Value::from).or_else(|| snap("/version")),
     })
@@ -430,6 +469,8 @@ fn agy_status(said: &Said) -> Value {
         "model": model,
         "effort": effort,
         "context_tokens": said.context_tokens,
+        "last_at": said.last_at,
+        "turn": said.turn.as_ref().map(crate::chat::Turn::to_json),
         "limits": [],
     })
 }
@@ -437,6 +478,20 @@ fn agy_status(said: &Said) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_carries_the_running_turn() {
+        // Without it a client has no numbers for the latest turn until the
+        // next message carries them as `previous_turn`.
+        let said = Said {
+            turn: Some(crate::chat::Turn { requests: 3, output: 900, ..Default::default() }),
+            ..Said::default()
+        };
+        for v in [claude_status(&said, Path::new("/nonexistent/x.jsonl")), agy_status(&said)] {
+            assert_eq!(v["turn"]["requests"], 3);
+            assert_eq!(v["turn"]["output"], 900);
+        }
+    }
 
     #[test]
     fn model_ids_read_as_claude_names_them() {

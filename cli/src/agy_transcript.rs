@@ -19,10 +19,11 @@
 //!   width and to six rows ("⋮ 6 more"), and only while the turn runs; the
 //!   call's arguments have it whole. A message from the person ends it.
 
-use crate::chat::{line_diff, lines, take, DiffLine, Item, PlanStep, Said, Transcript};
+use crate::time::parse_iso;
+use crate::chat::{line_diff, lines, take, DiffLine, Item, PlanStep, Said, Transcript, Turn};
 use crate::claude_transcript::str_of;
 use serde_json::{Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 const RESULT_LIMIT: usize = 4_000;
 const DETAIL_LIMIT: usize = 4_000;
@@ -42,6 +43,15 @@ pub struct AgyTranscript {
     /// Whether the steps read hold a message from the person: a plan from
     /// before it is over.
     spoke: bool,
+    /// The latest step's time, epoch seconds.
+    last_at: Option<u64>,
+    /// The person's messages before the window, and so far.
+    people_before: u64,
+    people: u64,
+    /// The running turn. agy writes no time a request went out, so it has
+    /// no model time and no rate.
+    turn: Turn,
+    files: HashSet<String>,
 }
 
 impl AgyTranscript {
@@ -55,6 +65,10 @@ impl AgyTranscript {
         self.context_tokens = None;
         self.plan = self.plan_before.clone();
         self.spoke = false;
+        self.last_at = None;
+        self.people = self.people_before;
+        self.turn = Turn::default();
+        self.files.clear();
         let steps = std::mem::take(&mut self.steps);
         for (index, line) in &steps {
             if let Ok(Value::Object(step)) = serde_json::from_str::<Value>(line) {
@@ -68,6 +82,11 @@ impl AgyTranscript {
         let status = str_of(step, "status").unwrap_or("");
         let content = str_of(step, "content").unwrap_or("");
         let key = format!("agy-{index}");
+        let at = str_of(step, "created_at").and_then(parse_iso);
+        let previous_at = self.last_at;
+        if at.is_some() {
+            self.last_at = at;
+        }
         match str_of(step, "type").unwrap_or("") {
             "USER_INPUT" => {
                 if status != "DONE" {
@@ -93,10 +112,21 @@ impl AgyTranscript {
                     });
                 }
                 if !parts.is_empty() {
+                    self.people += 1;
+                    let mut previous = std::mem::take(&mut self.turn);
+                    previous.files = self.files.len() as u64;
+                    self.files.clear();
+                    // Gemini's cache is not in this file, so whether it had
+                    // lapsed is not said.
                     self.items.push(Item::User {
                         key,
                         text: parts.join("\n"),
                         queued: false,
+                        at,
+                        previous_at,
+                        cache_expired: None,
+                        number: Some(self.people),
+                        previous_turn: (previous.requests > 0).then_some(previous),
                     });
                 }
             }
@@ -109,6 +139,10 @@ impl AgyTranscript {
                 // what was read from the cache.
                 let n = |k: &str| step.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let in_window = n("input_tokens") + n("cache_read_tokens");
+                self.turn.requests += 1;
+                self.turn.input += in_window;
+                self.turn.cache_read += n("cache_read_tokens");
+                self.turn.output += n("output_tokens");
                 if in_window > 0 {
                     self.context_tokens = Some(in_window);
                 }
@@ -144,11 +178,15 @@ impl AgyTranscript {
                             self.plan = plan;
                         }
                     }
-                    self.items.push(tool_step(
-                        format!("{key}-{i}"),
-                        str_of(call, "name").unwrap_or(""),
-                        args,
-                    ));
+                    let step = tool_step(format!("{key}-{i}"), str_of(call, "name").unwrap_or(""), args);
+                    self.turn.tools += 1;
+                    if let Item::Tool { diff, summary, .. } = &step {
+                        if !diff.is_empty() {
+                            self.turn.count_diff(diff);
+                            self.files.insert(summary.clone());
+                        }
+                    }
+                    self.items.push(step);
                 }
             }
             "GENERIC" => {
@@ -157,6 +195,9 @@ impl AgyTranscript {
                 }
                 let (text, failed) = result(content);
                 let error = failed || status == "ERROR";
+                if error {
+                    self.turn.tools_failed += 1;
+                }
                 let text = take(&text, RESULT_LIMIT);
                 match self.waiting.pop_front() {
                     Some(at) if matches!(self.items.get(at), Some(Item::Tool { .. })) => {
@@ -231,10 +272,19 @@ impl Transcript for AgyTranscript {
 
     fn said(&self) -> Said {
         // agy writes no model into this file; its settings supply that.
+        let mut turn = self.turn.clone();
+        turn.files = self.files.len() as u64;
         Said {
             context_tokens: self.context_tokens,
+            last_at: self.last_at,
+            turn: (turn.requests > 0).then_some(turn),
             ..Said::default()
         }
+    }
+
+    fn count_from(&mut self, people_before: u64) {
+        self.people_before = people_before;
+        self.people = people_before;
     }
 }
 
@@ -480,6 +530,31 @@ mod tests {
 
     fn titles(t: &AgyTranscript) -> Vec<(String, String)> {
         t.plan().iter().map(|s| (s.title.clone(), s.status.clone())).collect()
+    }
+
+    #[test]
+    fn a_message_carries_when_it_was_sent_and_when_the_last_turn_ended() {
+        let mut t = AgyTranscript::new();
+        t.accept(&step(1, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>go</USER_REQUEST>", "created_at": "2026-11-05T14:00:00Z" })));
+        t.accept(&step(2, "PLANNER_RESPONSE", "DONE", json!({ "content": "done", "created_at": "2026-11-05T14:03:12Z" })));
+        t.accept(&step(3, "USER_INPUT", "DONE", json!({ "content": "<USER_REQUEST>next</USER_REQUEST>", "created_at": "2026-11-05T16:00:00Z" })));
+        let stamps: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { at, previous_at, cache_expired, .. } => Some((*at, *previous_at, *cache_expired)),
+                _ => None,
+            })
+            .collect();
+        let p = |s: &str| parse_iso(s);
+        assert_eq!(
+            stamps,
+            vec![
+                (p("2026-11-05T14:00:00Z"), None, None),
+                (p("2026-11-05T16:00:00Z"), p("2026-11-05T14:03:12Z"), None),
+            ]
+        );
+        assert_eq!(t.said().last_at, p("2026-11-05T16:00:00Z"));
     }
 
     #[test]

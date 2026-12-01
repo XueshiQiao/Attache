@@ -15,10 +15,10 @@
 //! - A tool's result can come in a later line than its call, so earlier
 //!   history is read by reading again from further back, not patched in.
 
-use crate::chat::{line_diff, lines, take, DiffLine, Item, Said, Transcript};
-use crate::time::parse_iso;
+use crate::chat::{line_diff, lines, take, DiffLine, Item, Said, Transcript, Turn};
+use crate::time::{parse_iso, parse_iso_ms};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const RESULT_LIMIT: usize = 4_000;
 const DETAIL_LIMIT: usize = 4_000;
@@ -34,6 +34,33 @@ pub struct ClaudeTranscript {
     steps: HashMap<String, usize>,
     said: Said,
     continued_in: Option<String>,
+    /// The time on the record being read.
+    at: Option<u64>,
+    at_ms: Option<u64>,
+    /// The person's messages so far, counting those before the window.
+    people: u64,
+    /// The running turn: its requests by id (usage, start, last record),
+    /// in the order they went out, and the rest of its counts.
+    requests: Vec<(String, Request)>,
+    started: HashMap<String, u64>,
+    turn: Turn,
+    files: HashSet<String>,
+}
+
+/// One request to the model, as its records say. Every record of a reply
+/// repeats the request's usage, so it is kept once, by id, never summed.
+#[derive(Default)]
+struct Request {
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+    thinking: u64,
+    write_1h: u64,
+    fast: bool,
+    model: String,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
 }
 
 impl ClaudeTranscript {
@@ -52,7 +79,11 @@ impl ClaudeTranscript {
         let uuid = str_of(&root, "uuid")
             .map(str::to_owned)
             .unwrap_or_else(|| format!("line-{}", self.items.len()));
-        match str_of(&root, "type").unwrap_or("") {
+        let stamp = str_of(&root, "timestamp");
+        self.at = stamp.and_then(parse_iso);
+        self.at_ms = stamp.and_then(parse_iso_ms);
+        let kind = str_of(&root, "type").unwrap_or("");
+        match kind {
             "attachment" => self.interjection(&root, &uuid),
             "user" => self.user(&root, &uuid),
             "assistant" => self.assistant(&root, &uuid),
@@ -65,8 +96,14 @@ impl ClaudeTranscript {
             // The request going out, on the main thread: when the prompt
             // cache was last refreshed.
             "api-request" if str_of(&root, "querySource") == Some("repl_main_thread") => {
-                if let Some(at) = str_of(&root, "timestamp").and_then(parse_iso) {
+                if let Some(at) = self.at {
                     self.said.last_request_at = Some(at);
+                }
+                // A reply names the request it answers (`requestRef`), so
+                // its length runs from here. Measured on 247 replies of one
+                // transcript: every one matched.
+                if let (Some(id), Some(ms)) = (str_of(&root, "id"), self.at_ms) {
+                    self.started.insert(id.to_owned(), ms);
                 }
             }
             // The session handed on (to a background process, 2.1.311): the
@@ -79,6 +116,118 @@ impl ClaudeTranscript {
             // queue-operation, file-history-snapshot, mode, last-prompt,
             // ai-title and the rest of the bookkeeping: nothing anybody said.
             _ => {}
+        }
+        // Only what the person and the agent wrote moves the conversation;
+        // bookkeeping is written at odd moments — a queue-operation the
+        // instant something is typed mid-turn — and would end a turn early.
+        if matches!(kind, "user" | "assistant" | "system") && self.at.is_some() {
+            self.said.last_at = self.at;
+        }
+    }
+
+    /// The person's message, stamped with when it was sent, when the
+    /// conversation last moved before it, and whether the prompt cache had
+    /// lapsed by then.
+    fn person(&mut self, key: &str, text: String, queued: bool) {
+        let cache_expired = match (self.at, self.said.last_request_at) {
+            (Some(at), Some(last)) => {
+                Some(at.saturating_sub(last) > self.said.cache_ttl.unwrap_or(300))
+            }
+            _ => None,
+        };
+        self.people += 1;
+        // A message sent inside a turn (queued) is answered as part of it;
+        // only one sent outside starts the next.
+        let previous_turn = if queued {
+            None
+        } else {
+            let t = self.turn_so_far();
+            self.requests.clear();
+            self.started.clear();
+            self.files.clear();
+            self.turn = Turn::default();
+            (t.requests > 0).then_some(t)
+        };
+        self.items.push(Item::User {
+            key: key.into(),
+            text,
+            queued,
+            at: self.at,
+            previous_at: self.said.last_at,
+            cache_expired,
+            number: Some(self.people),
+            previous_turn,
+        });
+    }
+
+    /// The running turn's counts, its requests summed.
+    fn turn_so_far(&self) -> Turn {
+        let mut t = self.turn.clone();
+        t.requests = self.requests.len() as u64;
+        t.files = self.files.len() as u64;
+        for (_, r) in &self.requests {
+            t.input += r.input + r.cache_read + r.cache_write;
+            t.cache_read += r.cache_read;
+            t.cache_write += r.cache_write;
+            t.output += r.output;
+            t.thinking += r.thinking;
+            if let Some(p) = crate::prices::price(&r.model) {
+                let usage = crate::prices::Usage {
+                    input: r.input,
+                    output: r.output,
+                    write: r.cache_write,
+                    write_1h: r.write_1h,
+                    read: r.cache_read,
+                    fast: r.fast,
+                };
+                t.cost_usd = Some(t.cost_usd.unwrap_or(0.0) + p.cost(&usage));
+            }
+            if let (Some(a), Some(b)) = (r.start_ms, r.end_ms) {
+                if b > a {
+                    t.timed_output += r.output;
+                    t.model_ms += b - a;
+                }
+            }
+        }
+        t
+    }
+
+    /// A reply's record: its request's usage, and how far it has got.
+    fn count_request(&mut self, root: &Map<String, Value>, model: &str, usage: &Map<String, Value>) {
+        let Some(id) = str_of(root, "requestRef").or_else(|| str_of(root, "requestId")) else {
+            return;
+        };
+        let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let start = str_of(root, "requestRef").and_then(|r| self.started.get(r).copied());
+        let i = match self.requests.iter().position(|(k, _)| k == id) {
+            Some(i) => i,
+            None => {
+                self.requests.push((id.to_owned(), Request::default()));
+                self.requests.len() - 1
+            }
+        };
+        let r = &mut self.requests[i].1;
+        r.input = n("input_tokens");
+        r.cache_read = n("cache_read_input_tokens");
+        r.cache_write = n("cache_creation_input_tokens");
+        r.output = n("output_tokens");
+        r.thinking = usage
+            .get("output_tokens_details")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("thinking_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        r.write_1h = usage
+            .get("cache_creation")
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("ephemeral_1h_input_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        r.fast = str_of(usage, "speed") == Some("fast");
+        r.model = model.to_owned();
+        r.start_ms = r.start_ms.or(start);
+        if self.at_ms.is_some() {
+            r.end_ms = self.at_ms;
         }
     }
 
@@ -98,11 +247,7 @@ impl ClaudeTranscript {
         }
         let prompt = str_of(a, "prompt").unwrap_or("").trim();
         if !prompt.is_empty() {
-            self.items.push(Item::User {
-                key: uuid.into(),
-                text: prompt.into(),
-                queued: true,
-            });
+            self.person(uuid, prompt.into(), true);
         }
     }
 
@@ -177,16 +322,13 @@ impl ClaudeTranscript {
         // `[Request interrupted by user]` survives on purpose: the person
         // stopping the agent is a real turn, often the most important one.
         if body.starts_with("[Request interrupted") {
+            self.turn.interrupted = true;
             self.items.push(Item::Note {
                 key: uuid.into(),
                 text: "Interrupted".into(),
             });
         } else {
-            self.items.push(Item::User {
-                key: uuid.into(),
-                text: body,
-                queued: false,
-            });
+            self.person(uuid, body, false);
         }
     }
 
@@ -211,6 +353,9 @@ impl ClaudeTranscript {
             if let Some(Item::Tool { result, error, .. }) = self.items.get_mut(index) {
                 *result = Some(take(&text, RESULT_LIMIT));
                 *error = bool_of(block, "is_error");
+                if *error {
+                    self.turn.tools_failed += 1;
+                }
             }
         }
         any
@@ -232,6 +377,7 @@ impl ClaudeTranscript {
                 self.said.version = Some(v.to_owned());
             }
             if let Some(u) = message.get("usage").and_then(Value::as_object) {
+                self.count_request(root, model, u);
                 // What was sent is what the window holds: fresh input, plus
                 // what was read from the cache and what was written to it.
                 let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -304,6 +450,13 @@ impl ClaudeTranscript {
                     if let Some(id) = str_of(block, "id").filter(|s| !s.is_empty()) {
                         self.steps.insert(id.to_owned(), self.items.len());
                     }
+                    self.turn.tools += 1;
+                    if let Item::Tool { diff, summary, .. } = &step {
+                        if !diff.is_empty() {
+                            self.turn.count_diff(diff);
+                            self.files.insert(summary.clone());
+                        }
+                    }
                     self.items.push(step);
                 }
                 _ => {}
@@ -322,7 +475,14 @@ impl Transcript for ClaudeTranscript {
     }
 
     fn said(&self) -> Said {
-        self.said.clone()
+        let mut said = self.said.clone();
+        let t = self.turn_so_far();
+        said.turn = (t.requests > 0).then_some(t);
+        said
+    }
+
+    fn count_from(&mut self, people_before: u64) {
+        self.people = people_before;
     }
 
     fn continued_in(&self) -> Option<String> {
@@ -515,11 +675,21 @@ mod tests {
         t.items().to_vec()
     }
 
+    /// The first of the person's messages in a test file.
     fn user(k: &str, t: &str) -> Item {
+        user_n(k, t, 1)
+    }
+
+    fn user_n(k: &str, t: &str, n: u64) -> Item {
         Item::User {
             key: k.into(),
             text: t.into(),
             queued: false,
+            at: None,
+            previous_at: None,
+            cache_expired: None,
+            number: Some(n),
+            previous_turn: None,
         }
     }
 
@@ -592,6 +762,91 @@ mod tests {
     }
 
     #[test]
+    fn a_message_carries_when_it_was_sent_the_last_turns_end_and_the_cache() {
+        let items = parse(&[
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-11-06T05:00:00.000Z","message":{"content":"first"}}"#,
+            r#"{"type":"api-request","querySource":"repl_main_thread","timestamp":"2026-11-06T05:00:01.000Z"}"#,
+            r#"{"type":"assistant","uuid":"a1","timestamp":"2026-11-06T05:03:12.000Z","message":{"model":"claude-opus-5-5","usage":{"cache_creation":{"ephemeral_1h_input_tokens":10}},"content":[{"type":"text","text":"done"}]}}"#,
+            // Typed mid-turn bookkeeping must not count as the turn moving.
+            r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-11-06T05:30:00.000Z","content":"x"}"#,
+            r#"{"type":"user","uuid":"u2","timestamp":"2026-11-06T05:40:00.000Z","message":{"content":"within the hour"}}"#,
+            r#"{"type":"api-request","querySource":"repl_main_thread","timestamp":"2026-11-06T05:40:01.000Z"}"#,
+            r#"{"type":"assistant","uuid":"a2","timestamp":"2026-11-06T05:41:00.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}"#,
+            r#"{"type":"user","uuid":"u3","timestamp":"2026-11-06T07:41:00.000Z","message":{"content":"two hours later"}}"#,
+        ]);
+        let stamps: Vec<_> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { at, previous_at, cache_expired, .. } => Some((*at, *previous_at, *cache_expired)),
+                _ => None,
+            })
+            .collect();
+        let t = |s: &str| parse_iso(s);
+        assert_eq!(
+            stamps,
+            vec![
+                (t("2026-11-06T05:00:00Z"), None, None),
+                (t("2026-11-06T05:40:00Z"), t("2026-11-06T05:03:12Z"), Some(false)),
+                (t("2026-11-06T07:41:00Z"), t("2026-11-06T05:41:00Z"), Some(true)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_is_summed_by_request_and_timed_from_its_request() {
+        let mut t = ClaudeTranscript::new();
+        t.count_from(4);
+        for l in [
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-11-06T05:00:00.000Z","message":{"content":"go"}}"#,
+            r#"{"type":"api-request","querySource":"repl_main_thread","id":"r1","timestamp":"2026-11-06T05:00:00.500Z"}"#,
+            // Two records of one reply repeat its usage: counted once.
+            r#"{"type":"assistant","uuid":"a1","requestRef":"r1","requestId":"q1","timestamp":"2026-11-06T05:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":90,"output_tokens":400,"output_tokens_details":{"thinking_tokens":100}},"content":[{"type":"thinking","thinking":""}]}}"#,
+            r#"{"type":"assistant","uuid":"a2","requestRef":"r1","requestId":"q1","timestamp":"2026-11-06T05:00:08.500Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":1000,"cache_creation_input_tokens":90,"output_tokens":400,"output_tokens_details":{"thinking_tokens":100}},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","uuid":"r","timestamp":"2026-11-06T05:00:09.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"no","is_error":true}]}}"#,
+            r#"{"type":"api-request","querySource":"repl_main_thread","id":"r2","timestamp":"2026-11-06T05:00:09.000Z"}"#,
+            r#"{"type":"assistant","uuid":"a3","requestRef":"r2","requestId":"q2","timestamp":"2026-11-06T05:00:11.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":5,"cache_read_input_tokens":1100,"cache_creation_input_tokens":0,"output_tokens":200},"content":[{"type":"text","text":"done"}]}}"#,
+            r#"{"type":"user","uuid":"u2","timestamp":"2026-11-06T05:01:00.000Z","message":{"content":"next"}}"#,
+        ] {
+            t.accept(l);
+        }
+        let users: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { number, previous_turn, .. } => Some((*number, previous_turn.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users[0], (Some(5), None));
+        assert_eq!(
+            users[1],
+            (
+                Some(6),
+                Some(Turn {
+                    requests: 2,
+                    input: 10 + 1000 + 90 + 5 + 1100,
+                    cache_read: 2100,
+                    cache_write: 90,
+                    output: 600,
+                    thinking: 100,
+                    timed_output: 600,
+                    model_ms: 8000 + 2000,
+                    tools: 1,
+                    tools_failed: 1,
+                    // Each request priced on its own: 5-minute writes, since
+                    // these records name no one-hour ones.
+                    cost_usd: crate::prices::price("claude-opus-5-5").map(|p| {
+                        p.input * 15.0 + p.read * 2100.0 + p.write_5m * 90.0 + p.output * 600.0
+                    }),
+                    ..Turn::default()
+                })
+            )
+        );
+        // The new turn has no request yet.
+        assert_eq!(t.said().turn, None);
+    }
+
+    #[test]
     fn a_queued_human_message_is_kept_and_the_harness_ones_are_not() {
         let items = parse(&[
             r#"{"type":"attachment","uuid":"q1","attachment":{"type":"queued_command","prompt":"顺便跑测试","origin":{"kind":"human"}}}"#,
@@ -603,7 +858,12 @@ mod tests {
             vec![Item::User {
                 key: "q1".into(),
                 text: "顺便跑测试".into(),
-                queued: true
+                queued: true,
+                at: None,
+                previous_at: None,
+                cache_expired: None,
+                number: Some(1),
+                previous_turn: None,
             }]
         );
     }
@@ -634,7 +894,7 @@ mod tests {
             r#"{"type":"user","uuid":"b","message":{"content":"<bash-input>git status</bash-input>"}}"#,
             r#"{"type":"user","uuid":"o","message":{"content":"<bash-stdout>On branch main</bash-stdout><bash-stderr></bash-stderr>"}}"#,
         ]);
-        assert_eq!(items[..2], [user("c", "/clear"), user("b", "!git status")]);
+        assert_eq!(items[..2], [user("c", "/clear"), user_n("b", "!git status", 2)]);
         assert_eq!(output_text(&items[2]), ("o", "On branch main"));
     }
 
