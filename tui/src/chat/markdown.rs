@@ -540,7 +540,16 @@ impl Renderer<'_, '_> {
             }
             s
         };
-        let mut top = first;
+        // Copy, over the table's right edge: a selection dragged across a
+        // table takes its bars with it, so this is the clean way out. It
+        // copies the table as Markdown, rebuilt from the cells as drawn (so
+        // with the guard's real values, as every copy here is).
+        let table_w = widths.iter().sum::<usize>() + cols * 3 + 1;
+        let mut head = first;
+        head.push(Run::decor(" ".repeat(table_w.saturating_sub(4)), Style::new()));
+        head.push(Run::decor("Copy", Style::new().fg(paint.accent())).on(Target::Copy(table_markdown(&t, cols))));
+        self.out.push(Line::of(head));
+        let mut top = rest.clone();
         top.push(Run::new(rule("┌", "┬", "┐"), line_style));
         self.out.push(Line::of(top));
         for (ri, row) in t.rows.iter().enumerate() {
@@ -604,6 +613,31 @@ impl Renderer<'_, '_> {
     }
 }
 
+/// A table as Markdown, from its cells' text.
+fn table_markdown(t: &Table, cols: usize) -> String {
+    let cell = |runs: &Vec<Run>| runs.iter().map(|r| r.text.as_str()).collect::<String>().replace('|', "\\|");
+    let row = |r: &Vec<Vec<Run>>| {
+        let cells: Vec<String> = (0..cols).map(|c| r.get(c).map(cell).unwrap_or_default()).collect();
+        format!("| {} |", cells.join(" | "))
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (i, r) in t.rows.iter().enumerate() {
+        out.push(row(r));
+        if i + 1 == t.header_rows.max(1) {
+            let marks: Vec<&str> = (0..cols)
+                .map(|c| match t.aligns.get(c) {
+                    Some(Alignment::Left) => ":---",
+                    Some(Alignment::Right) => "---:",
+                    Some(Alignment::Center) => ":---:",
+                    _ => "---",
+                })
+                .collect();
+            out.push(format!("| {} |", marks.join(" | ")));
+        }
+    }
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,7 +670,25 @@ mod tests {
     #[test]
     fn a_table_lines_up_in_its_box() {
         let out = plain("| a | bb |\n|---|---:|\n| ccc | d |", 40);
-        assert_eq!(out, vec!["┌─────┬────┐", "│ a   │ bb │", "├─────┼────┤", "│ ccc │  d │", "└─────┴────┘"]);
+        assert_eq!(out, vec!["        Copy", "┌─────┬────┐", "│ a   │ bb │", "├─────┼────┤", "│ ccc │  d │", "└─────┴────┘"]);
+    }
+
+    #[test]
+    fn a_tables_copy_is_the_table_as_markdown() {
+        let values = HashMap::new();
+        let paint = Paint::new(Rgb { r: 220, g: 220, b: 220 }, Rgb { r: 20, g: 20, b: 20 }, true);
+        let mut g = Ctx::new(&values, paint);
+        let lines = render("| a | b\\|c |\n|---|---:|\n| ccc | d |", 40, Style::new(), &mut g);
+        let copied = lines
+            .iter()
+            .flat_map(|l| l.runs.iter())
+            .find_map(|r| match &r.target {
+                Some(Target::Copy(t)) => Some(t.clone()),
+                _ => None,
+            });
+        assert_eq!(copied.as_deref(), Some("| a | b\\|c |\n| --- | ---: |\n| ccc | d |"));
+        // The button is not part of what a selection copies.
+        assert!(lines[0].runs.iter().all(|r| !r.copy));
     }
 
     #[test]

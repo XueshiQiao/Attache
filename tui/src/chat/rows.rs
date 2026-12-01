@@ -20,7 +20,21 @@ pub struct DiffLine {
 
 #[derive(Clone, PartialEq, Debug, Hash)]
 pub enum Row {
-    User { key: String, text: String, queued: bool },
+    /// `at`, `previous_at` and `cache_expired` (attache-cli 0.3.27): when
+    /// it was sent, when the conversation last moved before it, and whether
+    /// the prompt cache had lapsed by then. Absent from an older CLI.
+    /// `number` and `previous_turn` (0.3.27 too): which of the person's
+    /// messages it is in the file, and what the turn before it took.
+    User {
+        key: String,
+        text: String,
+        queued: bool,
+        at: Option<i64>,
+        previous_at: Option<i64>,
+        cache_expired: Option<bool>,
+        number: Option<u64>,
+        previous_turn: Option<Turn>,
+    },
     Agent { key: String, text: String },
     /// A line the agent wrote to the person along the way that its
     /// transcript files as thinking (Claude Code's narration): read like
@@ -56,7 +70,16 @@ impl Row {
         let t = text(o, "text");
         let flag = |k: &str| o.get(k).and_then(Value::as_bool).unwrap_or(false);
         Some(match o.get("type").and_then(Value::as_str)? {
-            "user" => Row::User { key, text: t, queued: flag("queued") },
+            "user" => Row::User {
+                key,
+                text: t,
+                queued: flag("queued"),
+                at: o.get("at").and_then(Value::as_i64),
+                previous_at: o.get("previous_at").and_then(Value::as_i64),
+                cache_expired: o.get("cache_expired").and_then(Value::as_bool),
+                number: o.get("number").and_then(Value::as_u64),
+                previous_turn: o.get("previous_turn").and_then(Value::as_object).map(Turn::parse),
+            },
             "agent" => Row::Agent { key, text: t },
             "narration" => Row::Narration { key, text: t },
             "thinking" => Row::Thinking { key, text: t },
@@ -98,6 +121,55 @@ pub struct Status {
     pub cost_usd: Option<f64>,
     pub cache_warm: Option<bool>,
     pub cache_expires_at: Option<i64>,
+    /// The latest record's time (attache-cli 0.3.27): once the agent is
+    /// done, when its last turn ended.
+    pub last_at: Option<i64>,
+    /// The running (or last) turn so far.
+    pub turn: Option<Turn>,
+}
+
+/// What one turn cost and took, as attache-cli sums it (`cli/README.md`).
+#[derive(Clone, PartialEq, Debug, Default, Hash)]
+pub struct Turn {
+    pub requests: u64,
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+    pub thinking: u64,
+    pub timed_output: u64,
+    pub model_ms: u64,
+    pub tools: u64,
+    pub tools_failed: u64,
+    pub files: u64,
+    pub added: u64,
+    pub removed: u64,
+    pub interrupted: bool,
+    /// `cost_usd` in millionths of a dollar (a float cannot be hashed).
+    pub cost_micros: Option<u64>,
+}
+
+impl Turn {
+    pub fn parse(o: &Object) -> Turn {
+        let n = |k: &str| o.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Turn {
+            requests: n("requests"),
+            input: n("input"),
+            cache_read: n("cache_read"),
+            cache_write: n("cache_write"),
+            output: n("output"),
+            thinking: n("thinking"),
+            timed_output: n("timed_output"),
+            model_ms: n("model_ms"),
+            tools: n("tools"),
+            tools_failed: n("tools_failed"),
+            files: n("files"),
+            added: n("added"),
+            removed: n("removed"),
+            interrupted: o.get("interrupted").and_then(Value::as_bool).unwrap_or(false),
+            cost_micros: o.get("cost_usd").and_then(Value::as_f64).filter(|c| *c >= 0.0).map(|c| (c * 1e6).round() as u64),
+        }
+    }
 }
 
 impl Status {
@@ -110,6 +182,8 @@ impl Status {
             cost_usd: o.get("cost_usd").and_then(Value::as_f64),
             cache_warm: o.get("cache_warm").and_then(Value::as_bool),
             cache_expires_at: o.get("cache_expires_at").and_then(Value::as_i64),
+            last_at: o.get("last_at").and_then(Value::as_i64),
+            turn: o.get("turn").and_then(Value::as_object).map(Turn::parse),
         }
     }
 }
@@ -377,7 +451,7 @@ mod tests {
     use super::*;
 
     fn user(k: &str) -> Row {
-        Row::User { key: k.into(), text: "hi".into(), queued: false }
+        Row::User { key: k.into(), text: "hi".into(), queued: false, at: None, previous_at: None, cache_expired: None, number: None, previous_turn: None }
     }
     fn agent(k: &str) -> Row {
         Row::Agent { key: k.into(), text: "ok".into() }

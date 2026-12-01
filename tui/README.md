@@ -135,10 +135,50 @@ reads the screen again before pressing anything — never `send-keys`.
 | part | what |
 |---|---|
 | header | the agent, its model, context, cost and cache, from its status line; Terminal |
-| the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
+| your messages | each in a frame, right-aligned, with no ground — see below |
+| the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines with Copy over them (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
 | the docks | a permission menu (digits or clicks; an answer with a risk takes a second press), a question (digits, Enter submits a multiple choice), a panel (arrows, Tab, Enter, Esc), the working line (Esc stops the turn) |
 | pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
 | the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll |
+
+Your messages are framed the way the composer is (the owner's choice,
+2026-12-01, from three drawn variants: no ground, the border one step
+brighter than the composer's at rest so a frame without a ground still
+reads), at the right. The top edge says which of your messages it is in
+the conversation (`#12`, counted from the file's start by attache-cli) and
+`2h since last · cache expired` when the prompt cache had lapsed before it
+went out; the bottom edge says when it was sent (`14:32` today, `11-30
+14:32` before) and Copy. A queued message is dashed and says `queued`; the
+one Alt+Up or Alt+Down put at the top has its frame in the accent.
+
+Each of the agent's turns ends in one line, a hook from the left:
+`╰─ took 3m12s · 14:35 · in 1.2M · 97% cached · out 3.1k · 62 tok/s ·
+$1.13 · +42 −7 · 14 req · Copy`. The length belongs to the turn, not to a message:
+a message sent while the agent works is answered inside the running turn,
+so two questions in a row share one edge after both answers. `took`
+becomes `stopped after` when you interrupted it, and `⠙ working 41s`
+while it runs. `in` is everything sent over the turn's requests — each
+sends the whole conversation again — and `cached` the part read from the
+cache; `tok/s` is the output, thinking included, over the requests' time
+from going out to their last record (the wait for the first token is in
+it, running tools is not). The cost is at list price, from LiteLLM's table as ccusage and CCSwitcher
+use it (`cli/src/prices.rs`). What does not fit goes least used first —
+requests, lines changed, input, output, rate, cache share, cost — and Copy, which copies the
+turn's words, stays. A click on the line opens a second one with the rest:
+tools and failures, files, thinking, cache written, model time. agy's
+turns have fewer numbers: its transcript has no request times, cache
+writes or thinking, and it is not priced.
+
+Every frame and edge carries Copy because a selection dragged across lines
+in the outer terminal takes the bars with it. The numbers come from
+attache-cli 0.3.27; with an older one a frame has only Copy and there are
+no edges. The running clock is the one thing on the page that redraws on
+its own: one wake a second, only while it is on screen, and it starts no
+process.
+
+The agent's side is held to a reading width (`reply_width`): four fifths
+of the column, at least 72 cells, at most 100 — a chat whose replies run
+the whole width of a wide terminal reads oddly.
 
 The privacy guard's placeholders show as their real values on an amber
 tint, asked of `guard reveal` on this host and kept in memory only; hover

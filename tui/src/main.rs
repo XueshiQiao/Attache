@@ -65,6 +65,8 @@ pub enum AppEvent {
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
     /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
     Restart,
+    /// A second has passed while a turn's clock is on screen.
+    Tick,
 }
 
 /// How `run` ended.
@@ -585,6 +587,18 @@ impl App {
             self.flush_refresh();
             self.sync_chat();
             self.draw(screen);
+            // A running turn's clock moves each second. Only while one is
+            // drawn, and one wake at a time: a thread that sleeps a second
+            // and says so — no process is started, and nothing runs once
+            // the clock is off the screen.
+            if self.chat.tick && !self.chat.tick_armed {
+                self.chat.tick_armed = true;
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let _ = events.send(AppEvent::Tick);
+                });
+            }
             let wanted = std::mem::take(&mut self.chat.wanted);
             if !wanted.is_empty() {
                 self.want_values(wanted);
@@ -615,6 +629,7 @@ impl App {
             }
             AppEvent::Cli(request, result) => self.on_cli(request, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
+            AppEvent::Tick => self.chat.tick_armed = false,
             AppEvent::AiUsage(event) => {
                 let events = self.events.clone();
                 self.refresher.on_event(event, &events);
@@ -1294,6 +1309,8 @@ impl App {
     /// The frame, then the pictures over it.
     fn draw(&mut self, screen: &mut Screen) {
         self.chat.placements.clear();
+        // Set again by the chat page if this frame draws a running clock.
+        self.chat.tick = false;
         self.draw_frame(screen);
         // A menu, a dialog or the key panel covers the pictures under it
         // when boxes have a ground (kitty pictures sit below it); without

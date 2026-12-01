@@ -110,33 +110,386 @@ fn pre(text: &str, width: usize, style: Style, indent: &str, max: usize, open: b
 }
 
 /// What the person said, on the right on a tint.
-fn bubble(text: &str, width: usize, g: &mut Ctx, dim: bool, label: Option<&str>) -> Vec<Line> {
-    let bg = g.paint.user_bg();
-    let fg = if dim { Style::new().fg(g.paint.dim()).bg(bg) } else { Style::new().bg(bg) };
-    let inner = (width * 4 / 5).clamp(8, width.saturating_sub(2).max(8));
-    let runs = g.apply(plain(text.trim(), fg));
-    let lines = wrap(&runs, inner, &[], &[]);
-    let bw = lines.iter().map(Line::width).max().unwrap_or(0).max(1);
-    let pad = width.saturating_sub(bw + 2);
-    let mut out: Vec<Line> = lines
-        .into_iter()
-        .map(|l| {
-            let mut runs = vec![Run::decor(" ".repeat(pad), Style::new()), Run::decor(" ", fg)];
-            let w = l.width();
-            let join = l.join;
-            runs.extend(l.runs);
-            runs.push(Run::decor(" ".repeat(bw - w.min(bw) + 1), fg));
-            let mut line = Line::of(runs);
-            line.join = join;
-            line
-        })
+/// What a message's frame says beside the message itself.
+///
+/// The owner's design (2026-12-01): no ground, a `dim` border, and — the
+/// way the composer puts its keys on its bottom edge — the time and Copy at
+/// the bottom right. Copy is there because a selection dragged over several
+/// lines in the outer terminal takes the frame's bars with it.
+#[derive(Clone, Default)]
+struct Frame {
+    /// Drawn dashed, its text dim: queued, or not sent yet.
+    pending: bool,
+    /// Bottom left: queued, sending….
+    state: Option<(String, Style)>,
+    time: Option<String>,
+    /// Top left: its number, and that the cache had lapsed.
+    note: Vec<(String, Style)>,
+    /// Alt+Up or Alt+Down put it at the top: the frame in the accent.
+    picked: bool,
+}
+
+fn user_box(text: &str, width: usize, g: &mut Ctx, f: &Frame) -> Vec<Line> {
+    let border = Style::new().fg(if f.picked { g.paint.accent() } else { g.paint.dim() });
+    let dim = Style::new().fg(g.paint.dim());
+    let body = if f.pending { dim } else { Style::new() };
+    let (h, v) = if f.pending { ("┄", "┆") } else { ("─", "│") };
+    // Text wraps at four fifths of the column, as the bubble did; the frame
+    // may grow past that to fit its labels, never past the column.
+    let most = (width * 4 / 5).max(12).min(width);
+    let runs = g.apply(plain(text.trim(), body));
+    let lines = wrap(&runs, most.saturating_sub(4).max(1), &[], &[]);
+    let text_w = lines.iter().map(Line::width).max().unwrap_or(0).max(1);
+    let copy = Run::decor("Copy", Style::new().fg(g.paint.accent())).on(Target::Copy(super::text::reveal(text.trim(), g.values)));
+
+    // Labels that do not fit go, least needed first; Copy stays.
+    let (mut note, mut state, mut time) = (f.note.clone(), f.state.clone(), f.time.clone());
+    let right_runs = |time: &Option<String>| {
+        let mut r: Vec<Run> = Vec::new();
+        if let Some(t) = time {
+            r.push(Run::decor(format!("{t} · "), dim));
+        }
+        r.push(copy.clone());
+        r
+    };
+    let wid = |r: &[Run]| r.iter().map(Run::width).sum::<usize>();
+    let label = |l: &Option<(String, Style)>| l.as_ref().map(|(t, st)| vec![Run::decor(t.clone(), *st)]);
+    let pieces = |l: &[(String, Style)]| (!l.is_empty()).then(|| l.iter().map(|(t, st)| Run::decor(t.clone(), *st)).collect::<Vec<_>>());
+    let need = |left: &Option<Vec<Run>>, right: &Option<Vec<Run>>| {
+        left.as_ref().map_or(0, |r| wid(r) + 3) + right.as_ref().map_or(0, |r| wid(r) + 3) + 4
+    };
+    let bw = loop {
+        let top = need(&pieces(&note), &None);
+        let bottom = need(&label(&state), &Some(right_runs(&time)));
+        let bw = (text_w + 4).max(top).max(bottom);
+        if bw <= width {
+            break bw;
+        }
+        if note.len() > 1 {
+            note.truncate(1);
+        } else if !note.is_empty() {
+            note.clear();
+        } else if time.is_some() {
+            time = None;
+        } else if state.is_some() {
+            state = None;
+        } else {
+            break bw.min(width);
+        }
+    };
+    let edge = |l: &str, r: &str, left: Option<Vec<Run>>, right: Option<Vec<Run>>| {
+        let mut runs = vec![Run::decor(" ".repeat(width.saturating_sub(bw)), Style::new()), Run::decor(l, border)];
+        let mut used = 2;
+        if let Some(left) = left {
+            used += wid(&left) + 3;
+            runs.push(Run::decor(format!("{h} "), border));
+            runs.extend(left);
+            runs.push(Run::decor(" ", border));
+        }
+        let right = right.map(|right| {
+            used += wid(&right) + 3;
+            let mut r = vec![Run::decor(" ", border)];
+            r.extend(right);
+            r.push(Run::decor(format!(" {h}"), border));
+            r
+        });
+        runs.push(Run::decor(h.repeat(bw.saturating_sub(used)), border));
+        runs.extend(right.unwrap_or_default());
+        runs.push(Run::decor(r, border));
+        Line::of(runs)
+    };
+    let inner = bw - 4;
+    let mut out = vec![edge("╭", "╮", pieces(&note), None)];
+    for l in lines {
+        let w = l.width();
+        let join = l.join;
+        let mut runs = vec![Run::decor(" ".repeat(width.saturating_sub(bw)), Style::new()), Run::decor(format!("{v} "), border)];
+        runs.extend(l.runs);
+        runs.push(Run::decor(" ".repeat(inner.saturating_sub(w) + 1), Style::new()));
+        runs.push(Run::decor(v, border));
+        let mut line = Line::of(runs);
+        line.join = join;
+        out.push(line);
+    }
+    out.push(edge("╰", "╯", label(&state), Some(right_runs(&time))));
+    out
+}
+
+/// How wide the agent's side of the conversation is drawn. A chat whose
+/// replies run the whole width of a wide terminal reads oddly (the owner,
+/// 2026-12-01): four fifths of the column, but never under 72 cells — code
+/// and tables need the room — nor over 100, about 45 CJK characters or a
+/// conventional code line, past which a line is tiring to follow.
+fn reply_width(column: usize) -> usize {
+    (column * 4 / 5).clamp(72, 100).min(column)
+}
+
+/// Epoch seconds now.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// A send time as the person reads a clock: `14:32` today, `11-30 14:32`
+/// earlier this year, `2025-11-30 14:32` before that — in local time.
+fn clock(at: i64, now: i64) -> String {
+    let local = |t: i64| {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let t = t as libc::time_t;
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        tm
+    };
+    let (a, n) = (local(at), local(now));
+    if (a.tm_year, a.tm_yday) == (n.tm_year, n.tm_yday) {
+        format!("{:02}:{:02}", a.tm_hour, a.tm_min)
+    } else if a.tm_year == n.tm_year {
+        format!("{:02}-{:02} {:02}:{:02}", a.tm_mon + 1, a.tm_mday, a.tm_hour, a.tm_min)
+    } else {
+        format!("{}-{:02}-{:02} {:02}:{:02}", a.tm_year + 1900, a.tm_mon + 1, a.tm_mday, a.tm_hour, a.tm_min)
+    }
+}
+
+/// A turn's length: `41s`, `3m12s`, `1h05m`.
+fn span(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{}h{:02}m", s / 3600, s % 3600 / 60)
+    }
+}
+
+/// Time away, roughly: `45m`, `2h`, `3d`.
+fn away(secs: i64) -> String {
+    let s = secs.max(0);
+    if s < 3600 {
+        format!("{}m", (s / 60).max(1))
+    } else if s < 48 * 3600 {
+        format!("{}h", s / 3600)
+    } else {
+        format!("{}d", s / 86_400)
+    }
+}
+
+/// The bottom edge of one of the agent's turns: how long it took, when it
+/// ended, what it cost in tokens — one line, a hook from the left (the
+/// owner's choice, 2026-12-01). It sits after the turn's last row, so a
+/// turn that answered two messages (the second queued into it) is one
+/// turn, not something hung on the first message.
+#[derive(Clone)]
+struct Footer {
+    /// `turn:` and the message that started it: what a click opens.
+    key: String,
+    took: Option<(String, Style)>,
+    end: Option<String>,
+    turn: Option<rows::Turn>,
+    /// The agent's words in the turn, for Copy.
+    copy: String,
+}
+
+/// Each of the person's messages' frame, by its place in `elements`, and
+/// each turn's bottom edge, by the place of the turn's last row. A turn
+/// starts at a message sent outside a turn and ends where the next one
+/// says the conversation last moved (`previous_at`) — or, for the latest,
+/// at the status's `last_at` once the agent is done. True when a running
+/// clock is drawn.
+fn frames(
+    elements: &[Element],
+    working: bool,
+    status: Option<&rows::Status>,
+    now: i64,
+    paint: Paint,
+    values: &HashMap<String, String>,
+) -> (HashMap<usize, Frame>, HashMap<usize, Footer>, bool) {
+    let (dim, accent, amber) = (Style::new().fg(paint.dim()), Style::new().fg(paint.accent()), Style::new().fg(paint.amber()));
+    let mut out = HashMap::new();
+    for (i, el) in elements.iter().enumerate() {
+        let f = match el {
+            Element::Row(Row::User { queued, at, previous_at, cache_expired, number, .. }) => {
+                let mut f = Frame { pending: *queued, time: at.map(|a| clock(a, now)), ..Frame::default() };
+                if *queued {
+                    f.state = Some(("queued".into(), amber));
+                }
+                if let Some(n) = number {
+                    f.note.push((format!("#{n}"), dim));
+                }
+                if *cache_expired == Some(true) {
+                    let text = match (at, previous_at) {
+                        (Some(a), Some(p)) => format!("{} since last · cache expired", away(a - p)),
+                        _ => "cache expired".into(),
+                    };
+                    let sep = if f.note.is_empty() { "" } else { " · " };
+                    f.note.push((format!("{sep}{text}"), amber));
+                }
+                f
+            }
+            Element::Pending(p) => Frame {
+                pending: true,
+                state: Some((if p.unconfirmed { "not confirmed yet" } else { "sending…" }.into(), dim)),
+                ..Frame::default()
+            },
+            _ => continue,
+        };
+        out.insert(i, f);
+    }
+
+    let mut footers = HashMap::new();
+    let mut ticking = false;
+    let starts: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, Element::Row(Row::User { queued: false, .. })))
+        .map(|(i, _)| i)
         .collect();
-    if let Some(label) = label {
-        let w = str_width(label);
-        out.push(Line::of(vec![
-            Run::decor(" ".repeat(width.saturating_sub(w)), Style::new()),
-            Run::decor(label, Style::new().fg(g.paint.dim()).add_modifier(Modifier::ITALIC)),
-        ]));
+    let first_pending = elements.iter().position(|e| matches!(e, Element::Pending(_)));
+    for (n, &i) in starts.iter().enumerate() {
+        let Element::Row(Row::User { key, at, .. }) = &elements[i] else { continue };
+        let next = starts.get(n + 1).copied();
+        let stop = [next, first_pending.filter(|p| *p > i)].into_iter().flatten().min().unwrap_or(elements.len());
+        let last_turn = next.is_none_or(|nx| nx > stop) || next.is_none();
+        let (turn, end) = match next.filter(|nx| *nx == stop) {
+            Some(nx) => match &elements[nx] {
+                Element::Row(Row::User { previous_turn, previous_at, .. }) => (previous_turn.clone(), *previous_at),
+                _ => (None, None),
+            },
+            None => (status.and_then(|s| s.turn.clone()), if working { None } else { status.and_then(|s| s.last_at) }),
+        };
+        let running = last_turn && working;
+        if stop == i + 1 && !running && turn.is_none() {
+            continue;
+        }
+        let took = if running {
+            const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            ticking = true;
+            at.map(|a| (format!("{} working {}", SPIN[(now % 10) as usize], span(now - a)), accent))
+        } else {
+            match (at, end) {
+                (Some(a), Some(e)) if e > *a => {
+                    let stopped = turn.as_ref().is_some_and(|t| t.interrupted);
+                    Some((format!("{} {}", if stopped { "stopped after" } else { "took" }, span(e - a)), dim))
+                }
+                _ => None,
+            }
+        };
+        let copy = elements[i + 1..stop]
+            .iter()
+            .filter_map(|e| match e {
+                Element::Row(Row::Agent { text, .. } | Row::Narration { text, .. }) => Some(text.trim().to_string()),
+                Element::Reply(Row::Agent { text, .. } | Row::Narration { text, .. }, _) => Some(text.trim().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        footers.insert(
+            stop - 1,
+            Footer {
+                key: format!("turn:{key}"),
+                took,
+                end: if running { None } else { end.map(|e| clock(e, now)) },
+                turn,
+                copy: super::text::reveal(&copy, values),
+            },
+        );
+    }
+    (out, footers, ticking)
+}
+
+/// A token count as it is read aloud: `980`, `3.1k`, `31k`, `1.2M`, `12M`.
+fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..10_000 => format!("{:.1}k", n as f64 / 1e3),
+        10_000..1_000_000 => format!("{}k", n / 1_000),
+        1_000_000..10_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{}M", n / 1_000_000),
+    }
+}
+
+/// A cost at list price: `$0.42`, `$12.30`, `$140`, and `<$0.01`.
+fn dollars(micros: u64) -> String {
+    let c = micros as f64 / 1e6;
+    if c < 0.01 {
+        "<$0.01".into()
+    } else if c < 100.0 {
+        format!("${c:.2}")
+    } else {
+        format!("${c:.0}")
+    }
+}
+
+/// A turn's bottom edge, and under it, when opened, the rest of its numbers.
+/// What does not fit the line goes in order of least use; Copy stays.
+fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line> {
+    let (dim, faint) = (Style::new().fg(paint.dim()), Style::new().fg(paint.faint()));
+    // (text, style, priority: lower stays longer), in the order drawn.
+    let mut items: Vec<(String, Style, u8)> = Vec::new();
+    if let Some((t, st)) = &f.took {
+        items.push((t.clone(), *st, 1));
+    }
+    if let Some(e) = &f.end {
+        items.push((e.clone(), dim, 2));
+    }
+    if let Some(t) = &f.turn {
+        if t.input > 0 {
+            items.push((format!("in {}", tokens(t.input)), dim, 7));
+            items.push((format!("{}% cached", t.cache_read * 100 / t.input), dim, 4));
+        }
+        if t.output > 0 {
+            items.push((format!("out {}", tokens(t.output)), dim, 6));
+        }
+        if t.model_ms > 0 && t.timed_output > 0 {
+            items.push((format!("{:.0} tok/s", t.timed_output as f64 * 1000.0 / t.model_ms as f64), dim, 5));
+        }
+        if let Some(c) = t.cost_micros {
+            items.push((dollars(c), dim, 3));
+        }
+        if t.added + t.removed > 0 {
+            items.push((format!("+{} −{}", t.added, t.removed), dim, 8));
+        }
+        if t.requests > 0 {
+            items.push((format!("{} req", t.requests), dim, 9));
+        }
+    }
+    let line_w = |items: &[(String, Style, u8)]| 3 + items.iter().map(|(t, _, _)| str_width(t) + 3).sum::<usize>() + 4;
+    while !items.is_empty() && line_w(&items) > width {
+        let worst = items.iter().enumerate().max_by_key(|(_, it)| it.2).map(|(i, _)| i).unwrap_or(0);
+        items.remove(worst);
+    }
+    let toggle = Target::Row(f.key.clone());
+    let mut runs = vec![Run::decor("╰─ ", faint).on(toggle.clone())];
+    for (t, st, _) in &items {
+        runs.push(Run::decor(t.clone(), *st).on(toggle.clone()));
+        runs.push(Run::decor(" · ", faint).on(toggle.clone()));
+    }
+    runs.push(Run::decor("Copy", Style::new().fg(paint.accent())).on(Target::Copy(f.copy.clone())));
+    let mut out = vec![Line::of(runs)];
+    if open {
+        if let Some(t) = &f.turn {
+            let mut parts = vec![format!("{} request{}", t.requests, if t.requests == 1 { "" } else { "s" })];
+            if t.tools > 0 {
+                parts.push(if t.tools_failed > 0 { format!("{} tools, {} failed", t.tools, t.tools_failed) } else { format!("{} tools", t.tools) });
+            }
+            if t.files > 0 {
+                parts.push(format!("{} file{} +{} −{}", t.files, if t.files == 1 { "" } else { "s" }, t.added, t.removed));
+            }
+            if t.thinking > 0 {
+                parts.push(format!("thinking {}", tokens(t.thinking)));
+            }
+            if t.cache_write > 0 {
+                parts.push(format!("cache written {}", tokens(t.cache_write)));
+            }
+            if t.model_ms > 0 {
+                parts.push(format!("model {}", span((t.model_ms / 1000) as i64)));
+            }
+            let runs = vec![Run::decor(parts.join(" · "), faint).on(toggle)];
+            for (k, l) in wrap(&runs, width.saturating_sub(3).max(1), &[], &[]).into_iter().enumerate() {
+                let mut r = vec![Run::decor("   ", Style::new())];
+                r.extend(l.runs);
+                let _ = k;
+                out.push(Line::of(r));
+            }
+        }
     }
     out
 }
@@ -214,8 +567,10 @@ fn tool_lines(row: &Row, width: usize, g: &mut Ctx, open: &HashSet<String>) -> V
 
 fn element_lines(el: &Element, width: usize, g: &mut Ctx, open: &HashSet<String>) -> Vec<Line> {
     match el {
-        Element::Row(Row::User { text, queued, .. }) => bubble(text, width, g, false, queued.then_some("queued")),
-        Element::Pending(p) => bubble(&p.text, width, g, true, Some(if p.unconfirmed { "not confirmed yet" } else { "sending…" })),
+        // Drawn with their frames by the page itself (`frames`), which
+        // knows the turns around them; this is the bare shape.
+        Element::Row(Row::User { text, queued, .. }) => user_box(text, width, g, &Frame { pending: *queued, ..Frame::default() }),
+        Element::Pending(p) => user_box(&p.text, width, g, &Frame { pending: true, ..Frame::default() }),
         Element::Row(Row::Agent { text, .. }) => markdown::render(text, width, Style::new(), g),
         Element::Row(Row::Narration { text, .. }) => {
             let bar = Style::new().fg(g.paint.faint());
@@ -388,6 +743,7 @@ fn jump_to_prompt(page: &mut Page, up: bool) -> bool {
         page.prompts.iter().copied().find(|&l| l > start && l < bottom).unwrap_or(bottom)
     };
     page.scroll = bottom.saturating_sub(target);
+    page.jumped = Some(target);
     // Two presses before the next frame start from where the first left.
     page.view = Some((y, x, target, rows));
     up && target == 0
@@ -730,6 +1086,11 @@ impl App {
             all.push(Line::of(vec![run]));
             all.push(Line::blank());
         }
+        let now = unix_now();
+        let (frames, footers, ticking) = frames(&elements, working, page.status.as_ref(), now, paint, g.values);
+        chat.tick = ticking;
+        // Where each of the person's messages starts, and its element.
+        let mut prompt_at: Vec<(usize, usize, usize)> = Vec::new();
         let mut seen = HashSet::new();
         // Which message each line belongs to, for Copy Message.
         let mut origins: Vec<Option<usize>> = vec![None; all.len()];
@@ -738,11 +1099,22 @@ impl App {
         for (i, el) in elements.iter().enumerate() {
             let key = el.key();
             seen.insert(key.clone());
-            let h = hash_of(el, width, g.values.len() as u64 ^ (images_version << 20), paint.dark, &page.open);
+            // The person's frames sit at the right on the whole column; the
+            // agent's side is held to a reading width (`reply_width`).
+            let w = if matches!(el, Element::Row(Row::User { .. }) | Element::Pending(_)) { width } else { reply_width(width) };
+            let h = hash_of(el, w, g.values.len() as u64 ^ (images_version << 20), paint.dark, &page.open);
+            // A message's frame moves with the clock and the turns after it,
+            // so it is drawn fresh each frame; there are few, and they are cheap.
+            let framed = match (el, frames.get(&i)) {
+                (Element::Row(Row::User { text, .. }), Some(f)) => Some(user_box(text, width, &mut g, f)),
+                (Element::Pending(p), Some(f)) => Some(user_box(&p.text, width, &mut g, f)),
+                _ => None,
+            };
             let lines = match page.cache.entries.get(&key) {
+                _ if framed.is_some() => framed.unwrap_or_default(),
                 Some((hh, lines)) if *hh == h => lines.clone(),
                 _ => {
-                    let lines = element_lines(el, width, &mut g, &page.open);
+                    let lines = element_lines(el, w, &mut g, &page.open);
                     page.cache.entries.insert(key, (h, lines.clone()));
                     lines
                 }
@@ -764,9 +1136,16 @@ impl App {
             });
             if matches!(el, Element::Row(Row::User { .. }) | Element::Pending(_)) {
                 prompts.push(all.len());
+                prompt_at.push((all.len(), i, lines.len()));
             }
             origins.extend(std::iter::repeat_n(origin, lines.len()));
             all.extend(lines);
+            if let Some(f) = footers.get(&i) {
+                let lines = footer_lines(f, reply_width(width), paint, page.open.contains(&f.key));
+                all.push(Line::blank());
+                origins.extend(std::iter::repeat_n(None, lines.len() + 1));
+                all.extend(lines);
+            }
         }
         page.cache.entries.retain(|k, _| seen.contains(k));
         if elements.is_empty() {
@@ -784,6 +1163,28 @@ impl App {
         page.last_height = total;
         page.scroll = page.scroll.min(total.saturating_sub(view_h));
         let start = total.saturating_sub(view_h + page.scroll);
+        // The message Alt+Up or Alt+Down put at the top, while it is still
+        // there: its frame in the accent, and its place among the person's.
+        if page.jumped == Some(start) {
+            if let Some(k) = prompt_at.iter().position(|(line, _, _)| *line == start) {
+                let (line, i, n) = prompt_at[k];
+                let mut f = frames.get(&i).cloned().unwrap_or_default();
+                f.picked = true;
+                if let Some((n, _)) = f.note.first_mut() {
+                    // Its number, in the accent like its frame.
+                    f.note[0] = (n.clone(), Style::new().fg(paint.accent()));
+                }
+                let _ = k;
+                let picked = match &elements[i] {
+                    Element::Row(Row::User { text, .. }) => user_box(text, width, &mut g, &f),
+                    Element::Pending(p) => user_box(&p.text, width, &mut g, &f),
+                    _ => Vec::new(),
+                };
+                if picked.len() == n {
+                    all.splice(line..line + n, picked);
+                }
+            }
+        }
         // Each picture's visible rows: where its top shows and how much of it.
         let mut placements: Vec<super::images::Placement> = Vec::new();
         let sel = page.selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
@@ -1158,6 +1559,122 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::vte::ansi::Rgb;
+
+    fn paint() -> Paint {
+        Paint::new(Rgb { r: 220, g: 220, b: 220 }, Rgb { r: 20, g: 20, b: 20 }, true)
+    }
+
+    fn text_of(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect()
+    }
+
+    fn user(key: &str, queued: bool, at: i64, previous_at: Option<i64>, cache_expired: Option<bool>) -> Element {
+        Element::Row(Row::User { key: key.into(), text: "hi".into(), queued, at: Some(at), previous_at, cache_expired, number: None, previous_turn: None })
+    }
+
+    #[test]
+    fn a_message_is_a_frame_with_the_time_and_copy_on_its_bottom_edge() {
+        let values = HashMap::new();
+        let mut g = Ctx::new(&values, paint());
+        let f = Frame { time: Some("14:32".into()), ..Frame::default() };
+        let lines = user_box("fix the rail", 40, &mut g, &f);
+        assert_eq!(
+            text_of(&lines),
+            vec![
+                "                     ╭─────────────────╮",
+                "                     │ fix the rail    │",
+                "                     ╰── 14:32 · Copy ─╯",
+            ]
+        );
+        // Copy carries the message; the frame is never part of a selection.
+        let copy = lines[2].runs.iter().find_map(|r| match &r.target {
+            Some(Target::Copy(t)) => Some(t.clone()),
+            _ => None,
+        });
+        assert_eq!(copy.as_deref(), Some("fix the rail"));
+        let copied: String = lines[1].runs.iter().filter(|r| r.copy).map(|r| r.text.as_str()).collect();
+        assert_eq!(copied, "fix the rail");
+    }
+
+    #[test]
+    fn labels_that_do_not_fit_go_and_copy_stays() {
+        let values = HashMap::new();
+        let mut g = Ctx::new(&values, paint());
+        let style = Style::new();
+        let f = Frame {
+            time: Some("14:32".into()),
+            note: vec![("#12".into(), style), (" · 2h since last · cache expired".into(), style)],
+            ..Frame::default()
+        };
+        let lines = text_of(&user_box("ok", 20, &mut g, &f));
+        assert!(lines.iter().all(|l| str_width(l) <= 20), "{lines:?}");
+        assert!(lines[0].contains("#12") && !lines[0].contains("cache"), "{lines:?}");
+        assert!(lines[2].contains("14:32 · Copy"), "{lines:?}");
+    }
+
+    fn numbered(key: &str, queued: bool, at: i64, previous_at: Option<i64>, n: u64, previous_turn: Option<rows::Turn>) -> Element {
+        Element::Row(Row::User { key: key.into(), text: "hi".into(), queued, at: Some(at), previous_at, cache_expired: None, number: Some(n), previous_turn })
+    }
+
+    fn reply(key: &str, text: &str) -> Element {
+        Element::Row(Row::Agent { key: key.into(), text: text.into() })
+    }
+
+    #[test]
+    fn a_turn_ends_with_its_own_edge_and_a_queued_message_stays_inside_it() {
+        let turn = rows::Turn { requests: 3, input: 1_200_000, cache_read: 1_164_000, output: 3100, timed_output: 3100, model_ms: 50_000, ..Default::default() };
+        let els = vec![
+            numbered("u1", false, 1000, None, 3, None),
+            reply("a1", "looking"),
+            numbered("q", true, 1100, Some(1090), 4, None),
+            reply("a2", "both done"),
+            numbered("u2", false, 9000, Some(1192), 5, Some(turn.clone())),
+            reply("a3", "running tests"),
+        ];
+        let status = rows::Status { last_at: Some(9600), ..Default::default() };
+        let values = HashMap::new();
+        let (frames, footers, ticking) = frames(&els, true, Some(&status), 9541, paint(), &values);
+        // Numbers on the frames; no length on them any more.
+        assert_eq!(frames[&2].note[0].0, "#4");
+        assert!(frames[&2].pending);
+        // One edge after the turn's last row — after the queued message's
+        // answer, not after the first reply.
+        assert!(!footers.contains_key(&1));
+        let f = &footers[&3];
+        assert_eq!(f.took.as_ref().map(|(t, _)| t.as_str()), Some("took 3m12s"));
+        assert_eq!(f.copy, "looking\n\nboth done");
+        assert_eq!(f.turn.as_ref(), Some(&turn));
+        let line = text_of(&footer_lines(f, 100, paint(), false))[0].clone();
+        assert_eq!(line, "╰─ took 3m12s · 00:00 · in 1.2M · 97% cached · out 3.1k · 62 tok/s · 3 req · Copy".replace("00:00", &clock(1192, 9541)));
+        // Narrow: the least used go first, Copy stays.
+        let narrow = text_of(&footer_lines(f, 40, paint(), false))[0].clone();
+        assert!(narrow.starts_with("╰─ took 3m12s") && narrow.ends_with("Copy") && str_width(&narrow) <= 40, "{narrow}");
+        // The running turn: a clock, and the page wakes each second.
+        assert_eq!(footers[&5].took.as_ref().map(|(t, _)| t.as_str()), Some("⠙ working 9m01s"));
+        assert!(ticking);
+    }
+
+    #[test]
+    fn dollars_read_short() {
+        assert_eq!([4_000, 420_000, 12_300_000, 140_400_000].map(dollars), ["<$0.01", "$0.42", "$12.30", "$140"]);
+    }
+
+    #[test]
+    fn tokens_read_short() {
+        assert_eq!([980, 3_100, 31_000, 1_200_000, 12_000_000].map(tokens), ["980", "3.1k", "31k", "1.2M", "12M"]);
+    }
+
+    #[test]
+    fn replies_keep_a_reading_width() {
+        assert_eq!([140, 100, 80, 60].map(reply_width), [100, 80, 72, 60]);
+    }
+
+    #[test]
+    fn lengths_read_as_a_person_says_them() {
+        assert_eq!((span(41), span(192), span(3900)), ("41s".into(), "3m12s".into(), "1h05m".into()));
+        assert_eq!((away(30), away(2700), away(7300), away(3 * 86_400)), ("1m".into(), "45m".into(), "2h".into(), "3d".into()));
+    }
 
     /// A 100-line conversation shown 20 rows at a time, with the person's
     /// messages starting at lines 10, 40 and 90 — the last inside the final

@@ -125,6 +125,10 @@ pub struct Page {
     /// The first line of each of the person's own messages in `rendered`,
     /// top to bottom, for Alt+Up and Alt+Down.
     pub prompts: Vec<usize>,
+    /// The line Alt+Up or Alt+Down last put at the top: while the view
+    /// still starts there, that message is drawn picked out, with its
+    /// place among the person's messages.
+    pub jumped: Option<usize>,
     /// A selection in the conversation, as (line, column) of where it began
     /// and where it is now; lines count from the conversation's top, so it
     /// stays on its text as the page scrolls.
@@ -173,6 +177,7 @@ impl Page {
             origins: Vec::new(),
             sources: Vec::new(),
             view: None,
+            jumped: None,
             prompts: Vec::new(),
             selection: None,
             selecting: false,
@@ -262,6 +267,10 @@ pub struct Chat {
     /// The page drawn in the last frame.
     pub shown: Option<String>,
     seen: HashSet<(String, i64)>,
+    /// The last frame drew a turn's running clock, which moves each
+    /// second; and whether a one-second wake is already on its way.
+    pub tick: bool,
+    pub tick_armed: bool,
 }
 
 /// Pages kept following their conversation while not in front: switching
