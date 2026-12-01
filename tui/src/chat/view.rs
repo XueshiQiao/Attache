@@ -372,6 +372,27 @@ fn word_at(line: &Line, col: u16) -> (u16, u16) {
 }
 
 /// Rows inside an open fold sit tight under it: no blank line before them.
+/// Alt+Up and Alt+Down: put the previous or next of the person's own
+/// messages at the top of the view, measured from the line at the top now.
+/// Past the last one Down goes to the bottom, where the page follows new
+/// rows again; before the first one Up goes to the top. A message that
+/// starts inside the last screenful cannot reach the top, so it counts as
+/// the bottom. True when Up ended at the top, where there may be earlier
+/// messages to read.
+fn jump_to_prompt(page: &mut Page, up: bool) -> bool {
+    let Some((y, x, start, rows)) = page.view else { return false };
+    let bottom = page.rendered.len().saturating_sub(rows as usize);
+    let target = if up {
+        page.prompts.iter().rev().copied().find(|&l| l < start).unwrap_or(0)
+    } else {
+        page.prompts.iter().copied().find(|&l| l > start && l < bottom).unwrap_or(bottom)
+    };
+    page.scroll = bottom.saturating_sub(target);
+    // Two presses before the next frame start from where the first left.
+    page.view = Some((y, x, target, rows));
+    up && target == 0
+}
+
 fn tight(el: &Element) -> bool {
     matches!(el, Element::Row(Row::Tool { .. } | Row::Thinking { .. }))
 }
@@ -713,6 +734,7 @@ impl App {
         // Which message each line belongs to, for Copy Message.
         let mut origins: Vec<Option<usize>> = vec![None; all.len()];
         let mut sources: Vec<String> = Vec::new();
+        let mut prompts: Vec<usize> = Vec::new();
         for (i, el) in elements.iter().enumerate() {
             let key = el.key();
             seen.insert(key.clone());
@@ -740,6 +762,9 @@ impl App {
                 sources.push(super::text::reveal(&t, g.values));
                 sources.len() - 1
             });
+            if matches!(el, Element::Row(Row::User { .. }) | Element::Pending(_)) {
+                prompts.push(all.len());
+            }
             origins.extend(std::iter::repeat_n(origin, lines.len()));
             all.extend(lines);
         }
@@ -808,6 +833,7 @@ impl App {
         page.rendered = all;
         page.origins = origins;
         page.sources = sources;
+        page.prompts = prompts;
         let wanted = g.wanted;
         let want_images = g.want_images;
         chat.hits = hits;
@@ -1038,7 +1064,15 @@ impl App {
             page.selection = None;
         }
         let page_h = 10;
+        let alt = key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::ALT);
         match key.code {
+            KeyCode::Up | KeyCode::Down if alt => {
+                let top = jump_to_prompt(page, key.code == KeyCode::Up);
+                if top && page.earlier {
+                    self.load_earlier(pane);
+                }
+                return;
+            }
             KeyCode::PageUp => {
                 page.scroll += page_h;
                 return;
@@ -1118,5 +1152,58 @@ impl App {
             Some(Target::OpenFile(path)) => vec![(path, Style::new()), ("Click to open it".into(), Style::new().fg(self.paint().dim()))],
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 100-line conversation shown 20 rows at a time, with the person's
+    /// messages starting at lines 10, 40 and 90 — the last inside the final
+    /// screenful, so it can never reach the top.
+    fn page() -> Page {
+        let mut page = Page::new("%1".into(), None);
+        page.rendered = vec![Line::blank(); 100];
+        page.prompts = vec![10, 40, 90];
+        page.view = Some((0, 0, 80, 20));
+        page
+    }
+
+    fn top(page: &Page) -> usize {
+        page.view.unwrap().2
+    }
+
+    #[test]
+    fn alt_down_steps_through_the_prompts_then_lands_on_the_bottom() {
+        let mut p = page();
+        p.view = Some((0, 0, 0, 20));
+        jump_to_prompt(&mut p, false);
+        assert_eq!((top(&p), p.scroll), (10, 70));
+        jump_to_prompt(&mut p, false);
+        assert_eq!((top(&p), p.scroll), (40, 40));
+        jump_to_prompt(&mut p, false);
+        assert_eq!((top(&p), p.scroll), (80, 0));
+        jump_to_prompt(&mut p, false);
+        assert_eq!((top(&p), p.scroll), (80, 0));
+    }
+
+    #[test]
+    fn alt_up_from_the_bottom_steps_back_and_ends_at_the_top() {
+        let mut p = page();
+        assert!(!jump_to_prompt(&mut p, true));
+        assert_eq!((top(&p), p.scroll), (40, 40));
+        assert!(!jump_to_prompt(&mut p, true));
+        assert_eq!(top(&p), 10);
+        assert!(jump_to_prompt(&mut p, true));
+        assert_eq!((top(&p), p.scroll), (0, 80));
+    }
+
+    #[test]
+    fn a_prompt_already_at_the_top_is_passed_over() {
+        let mut p = page();
+        p.view = Some((0, 0, 40, 20));
+        jump_to_prompt(&mut p, true);
+        assert_eq!(top(&p), 10);
     }
 }

@@ -57,6 +57,32 @@ impl Composer {
         (start, end)
     }
 
+    /// Readline's word: back over anything that is not a letter or digit,
+    /// then over the letters and digits before it.
+    fn word_left(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut at = self.cursor.min(chars.len());
+        while at > 0 && !chars[at - 1].is_alphanumeric() {
+            at -= 1;
+        }
+        while at > 0 && chars[at - 1].is_alphanumeric() {
+            at -= 1;
+        }
+        at
+    }
+
+    fn word_right(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut at = self.cursor.min(chars.len());
+        while at < chars.len() && !chars[at].is_alphanumeric() {
+            at += 1;
+        }
+        while at < chars.len() && chars[at].is_alphanumeric() {
+            at += 1;
+        }
+        at
+    }
+
     pub fn on_key(&mut self, key: &KeyEvent) -> Edit {
         let len = self.text.chars().count();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -93,6 +119,11 @@ impl Composer {
                 self.cursor = start;
             }
             KeyCode::Char('c') if ctrl => self.clear(),
+            // A Mac terminal sends Option+Left and Option+Right as ESC b and
+            // ESC f (Ghostty's defaults), which arrive as Alt+b and Alt+f.
+            KeyCode::Char('b') | KeyCode::Left if alt => self.cursor = self.word_left(),
+            KeyCode::Char('f') | KeyCode::Right if alt => self.cursor = self.word_right(),
+            KeyCode::Char(_) if alt => return Edit::Ignored,
             KeyCode::Char(c) if !ctrl => self.insert(&c.to_string()),
             KeyCode::Backspace if self.cursor > 0 => {
                 let (a, b) = (self.byte_at(self.cursor - 1), self.byte_at(self.cursor));
@@ -180,6 +211,23 @@ mod tests {
         assert_eq!(cursor, (2, 2));
         c.on_key(&KeyEvent::from(KeyCode::Up));
         assert_eq!(c.layout(4).1, (0, 2));
+    }
+
+    #[test]
+    fn option_arrows_move_by_word_and_type_nothing() {
+        let mut c = Composer::default();
+        c.insert("git push --tags");
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+        c.on_key(&alt(KeyCode::Char('b')));
+        assert_eq!(c.cursor, 11);
+        c.on_key(&alt(KeyCode::Left));
+        assert_eq!(c.cursor, 4);
+        c.on_key(&alt(KeyCode::Char('f')));
+        assert_eq!(c.cursor, 8);
+        c.on_key(&alt(KeyCode::Right));
+        assert_eq!(c.cursor, 15);
+        assert!(matches!(c.on_key(&alt(KeyCode::Char('x'))), Edit::Ignored));
+        assert_eq!(c.text, "git push --tags");
     }
 
     #[test]

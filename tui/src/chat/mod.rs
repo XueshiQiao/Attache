@@ -122,6 +122,9 @@ pub struct Page {
     pub origins: Vec<Option<usize>>,
     pub sources: Vec<String>,
     pub view: Option<(u16, u16, usize, u16)>,
+    /// The first line of each of the person's own messages in `rendered`,
+    /// top to bottom, for Alt+Up and Alt+Down.
+    pub prompts: Vec<usize>,
     /// A selection in the conversation, as (line, column) of where it began
     /// and where it is now; lines count from the conversation's top, so it
     /// stays on its text as the page scrolls.
@@ -170,6 +173,7 @@ impl Page {
             origins: Vec::new(),
             sources: Vec::new(),
             view: None,
+            prompts: Vec::new(),
             selection: None,
             selecting: false,
             last_press: None,
