@@ -227,11 +227,15 @@ impl Images {
                         .entry((p.from, p.rows, p.rows_total))
                         .or_insert_with(|| Arc::new(iterm_cut(&r.image, p.from, p.rows, p.rows_total)))
                         .clone();
+                    // `size=` is optional to iTerm2 but required by xterm.js's
+                    // image addon, which drops a picture without it and says
+                    // nothing (attache-web; measured 2026-12-01).
                     let _ = write!(
                         out,
-                        "\x1b7\x1b[{};{}H\x1b]1337;File=inline=1;width={};height={};preserveAspectRatio=0:{}\x07\x1b8",
+                        "\x1b7\x1b[{};{}H\x1b]1337;File=inline=1;size={};width={};height={};preserveAspectRatio=0:{}\x07\x1b8",
                         p.y + 1,
                         p.x + 1,
+                        base64_decoded_len(&cut),
                         p.cols,
                         p.rows,
                         cut
@@ -291,6 +295,12 @@ fn iterm_cut(image: &RgbaImage, from: u16, rows: u16, total: u16) -> String {
     let ch = ((rows as f64 * per_row).round() as u32).clamp(1, h - y);
     let part = image::imageops::crop_imm(image, 0, y, w, ch).to_image();
     crate::outer::base64(&encode_png(&part))
+}
+
+/// The byte count a padded base64 string decodes to.
+fn base64_decoded_len(b64: &str) -> usize {
+    let pad = b64.bytes().rev().take_while(|&b| b == b'=').count();
+    (b64.len() / 4 * 3).saturating_sub(pad)
 }
 
 fn encode_png(image: &RgbaImage) -> Vec<u8> {
@@ -384,6 +394,14 @@ mod tests {
 
     fn at(from: u16, rows: u16) -> Placement {
         Placement { key: "k".into(), x: 4, y: 2, cols: 5, rows, from, rows_total: 10 }
+    }
+
+    #[test]
+    fn base64_decoded_len_matches_the_bytes() {
+        for n in 0..10usize {
+            let bytes = vec![7u8; n];
+            assert_eq!(base64_decoded_len(&crate::outer::base64(&bytes)), n, "length {n}");
+        }
     }
 
     #[test]

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="referrer" content="no-referrer">
+<title>Attaché</title>
+<link rel="stylesheet" href="/assets/xterm.css">
+<style>
+  html, body { margin: 0; height: 100%; background: #1d1f21; overflow: hidden; }
+  #term { position: absolute; inset: 4px; }
+  #notice {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(20, 21, 23, 0.82); color: #e6e6e6;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  }
+  #notice div { max-width: 30em; padding: 1.5em 2em; text-align: center; }
+  #notice button {
+    margin-top: 1em; padding: 0.4em 1.2em; font: inherit; color: inherit;
+    background: #3a3d41; border: 1px solid #55595e; border-radius: 6px; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="term"></div>
+<div id="notice"><div><p id="notice-text"></p><button id="notice-button" type="button">Start again</button></div></div>
+<script src="/assets/xterm.js"></script>
+<script src="/assets/addon-fit.js"></script>
+<script src="/assets/addon-unicode11.js"></script>
+<script src="/assets/addon-image.js"></script>
+<script src="/assets/addon-clipboard.js"></script>
+<script src="/assets/addon-webgl.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>

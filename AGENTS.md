@@ -309,6 +309,16 @@ build — that line is the "restarted" this file's global rule asks for. The
 owner asked for this on 2026-11-29: quitting, retyping the command and
 closing a tab behind a confirmation, after every change, was the cost.
 
+**`attache-web` puts the TUI in a browser, and it is only a byte carrier.**
+Its own crate (`web/`, see `web/README.md`): one `attache-tui` per browser
+tab on a pty, the pty's bytes carried over a WebSocket to xterm.js and back,
+with the terminal size as the one message beside them. It must never grow an
+interface of its own — the page is a terminal and nothing else, so the rule
+against web views is kept in spirit as well as letter, and every feature
+arrives by being in the TUI. It listens on 127.0.0.1 only, behind a Host
+check, an Origin check and a token; reaching it from elsewhere is `ssh -L`'s
+job, not a TLS listener's.
+
 **The app is `Attaché`; everything you type at it is `Attache`.** The accent is
 on the product only — `Attaché.app`, `CFBundleName`, the menu bar, Finder. The
 repository, the source folder, the target, the scheme, the bundle identifier

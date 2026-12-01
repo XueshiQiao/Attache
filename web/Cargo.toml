@@ -1,0 +1,21 @@
+[package]
+name = "attache-web"
+version = "0.1.0"
+edition = "2024"
+description = "The TUI in a browser: attache-tui on a pty, its bytes carried over a WebSocket to xterm.js"
+publish = false
+
+[[bin]]
+name = "attache-web"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+libc = "0.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

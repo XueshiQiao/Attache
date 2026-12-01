@@ -52,11 +52,13 @@ pub fn probe() -> Outer {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     let term_program = env("TERM_PROGRAM");
     let truecolor = matches!(env("COLORTERM").as_str(), "truecolor" | "24bit")
-        || matches!(term_program.as_str(), "ghostty" | "iTerm.app" | "WezTerm" | "vscode")
+        || matches!(term_program.as_str(), "ghostty" | "iTerm.app" | "WezTerm" | "vscode" | "attache-web")
         || env("TERM").contains("ghostty")
         || env("TERM").contains("kitty");
     let kitty = reply.windows(9).any(|w| w == b"_Gi=31;OK");
-    let iterm = term_program == "iTerm.app" || env("LC_TERMINAL") == "iTerm2";
+    // attache-web names itself: xterm.js in a browser cannot be asked, and
+    // its image addon draws iTerm2's OSC 1337 (web/assets/app.js).
+    let iterm = term_program == "iTerm.app" || env("LC_TERMINAL") == "iTerm2" || term_program == "attache-web";
     let graphics = if kitty {
         Graphics::Kitty
     } else if iterm {
