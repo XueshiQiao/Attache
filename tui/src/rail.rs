@@ -516,7 +516,7 @@ impl App {
         lines
     }
 
-    /// Who refreshes the numbers: this TUI (through `aiusage`, while it is
+    /// Who refreshes the numbers: this TUI (through AIUsageKit, while it is
     /// in front) and the Mac app. In the warning colour only when neither
     /// does, because then the times above will not move.
     fn usage_refresher_lines(&self) -> Vec<(String, Style)> {
@@ -542,10 +542,6 @@ impl App {
                     }
                 }
                 true
-            }
-            Some(crate::aiusage::Off::NotInstalled(path)) => {
-                lines.push((format!("this TUI does not refresh them: no {}", path.display()), dim));
-                false
             }
             Some(crate::aiusage::Off::OverSsh) => {
                 lines.push(("this TUI does not refresh them: it runs over SSH".into(), dim));

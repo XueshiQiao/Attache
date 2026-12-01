@@ -81,15 +81,15 @@ written), else lazygit — as this program's child, not a tmux window.
 
 The numbers are AIUsageKit's shared cache, passed on by attache-cli's
 `usage --watch`. The TUI also takes its share of refreshing that cache, as
-every program that shows it is meant to: it runs AIUsageKit's own command,
-`~/.local/bin/aiusage`, once at start, every five minutes while its terminal
-has the focus, and on regaining the focus when the last run is five minutes
-old — never while it is in the background (`aiusage.rs` says why a timer is
-allowed here at all). Whoever ran last, the Mac app or this, the others find
-the cache young and start nothing. Install the command with
-`./install-aiusage.sh`, which builds it at the AIUsageKit revision the Mac
-app pins in `project.yml`. Over SSH the TUI does not ask: such a process
-cannot read the keychain Claude keeps its sign-in in.
+every program that shows it is meant to: through AIUsageKit's Rust crate, in
+its own process, once at start, every five minutes while its terminal has
+the focus, and on regaining the focus when the last ask is five minutes old
+— never while it is in the background (`aiusage.rs` says why a timer is
+allowed here at all). Whoever asked last, the Mac app or this, the others
+find the cache young and start nothing; nothing needs installing. The crate
+is pinned in `Cargo.toml` at the same AIUsageKit revision the Mac app pins
+in `project.yml`, and the two move together. Over SSH the TUI does not ask:
+such a process cannot read the keychain Claude keeps its sign-in in.
 
 Hovering the Usage heading, or a provider's row, says when each provider's
 numbers are from and who is refreshing them.
@@ -217,7 +217,7 @@ Not there yet: attaching files.
 | `sidebar.rs` | the tool on the right: its tabs, and Git (lazygit in an emulator of its own) |
 | `github.rs` | the PRs and Issues tabs: attache-cli's rows as a list, one of them opened as a page |
 | `host.rs` | attache-cli: tags, projects, `usage --watch` |
-| `aiusage.rs` | the TUI's own share of refreshing usage, through `aiusage` |
+| `aiusage.rs` | the TUI's own share of refreshing usage, through AIUsageKit's Rust crate |
 | `cluster.rs` | folds emoji sequences into one cell, as tmux does (below) |
 | `embed.rs` | alacritty_terminal runs `tmux attach` on a pty and keeps its screen; each frame copies that grid into the content half |
 | `control.rs` | one `tmux -C attach -f no-output,ignore-size` client: the rail's lists come from it and every rail click becomes a command on it |

@@ -8,6 +8,10 @@ name = "attache-tui"
 path = "src/main.rs"
 
 [dependencies]
+# Refreshes the AI subscriptions' usage in this process (src/aiusage.rs). The
+# same revision the Mac app pins in project.yml, so both write the shared
+# cache with the same code; move the two together.
+aiusagekit = { git = "https://github.com/XueshiQiao/AIUsageKit.git", rev = "a8eb965033ac30b2d12dc1a7c0d5fbca34f96992" }
 alacritty_terminal = "0.26.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2.191"

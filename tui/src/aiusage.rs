@@ -8,53 +8,49 @@
 //! numbers frozen whenever the app was not running (2026-11-30: Gemini's
 //! 5-hour window shown at 40% for an hour after it reached 100%).
 //!
-//! AIUsageKit is Swift and this is Rust, so the TUI asks through the
-//! package's own command, `aiusage`, which goes through the same cache, lock
-//! and notification (XueshiQiao/AIUsageKit#2 is the Rust version that will
-//! replace it). The answer is not read from here: `aiusage` writes the cache
-//! file, and attache-cli's `usage --watch` already passes every change of
-//! that file on.
+//! The TUI asks through AIUsageKit's Rust crate, in its own process: the same
+//! cache files, the same per-provider lock and the same notification as the
+//! Swift package in the Mac app, so a Mac app and a TUI asking at the same
+//! moment cost one CLI run between them (measured both ways round when the
+//! crate was written, XueshiQiao/AIUsageKit#2). It used to run the package's
+//! `~/.local/bin/aiusage` command; the crate needs nothing installed. The
+//! answer is not read from here: the crate writes the cache file, and
+//! attache-cli's `usage --watch` already passes every change of that file on.
 //!
 //! When it asks — and the reason it asks on a timer at all, which this
 //! project's rules otherwise forbid: the numbers move only by asking, and
 //! nothing tells anyone they moved. So the timer is limited to a person
 //! looking: once at start, every five minutes while the TUI's terminal has
 //! the focus, and on regaining the focus when the last ask is five minutes
-//! old. A TUI in the background starts nothing. Each ask is one `aiusage`
-//! process, plus the providers' CLIs only when the cache is older than
-//! `MAX_AGE`, whoever wrote it.
+//! old. A TUI in the background starts nothing. An ask starts no process at
+//! all when the cache is younger than `MAX_AGE`, whoever wrote it, and only
+//! the providers' own CLIs when it is older.
 
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
-
-use serde_json::Value;
 
 use crate::AppEvent;
 
 /// How often to ask while looked at.
 pub const EVERY: Duration = Duration::from_secs(300);
-/// How young a cache `aiusage` may answer from without asking again: the
-/// Mac app's own figure, so the two take turns rather than both asking.
-const MAX_AGE: &str = "240";
+/// How young a cache may answer without asking again: the Mac app's own
+/// figure, so the two take turns rather than both asking.
+const MAX_AGE: Duration = Duration::from_secs(240);
 /// AIUsageKit's per-provider limit.
-const TIMEOUT: &str = "60";
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub enum Event {
     /// A timer that was started `generation`; older ones are ignored.
     Tick(u64),
     /// An ask ended: per provider, what went wrong (empty when nothing did),
-    /// or why `aiusage` itself could not be run.
+    /// or why the ask itself could not be made.
     Done(Result<Vec<(String, String)>, String>),
 }
 
 /// Why this TUI does not ask, when it does not.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Off {
-    /// No `~/.local/bin/aiusage`.
-    NotInstalled(PathBuf),
     /// Started over SSH: such a process cannot read the login keychain
     /// Claude keeps its sign-in in (XueshiQiao/Attache#39), and a failed ask
     /// is written to the shared cache as a failure with a back-off, which
@@ -62,8 +58,14 @@ pub enum Off {
     OverSsh,
 }
 
+/// One ask of every provider: per provider, what went wrong.
+type Ask = fn() -> Result<Vec<(String, String)>, String>;
+
 pub struct Refresher {
-    path: Result<PathBuf, Off>,
+    off: Option<Off>,
+    /// The real ask, or a stand-in in the tests (which must not start the
+    /// providers' CLIs).
+    ask_fn: Ask,
     focused: bool,
     running: bool,
     generation: u64,
@@ -77,18 +79,8 @@ pub struct Refresher {
 
 impl Refresher {
     pub fn new() -> Self {
-        let path = if std::env::var_os("SSH_CONNECTION").is_some() {
-            Err(Off::OverSsh)
-        } else {
-            match std::env::var_os("HOME") {
-                Some(home) => {
-                    let p = PathBuf::from(home).join(".local/bin/aiusage");
-                    if p.is_file() { Ok(p) } else { Err(Off::NotInstalled(p)) }
-                }
-                None => Err(Off::NotInstalled(PathBuf::from("~/.local/bin/aiusage"))),
-            }
-        };
-        Refresher { path, focused: true, running: false, generation: 0, started: None, armed_for: EVERY, last: None }
+        let off = std::env::var_os("SSH_CONNECTION").is_some().then_some(Off::OverSsh);
+        Refresher { off, ask_fn: ask_aiusagekit, focused: true, running: false, generation: 0, started: None, armed_for: EVERY, last: None }
     }
 
     /// Whether the TUI counts as looked at: the terminal's focus reports,
@@ -99,7 +91,7 @@ impl Refresher {
 
     /// Why this TUI does not ask, or None when it does.
     pub fn off(&self) -> Option<&Off> {
-        self.path.as_ref().err()
+        self.off.as_ref()
     }
 
     /// At start: ask once, and start the timer. The terminal says nothing
@@ -154,7 +146,7 @@ impl Refresher {
     /// period further — switching windows now and then kept the TUI from
     /// ever asking (2026-11-30: no ask from 22:12 to past 22:19, focused).
     fn arm(&mut self, events: &Sender<AppEvent>) {
-        if self.path.is_err() {
+        if self.off.is_some() {
             return;
         }
         let gone = self.started.map_or(EVERY, |t| t.elapsed());
@@ -170,39 +162,31 @@ impl Refresher {
     }
 
     fn ask(&mut self, events: &Sender<AppEvent>) {
-        let Ok(path) = self.path.clone() else { return };
-        if self.running {
+        if self.off.is_some() || self.running {
             return;
         }
         self.running = true;
         self.started = Some(Instant::now());
         let events = events.clone();
+        let ask = self.ask_fn;
         std::thread::spawn(move || {
-            let result = Command::new(&path)
-                .args(["--json", "--max-age", MAX_AGE, "--timeout", TIMEOUT])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map_err(|e| format!("could not run {}: {e}", path.display()))
-                .and_then(|out| failures(&out.stdout));
-            let _ = events.send(AppEvent::AiUsage(Event::Done(result)));
+            let _ = events.send(AppEvent::AiUsage(Event::Done(ask())));
         });
     }
 }
 
-/// `aiusage --json`'s answer: an array with one object per provider, whose
-/// `error` is set when that provider could not be read.
-fn failures(stdout: &[u8]) -> Result<Vec<(String, String)>, String> {
-    let v: Value = serde_json::from_slice(stdout).map_err(|_| "aiusage gave no answer".to_string())?;
-    let list = v.as_array().ok_or_else(|| "aiusage gave no answer".to_string())?;
-    Ok(list
-        .iter()
-        .filter_map(|p| {
-            let error = p.get("error")?.as_str()?;
-            let provider = p.get("provider").and_then(Value::as_str).unwrap_or("?");
-            Some((provider.to_string(), error.to_string()))
-        })
-        .collect())
+/// Every provider at once, through AIUsageKit: from the shared cache when it
+/// is young, from the provider's own CLI otherwise, one process on the Mac at
+/// a time. Per provider, what went wrong.
+fn ask_aiusagekit() -> Result<Vec<(String, String)>, String> {
+    Ok(failures(aiusagekit::fetch_all(&aiusagekit::Provider::ALL, MAX_AGE, TIMEOUT)))
+}
+
+fn failures(results: Vec<(aiusagekit::Provider, Result<aiusagekit::ProviderUsage, aiusagekit::Error>)>) -> Vec<(String, String)> {
+    results
+        .into_iter()
+        .filter_map(|(provider, result)| result.err().map(|e| (provider.raw().to_string(), e.message)))
+        .collect()
 }
 
 fn now() -> i64 {
@@ -215,26 +199,21 @@ mod tests {
 
     #[test]
     fn reads_which_providers_failed() {
-        let out = br#"[
-          {"provider":"antigravity","windows":[],"error":null},
-          {"provider":"claude","windows":[],"error":"No available fetch strategy for claude."},
-          {"provider":"grok","windows":[]}
-        ]"#;
-        assert_eq!(
-            failures(out).unwrap(),
-            vec![("claude".to_string(), "No available fetch strategy for claude.".to_string())]
-        );
-        assert!(failures(b"").is_err());
-        assert!(failures(b"{}").is_err());
+        use aiusagekit::{Error, ErrorKind, Provider};
+        let err = |p, m: &str| Err(Error { provider: p, message: m.to_string(), kind: ErrorKind::Failed });
+        let out = failures(vec![(Provider::Claude, err(Provider::Claude, "claude not found in PATH")), (Provider::Grok, err(Provider::Grok, "x"))]);
+        assert_eq!(out, vec![("claude".to_string(), "claude not found in PATH".to_string()), ("grok".to_string(), "x".to_string())]);
+        assert!(failures(vec![]).is_empty());
     }
 
     #[test]
     fn asks_only_while_looked_at() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut r = Refresher {
-            // A program that exists and prints nothing: the ask runs and
-            // reports "no answer", which is all this test needs.
-            path: Ok(PathBuf::from("/usr/bin/true")),
+            // A stand-in that answers at once: the real ask would start the
+            // providers' CLIs.
+            off: None,
+            ask_fn: || Ok(vec![]),
             focused: true,
             running: false,
             generation: 0,
