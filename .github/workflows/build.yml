@@ -91,7 +91,7 @@ jobs:
           fi
 
       - name: Install build tools
-        run: brew install xcodegen create-dmg
+        run: brew install xcodegen create-dmg go
 
       # A tagged build that is missing any release secret would publish a broken
       # release: an unsigned/un-notarized DMG, or one with no appcast — and the
@@ -138,6 +138,15 @@ jobs:
             [ -s "dist/$d/attache-cli" ] || { echo "::error::cli/dist/$d/attache-cli missing"; exit 1; }
           done
           ./dist/darwin-$(uname -m)/attache-cli version
+
+      # The embedded Tailscale node: TailscaleKit.framework from the pinned
+      # Vendor/libtailscale submodule, both architectures, macOS 14 — the
+      # app target links Vendor/TailscaleKit/TailscaleKit.framework.
+      - name: Build TailscaleKit
+        run: |
+          Scripts/build-tailscalekit.sh
+          archs=$(lipo -archs Vendor/TailscaleKit/TailscaleKit.framework/TailscaleKit)
+          case "$archs" in *arm64*x86_64*|*x86_64*arm64*) ;; *) echo "::error::TailscaleKit is $archs, not universal"; exit 1 ;; esac
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -195,6 +204,8 @@ jobs:
       # built app, so a project.yml that stopped carrying cli/dist fails here.
       - name: Verify the app carries attache-cli
         run: |
+          [ -x "build/Release/$APP_NAME.app/Contents/MacOS/attache-ts-proxy" ] || { echo "::error::the app does not carry attache-ts-proxy"; exit 1; }
+          [ -d "build/Release/$APP_NAME.app/Contents/Frameworks/TailscaleKit.framework" ] || { echo "::error::the app does not embed TailscaleKit"; exit 1; }
           DIST="build/Release/$APP_NAME.app/Contents/Resources/dist"
           want=$(sed -n 's/^version = "\(.*\)"$/\1/p' cli/Cargo.toml | head -1)
           [ "$(cat "$DIST/version.txt" 2>/dev/null)" = "$want" ] || { echo "::error::the app does not carry attache-cli $want"; exit 1; }

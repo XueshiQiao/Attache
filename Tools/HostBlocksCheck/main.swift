@@ -88,13 +88,13 @@ func runAllCases() {
     # The Mac mini downstairs
     [[host]]
     name = "mini"
-    ssh = "joey@192.168.8.68"
+    ssh = "me@192.0.2.10"
     tmux_path = "/opt/homebrew/bin/tmux"
     """ + "\n"
 
     var settings = fresh(real)
     var refused = settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/usr/local/bin/tmux")
+        ("name", "mini"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/usr/local/bin/tmux")
     ))
     expectTrue("edit reports success", refused == nil, refused ?? "")
     check("edit one value in place", disk(), real.replacingOccurrences(
@@ -104,7 +104,7 @@ func runAllCases() {
     // ── A no-op save is byte-identical ──
     settings = fresh(real)
     settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/opt/homebrew/bin/tmux")
+        ("name", "mini"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/opt/homebrew/bin/tmux")
     ))
     check("no-op save is byte-identical", disk(), real)
 
@@ -153,41 +153,41 @@ func runAllCases() {
     // ── Add the first host: with settings above, with no trailing
     //    newline, and with no file at all ──
     settings = fresh("appearance = \"light\"\n")
-    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "joey@mini")))
+    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "me@mini")))
     check("first host appends after a blank", disk(), """
     appearance = "light"
 
     [[host]]
     name = "mini"
-    ssh = "joey@mini"
+    ssh = "me@mini"
     """ + "\n")
 
     settings = fresh("appearance = \"light\"")
-    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "joey@mini")))
+    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "me@mini")))
     check("missing trailing newline is repaired", disk(), """
     appearance = "light"
 
     [[host]]
     name = "mini"
-    ssh = "joey@mini"
+    ssh = "me@mini"
     """ + "\n")
 
     settings = fresh(nil)
-    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "joey@mini")))
+    settings.saveHostBlock(named: nil, fields: fields(("name", "mini"), ("ssh", "me@mini")))
     check("no file yet", disk(), """
     [[host]]
     name = "mini"
-    ssh = "joey@mini"
+    ssh = "me@mini"
     """ + "\n")
 
     // ── Add a second host; the first is untouched to the byte ──
     settings = fresh(real)
-    settings.saveHostBlock(named: nil, fields: fields(("name", "vm"), ("ssh", "joey@vm")))
+    settings.saveHostBlock(named: nil, fields: fields(("name", "vm"), ("ssh", "me@vm")))
     check("second host lands after the first", disk(), real + """
 
     [[host]]
     name = "vm"
-    ssh = "joey@vm"
+    ssh = "me@vm"
     """ + "\n")
 
     // ── Remove: a note below the block survives ──
@@ -284,7 +284,7 @@ func runAllCases() {
     // ── A rename is a value edit on the name line, in place ──
     settings = fresh(real)
     settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini2"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/opt/homebrew/bin/tmux")
+        ("name", "mini2"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/opt/homebrew/bin/tmux")
     ))
     check("rename edits the name line in place", disk(), real.replacingOccurrences(
         of: "name = \"mini\"", with: "name = \"mini2\""
@@ -297,7 +297,7 @@ func runAllCases() {
     settings = fresh(real)
     chmod(directory.path, 0o555)
     refused = settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/nowhere")
+        ("name", "mini"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/nowhere")
     ))
     chmod(directory.path, 0o755)
     expectTrue("failed write is reported", refused?.contains("could not write") == true, refused ?? "nil")
@@ -351,9 +351,9 @@ func runAllCases() {
 
     [[host]]
     name = "vm"
-    ssh = "joey@vm"
+    ssh = "me@vm"
     """ + "\n")
-    refused = settings.saveHostBlock(named: "vm", fields: fields(("name", "mini"), ("ssh", "joey@vm")))
+    refused = settings.saveHostBlock(named: "vm", fields: fields(("name", "mini"), ("ssh", "me@vm")))
     expectTrue("renaming onto a taken name is refused", refused?.contains("already named") == true, refused ?? "nil")
 
     // ── A file that exists but cannot be read stops the edit cold ──
@@ -363,7 +363,7 @@ func runAllCases() {
     _ = settings.hostTables // warm the cache, so staleness is on offer
     chmod(file.path, 0o000)
     refused = settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/nowhere")
+        ("name", "mini"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/nowhere")
     ))
     chmod(file.path, 0o644)
     expectTrue("unreadable file refuses the edit", refused?.contains("could not read") == true, refused ?? "nil")
@@ -389,7 +389,7 @@ func runAllCases() {
     _ = settings.hostTables
     try? FileManager.default.removeItem(at: file)
     refused = settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68")
+        ("name", "mini"), ("ssh", "me@192.0.2.10")
     ))
     expectTrue(
         "edit after deletion is refused, not resurrected",
@@ -421,7 +421,7 @@ func runAllCases() {
 
     [[host]]
     name = "old-machine"
-    ssh = "joey@old"
+    ssh = "me@old"
     """ + "\n"
 
     settings = fresh(nil, legacy: legacyContent)
@@ -472,19 +472,19 @@ func runAllCases() {
         settings.hostTables.isEmpty, "\(settings.hostTables)"
     )
     refused = settings.saveHostBlock(named: nil, fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68")
+        ("name", "mini"), ("ssh", "me@192.0.2.10")
     ))
     expectTrue("re-adding a deleted file's name succeeds", refused == nil, refused ?? "")
     check("the re-added host is the whole new file", disk(), """
     [[host]]
     name = "mini"
-    ssh = "joey@192.168.8.68"
+    ssh = "me@192.0.2.10"
     """ + "\n")
 
     // ── A top-level write after a host edit lands at the top level ──
     settings = fresh(real)
     settings.saveHostBlock(named: "mini", fields: fields(
-        ("name", "mini"), ("ssh", "joey@192.168.8.68"), ("tmux_path", "/opt/homebrew/bin/tmux")
+        ("name", "mini"), ("ssh", "me@192.0.2.10"), ("tmux_path", "/opt/homebrew/bin/tmux")
     ))
     settings.set("dark", forKey: "appearance")
     check("top-level set stays out of the blocks", disk(), real.replacingOccurrences(
@@ -493,7 +493,7 @@ func runAllCases() {
 
     // ── The parsed tables agree with the disk right after a write ──
     settings = fresh(real)
-    settings.saveHostBlock(named: nil, fields: fields(("name", "vm"), ("ssh", "joey@vm")))
+    settings.saveHostBlock(named: nil, fields: fields(("name", "vm"), ("ssh", "me@vm")))
     let tables = settings.hostTables
     expectTrue(
         "parsed tables agree after write",
@@ -511,6 +511,42 @@ func runAllCases() {
         settings.hostTables.first?["git_tool_command"] == "lazygit --path \"x\"",
         "\(settings.hostTables)"
     )
+
+    // ── The embedded-Tailscale switch is a TOML boolean, written bare ──
+    // The editor hands every value over as text; `tailscale = true` coming
+    // back as `"true"` would be the flattening the raw-carry contract forbids.
+    let tsBase = """
+    [[host]]
+    name = "home"
+    ssh = "home"
+    """ + "\n"
+    var ts = fresh(tsBase)
+    var tsRefused = ts.saveHostBlock(named: "home", fields: fields(("name", "home"), ("ssh", "home"), ("tailscale", "true")))
+    expectTrue("tailscale on reports success", tsRefused == nil, tsRefused ?? "")
+    check("tailscale on is appended bare", disk(), tsBase + "tailscale = true\n")
+
+    let tsHand = """
+    [[host]]
+    name = "home"
+    ssh = "home"
+    tailscale = true   # no Tailscale app on the laptop
+    """ + "\n"
+    ts = fresh(tsHand)
+    tsRefused = ts.saveHostBlock(named: "home", fields: fields(("name", "home"), ("ssh", "home"), ("tailscale", "true")))
+    expectTrue("tailscale unchanged reports success", tsRefused == nil, tsRefused ?? "")
+    check("tailscale unchanged keeps the hand-written line and its comment", disk(), tsHand)
+
+    ts = fresh(tsHand)
+    tsRefused = ts.saveHostBlock(named: "home", fields: fields(("name", "home"), ("ssh", "home")))
+    expectTrue("tailscale off reports success", tsRefused == nil, tsRefused ?? "")
+    check("tailscale off removes the line and nothing else", disk(), tsBase)
+
+    ts = fresh("")
+    tsRefused = ts.saveHostBlock(named: nil, fields: fields(("name", "new"), ("ssh", "new"), ("tailscale", "true")))
+    expectTrue("new host with tailscale reports success", tsRefused == nil, tsRefused ?? "")
+    expectTrue("a new block writes tailscale bare", disk().contains("tailscale = true\n") && !disk().contains("\"true\""), disk())
+    expectTrue("the parsed table reads it back as true",
+               SettingsFile().hostTables.first { $0["name"] == "new" }?["tailscale"] == "true")
 
     try? FileManager.default.removeItem(at: directory)
     print(failures == 0 ? "\(cases) cases, all pass" : "\(failures) of \(cases) cases FAILED")

@@ -8,6 +8,10 @@
 import AppKit
 
 MainActor.assumeIsolated {
+    // Before anything else runs: see the function for why it may exec.
+    if AppSettings.embeddedTailscale {
+        EmbeddedTailscale.dropKeyLogFileAndReexecIfNeeded()
+    }
     let delegate = AppDelegate()
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)

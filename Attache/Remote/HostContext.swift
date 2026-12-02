@@ -49,7 +49,7 @@ final class HostContext {
     let config: HostConfig?
     /// This machine's repositories, resolved and read on this machine. One
     /// service per host because both are caches over one file system, and
-    /// paths collide across machines by design — `/Users/joey` exists
+    /// paths collide across machines by design — `/Users/me` exists
     /// everywhere.
     let gitStatus: GitStatusService
     /// Prompt-cache estimates for this machine's transcripts, read the same
@@ -130,7 +130,9 @@ final class HostContext {
         let target = SSHTarget(
             destination: config.destination,
             sshPath: sshPath,
-            controlPath: Self.controlPath(destination: config.destination)
+            controlPath: Self.controlPath(destination: config.destination,
+                                          viaTailscale: config.viaTailscale),
+            proxyCommand: config.viaTailscale ? EmbeddedTailscale.proxyCommand : nil
         )
         let transport = TmuxTransport(
             kind: .ssh(target), tmuxPath: config.tmuxPath, socket: config.socket
@@ -194,21 +196,25 @@ final class HostContext {
     /// an ssh destination), so it is filesystem-safe verbatim; only a
     /// pathological length falls back to a digest, because `sun_path` caps at
     /// 104 bytes on macOS.
-    static func controlPath(destination: String) -> String {
+    ///
+    /// A host reached through the embedded Tailscale node gets a master of
+    /// its own (`+ts`): turning the switch on or off must not leave the host
+    /// riding a master that was opened the other way.
+    static func controlPath(destination: String, viaTailscale: Bool = false) -> String {
         let directory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/attache/ssh", isDirectory: true)
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
-        var name = destination
+        var name = viaTailscale ? destination + "+ts" : destination
         if directory.path.utf8.count + 1 + name.utf8.count > 96 {
             // Stable, collision-resistant enough for socket naming, and with
             // a readable prefix so the directory stays diagnosable.
             let digest = destination.utf8.reduce(into: UInt64(1_099_511_628_211)) {
                 $0 = ($0 ^ UInt64($1)) &* 1_099_511_628_211
             }
-            name = String(name.prefix(24)) + "-" + String(digest, radix: 16)
+            name = String(name.prefix(24)) + "-" + String(digest, radix: 16) + (viaTailscale ? "+ts" : "")
         }
         return directory.appendingPathComponent(name).path
     }

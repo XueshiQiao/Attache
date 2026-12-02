@@ -67,6 +67,7 @@ enum AppSettings {
         static let tmuxSocket             = "tmux_socket"
         static let sshPath                = "ssh_path"
         static let paneCards              = "pane_cards"
+        static let embeddedTailscale      = "embedded_tailscale"
     }
 
     /// The old `UserDefaults` name for each key, for the migration and nothing
@@ -621,6 +622,14 @@ enum AppSettings {
     /// option is seen by every client. A plain `tmux attach` to the same
     /// window shows blank dividers too while this is on. Turning it off puts
     /// tmux's own lines back on those windows.
+    /// Whether the app runs its own Tailscale node at launch, for hosts with
+    /// `tailscale = true` (docs/embedded-tailscale.md). The login itself is
+    /// tsnet's state under ~/.local/state/attache/tailscale, not a setting.
+    static var embeddedTailscale: Bool {
+        get { store.object(forKey: Key.embeddedTailscale) as? Bool ?? false }
+        set { store.set(newValue, forKey: Key.embeddedTailscale) }
+    }
+
     static var paneCards: Bool {
         get { store.object(forKey: Key.paneCards) as? Bool ?? false }
         set { store.set(newValue, forKey: Key.paneCards) }

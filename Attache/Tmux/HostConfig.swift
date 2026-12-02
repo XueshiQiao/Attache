@@ -11,12 +11,14 @@ import Foundation
 /// ```toml
 /// [[host]]
 /// name = "mini"                        # what the rail calls it
-/// ssh = "me@192.168.1.20"            # an ~/.ssh/config alias, or user@host
+/// ssh = "me@192.0.2.10"            # an ~/.ssh/config alias, or user@host
 /// tmux_path = "/opt/homebrew/bin/tmux" # optional; default "tmux", which a
 ///                                      # non-interactive shell often lacks
 /// tmux_socket = ""                     # optional; same syntax as the global
 /// git_tool_command = "lazygit"         # optional; runs on the host
 /// remote_open_command = ""             # optional; %h = host, %p = path
+/// tailscale = true                     # optional; reach it through the
+///                                      # app's embedded Tailscale node
 /// ```
 ///
 /// Validation follows `TmuxSocket.parse`'s reasoning: refuse rather than
@@ -38,6 +40,13 @@ nonisolated struct HostConfig: Equatable {
     /// remote path — both already shell-quoted when substituted. Empty means
     /// "probe for a `code` CLI, else say there is nothing configured".
     let remoteOpenCommand: String?
+    /// Reach this host through the app's embedded Tailscale node: ssh gets a
+    /// `ProxyCommand` that hands the connection to that node, so a Mac with
+    /// no Tailscale of its own, on any network, still gets there. A switch
+    /// per host rather than a rule on the address, because a command-line
+    /// `ProxyCommand` overrides a `ProxyJump` the person's ssh config gives
+    /// that host.
+    var viaTailscale = false
 
     enum ParseResult: Equatable {
         case host(HostConfig)
@@ -87,6 +96,13 @@ nonisolated struct HostConfig: Equatable {
             socket = parsed
         }
 
+        let viaTailscale: Bool
+        switch fields["tailscale"]?.trimmingCharacters(in: .whitespaces) ?? "" {
+        case "true": viaTailscale = true
+        case "false", "": viaTailscale = false
+        default: return .invalid(reason: "(\"\(name)\") has a tailscale value that is not true or false")
+        }
+
         func optional(_ key: String) -> String? {
             let value = fields[key]?.trimmingCharacters(in: .whitespaces) ?? ""
             return value.isEmpty ? nil : value
@@ -98,7 +114,8 @@ nonisolated struct HostConfig: Equatable {
             tmuxPath: tmuxPath.isEmpty ? "tmux" : tmuxPath,
             socket: socket,
             gitToolCommand: optional("git_tool_command"),
-            remoteOpenCommand: optional("remote_open_command")
+            remoteOpenCommand: optional("remote_open_command"),
+            viaTailscale: viaTailscale
         ))
     }
 

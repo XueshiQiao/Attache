@@ -17,6 +17,8 @@ nonisolated struct HostDraft: Equatable {
     var tmuxSocket = ""
     var gitToolCommand = ""
     var remoteOpenCommand = ""
+    /// Reach this host through the app's embedded Tailscale node.
+    var viaTailscale = false
 
     init() {}
 
@@ -33,6 +35,7 @@ nonisolated struct HostDraft: Equatable {
         tmuxSocket = read("tmux_socket")
         gitToolCommand = read("git_tool_command")
         remoteOpenCommand = read("remote_open_command")
+        viaTailscale = read("tailscale") == "true"
     }
 
     /// The managed fields with values, in the order a fresh block lists them.
@@ -41,6 +44,9 @@ nonisolated struct HostDraft: Equatable {
             ("name", name), ("ssh", ssh), ("tmux_path", tmuxPath),
             ("tmux_socket", tmuxSocket), ("git_tool_command", gitToolCommand),
             ("remote_open_command", remoteOpenCommand),
+            // Off writes nothing: an absent key is the default, and the
+            // writer drops a managed line whose value is not handed over.
+            ("tailscale", viaTailscale ? "true" : ""),
         ]
         .map { (key: $0.0, value: $0.1.trimmingCharacters(in: .whitespaces)) }
         .filter { !$0.value.isEmpty }

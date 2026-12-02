@@ -77,7 +77,9 @@ enum HostProbe {
         let target = SSHTarget(
             destination: config.destination,
             sshPath: sshPath,
-            controlPath: HostContext.controlPath(destination: config.destination)
+            controlPath: HostContext.controlPath(destination: config.destination,
+                                                 viaTailscale: config.viaTailscale),
+            proxyCommand: config.viaTailscale ? EmbeddedTailscale.proxyCommand : nil
         )
         let transport = TmuxTransport(
             kind: .ssh(target), tmuxPath: config.tmuxPath, socket: config.socket

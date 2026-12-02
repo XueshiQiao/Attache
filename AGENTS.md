@@ -193,6 +193,20 @@ off, a message pasted into a picker ends with an Enter that chooses — and the
 owner ruled every path to that a severe bug. Do not add a `send-keys` to an
 agent pane anywhere else.
 
+**The app can be on the tailnet by itself, and ssh reaches that through a
+ProxyCommand.** For a Mac with no Tailscale of its own, `EmbeddedTailscale`
+runs a tsnet node in the app (TailscaleKit, the official Swift package, from
+the `Vendor/libtailscale` submodule) when Settings → Tailscale is on. A host
+whose `[[host]]` block says `tailscale = true` gets
+`-o ProxyCommand=attache-ts-proxy <socket> %h %p` on its ssh command lines
+— never in `~/.ssh/config` — and that helper hands the connection to the
+node through `TailscaleBridge`'s Unix socket. The node is not ephemeral (an
+ephemeral one lost its login within minutes), the auth key is used once and
+kept nowhere, and the bridge hedges a dial that hangs, which the first one
+after the node comes up did on the real tailnet.
+[docs/embedded-tailscale.md](docs/embedded-tailscale.md) has the design and
+every measurement, including why `SSLKEYLOGFILE` costs a re-exec.
+
 `Attache/Tmux/` and `Attache/Agents/` have no AppKit imports and should stay
 that way. `Attache/UI/` is the only place that touches views.
 
@@ -345,6 +359,13 @@ can neither spawn tmux nor reach its socket under `/private/tmp/tmux-<uid>/`.
 
 `libghostty-spm` is a submodule pinned to a known-good commit. After cloning:
 `git submodule update --init --recursive`.
+
+`Vendor/libtailscale` is the other submodule, and the app links what
+`Scripts/build-tailscalekit.sh` builds from it into `Vendor/TailscaleKit/`
+(gitignored): run that script before the first build, like
+`cli/build-all.sh`. It needs Go (`brew install go`), builds both
+architectures for macOS 14 — upstream's own `make macos` builds neither —
+and does nothing when the submodule and the script are unchanged.
 
 **`project.yml` is the project; `Attache.xcodeproj` is a build artifact.**
 It is gitignored and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
@@ -652,6 +673,24 @@ swiftc -O -o /tmp/attachecliccheck Attache/Agents/AttacheCliProtocol.swift \
   Attache/Tmux/TmuxTransport.swift Attache/Tmux/TmuxSocket.swift \
   Attache/Tmux/PipeRead.swift Tools/AttacheCliCheck/main.swift
 /tmp/attachecliccheck
+```
+
+**The embedded Tailscale node has one, and it runs the app's own files against
+a tailnet that exists only on this Mac.** `Tools/TailscaleCheck/run.sh`
+compiles `EmbeddedTailscale` and `TailscaleBridge` as they ship, with
+`attache-ts-proxy` beside them, and drives real `/usr/bin/ssh` through them
+against libtailscale's `tstestcontrol` (control, DERP and STUN on 127.0.0.1,
+no auth key), a stand-in host node and a throwaway loopback sshd with its own
+keys — nothing on the real tailnet, nothing in `~/.ssh`. Run it after
+touching `Attache/Tailscale/` or `TailscaleProxy/`. `--real` runs the same
+checks on the owner's tailnet with a saved test identity, and is the only
+way to see the first-dial hang and the `SSLKEYLOGFILE` case, because the
+local control has neither TLS nor a cached netmap. Each rebuild of its
+unsigned binaries makes macOS ask about incoming connections again; Deny is
+fine.
+
+```sh
+Tools/TailscaleCheck/run.sh
 ```
 
 **`PipeRead` has one, and what it protects is a single line whose absence

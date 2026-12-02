@@ -230,6 +230,60 @@ check("master argv carries keepalives and no command",
               "-o", "ServerAliveCountMax=2",
               "--", "devbox"])
 
+// MARK: - ProxyCommand (hosts reached through the embedded Tailscale node)
+
+do {
+    var proxied = target
+    proxied.proxyCommand = "/x/helper /x/sock %h %p"
+    let proxiedTransport = TmuxTransport(kind: .ssh(proxied), tmuxPath: "tmux", socket: .standard)
+    check("proxy: master argv carries the ProxyCommand once",
+          proxied.masterArgv.filter { $0 == "ProxyCommand=/x/helper /x/sock %h %p" }.count == 1
+          && proxied.masterArgv.firstIndex(of: "--")! > proxied.masterArgv.firstIndex(of: "ProxyCommand=/x/helper /x/sock %h %p")!)
+    let data = proxiedTransport.controlAttachArgv(sessionID: "$7")
+    check("proxy: data argv carries it too, before the destination",
+          data.filter { $0 == "ProxyCommand=/x/helper /x/sock %h %p" }.count == 1
+          && data.firstIndex(of: "--")! > data.firstIndex(of: "ProxyCommand=/x/helper /x/sock %h %p")!)
+    check("proxy: the proxied host waits longer for the banner (node bring-up + first handshake)",
+          proxied.masterArgv.contains("ConnectTimeout=45") && data.contains("ConnectTimeout=30"))
+    check("proxy: a host without it gets none",
+          !target.masterArgv.contains { $0.hasPrefix("ProxyCommand=") }
+          && !ssh.controlAttachArgv(sessionID: "$7").contains { $0.hasPrefix("ProxyCommand=") })
+}
+
+// ssh's own handling of the value, done the way ssh does it: `%%` → `%`,
+// `%h` → the HostName, `%p` → the port, then `exec <value>` through a shell.
+// The helper and the socket live under paths with a space, an accent, a `%`
+// and a single quote — the bundle path is `Attaché.app` and the rest is
+// whatever a home directory is called.
+do {
+    let helper = writeExecutable("prox y/Attaché 100%'s/attache-ts-proxy", """
+    #!/bin/sh
+    for a in "$@"; do printf '%s\\0' "$a"; done
+    """)
+    let socketPath = workDir.appendingPathComponent("st ate/50%'s/proxy.sock").path
+    let value = SSHTarget.proxyCommand(helperPath: helper, socketPath: socketPath)
+    func sshExpand(_ value: String, host: String, port: String) -> String {
+        var out = ""
+        var chars = Array(value)[...]
+        while let c = chars.popFirst() {
+            guard c == "%", let next = chars.popFirst() else { out.append(c); continue }
+            switch next {
+            case "%": out.append("%")
+            case "h": out += host
+            case "p": out += port
+            default: out += "<bad %\(next)>"
+            }
+        }
+        return out
+    }
+    let expanded = sshExpand(value, host: "mini.example.ts.net", port: "22")
+    check("proxy: no stray % token survives ssh's expansion", !expanded.contains("<bad"), expanded)
+    let out = runShellLine("exec " + expanded)
+    check("proxy: the helper gets the socket, the host and the port as three words",
+          out.status == 0 && out.words == [socketPath, "mini.example.ts.net", "22"],
+          "got \(out.words) status \(out.status)")
+}
+
 // MARK: - End to end: one shell layer (Process → fake ssh → remote sh)
 
 // The transport's remote tmux path is the dump stand-in, so what the "remote
@@ -332,14 +386,14 @@ func refusalReason(_ fields: [String: String]) -> String? {
 
 do {
     let host = parsedHost([
-        "name": "mini", "ssh": "me@192.168.1.20",
+        "name": "mini", "ssh": "me@192.0.2.10",
         "tmux_path": "/opt/homebrew/bin/tmux", "tmux_socket": "work",
         "git_tool_command": "lazygit", "remote_open_command": "code --remote ssh-remote+%h %p",
         "future_key_this_build_does_not_know": "kept elsewhere, ignored here",
     ])
     check("host: full block parses", host != nil)
     check("host: fields land", host?.name == "mini"
-          && host?.destination == "me@192.168.1.20"
+          && host?.destination == "me@192.0.2.10"
           && host?.tmuxPath == "/opt/homebrew/bin/tmux"
           && host?.socket == TmuxSocket.parse("work").socketValue
           && host?.gitToolCommand == "lazygit"
@@ -351,6 +405,13 @@ do {
           host?.tmuxPath == "tmux" && host?.socket == .standard
           && host?.gitToolCommand == nil && host?.remoteOpenCommand == nil)
 }
+check("host: tailscale = true turns the switch on",
+      parsedHost(["name": "m", "ssh": "m", "tailscale": "true"])?.viaTailscale == true)
+check("host: tailscale false or absent leaves it off",
+      parsedHost(["name": "m", "ssh": "m", "tailscale": "false"])?.viaTailscale == false
+      && parsedHost(["name": "m", "ssh": "m"])?.viaTailscale == false)
+check("host: tailscale with any other value refused",
+      refusalReason(["name": "m", "ssh": "m", "tailscale": "yes"]) != nil)
 check("host: no name refused", refusalReason(["ssh": "devbox"]) == "has no name")
 check("host: no ssh refused", refusalReason(["name": "x"]) != nil)
 check("host: reserved name refused", refusalReason(["name": "Local", "ssh": "devbox"]) != nil)

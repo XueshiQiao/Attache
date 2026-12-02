@@ -1,3 +1,6 @@
 [submodule "Vendor/libghostty-spm"]
 	path = Vendor/libghostty-spm
 	url = https://github.com/egoist-labs/libghostty-spm.git
+[submodule "Vendor/libtailscale"]
+	path = Vendor/libtailscale
+	url = https://github.com/tailscale/libtailscale

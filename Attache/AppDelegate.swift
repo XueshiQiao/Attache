@@ -91,6 +91,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             DiagnosticsCenter.shared.commandSent(text, session: session)
         }
         ActivationProbe.shared.start()
+        // Before any host connects: a host with `tailscale = true` has its
+        // ssh hand the connection to this node, and the bridge holds such a
+        // connection until the node is up rather than failing it.
+        if AppSettings.embeddedTailscale {
+            EmbeddedTailscale.shared.start()
+        }
 
         // A previous run that died without tearing down leaves its control
         // clients attached and unread, and tmux buffers for an attached

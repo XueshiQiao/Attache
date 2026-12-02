@@ -30,14 +30,44 @@ nonisolated struct SSHTarget: Equatable {
     /// The master's socket path, `%C`-based: macOS caps `sun_path` at 104
     /// bytes and `%C` is a fixed-length hash of host, port and user.
     let controlPath: String
+    /// The `ProxyCommand` for a host reached through the app's embedded
+    /// Tailscale node (`EmbeddedTailscale.proxyCommand`), nil for every
+    /// other host. It rides on the command line only — the person's
+    /// `~/.ssh/config` is never edited — and on data connections as well as
+    /// the master, so a data connection that finds no master to ride and
+    /// connects on its own still goes the same way.
+    var proxyCommand: String? = nil
+
+    /// The `ProxyCommand` value that runs `helperPath <socketPath> %h %p`.
+    /// ssh expands `%` tokens across the whole value and then runs it as
+    /// `exec <value>` through the person's shell, so each path is quoted for
+    /// that shell and its own `%` doubled. `TransportCheck` runs the result
+    /// the way ssh does.
+    static func proxyCommand(helperPath: String, socketPath: String) -> String {
+        func word(_ path: String) -> String {
+            TmuxTransport.shellQuote(path.replacingOccurrences(of: "%", with: "%%"))
+        }
+        return "\(word(helperPath)) \(word(socketPath)) %h %p"
+    }
+
+    // ConnectTimeout runs from the moment ssh starts until the server's
+    // banner, and through the embedded node that span holds the node coming
+    // up (the bridge waits for it) and the first WireGuard handshake with the
+    // host, over DERP until a direct path is found. Measured 2026-12-02 on
+    // the real tailnet: the first connection after the node came up missed
+    // the banner inside 5 s, twice. The proxied timeouts cover the bridge's
+    // own 45 s wait for the node.
+    private var proxyOptions: [String] {
+        proxyCommand.map { ["-o", "ProxyCommand=\($0)"] } ?? []
+    }
 
     /// Flags for every connection that carries data rather than auth.
     var dataOptions: [String] {
-        [
+        proxyOptions + [
             "-o", "BatchMode=yes",
             "-o", "ControlMaster=no",
             "-o", "ControlPath=\(controlPath)",
-            "-o", "ConnectTimeout=5",
+            "-o", "ConnectTimeout=\(proxyCommand == nil ? 5 : 30)",
         ]
     }
 
@@ -48,10 +78,11 @@ nonisolated struct SSHTarget: Equatable {
     var masterArgv: [String] {
         [
             sshPath, "-N", "-T",
+        ] + proxyOptions + [
             "-o", "BatchMode=yes",
             "-o", "ControlMaster=yes",
             "-o", "ControlPath=\(controlPath)",
-            "-o", "ConnectTimeout=10",
+            "-o", "ConnectTimeout=\(proxyCommand == nil ? 10 : 45)",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=2",
             "--", destination,

@@ -32,3 +32,6 @@ appcast.xml
 sparkle_private*.key
 *_eddsa*.key
 dsa_priv.pem
+
+# Built from Vendor/libtailscale by Scripts/build-tailscalekit.sh.
+Vendor/TailscaleKit/

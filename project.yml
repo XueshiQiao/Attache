@@ -43,6 +43,7 @@ schemes:
       targets:
         Attache: all
         attache-agent-hub: all
+        attache-ts-proxy: all
         # `[test]` is buildForTesting and nothing else, so `xcodebuild build`
         # does not drag the test bundle in — only `build-for-testing` and `test`
         # do. This is what the hand-maintained scheme had.
@@ -113,6 +114,19 @@ targets:
       - package: Aptabase
         product: Aptabase
       - target: attache-agent-hub
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+      # The embedded Tailscale node (docs/embedded-tailscale.md). Built from
+      # the Vendor/libtailscale submodule by Scripts/build-tailscalekit.sh,
+      # which must run before the first build, like cli/build-all.sh.
+      - framework: Vendor/TailscaleKit/TailscaleKit.framework
+        embed: true
+        codeSign: true
+      # ssh's ProxyCommand for hosts reached through that node; found beside
+      # the app's executable (EmbeddedTailscale.helperPath).
+      - target: attache-ts-proxy
         embed: true
         codeSign: true
         copy:
@@ -221,6 +235,19 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: 584KQTRF3B
 
+  attache-ts-proxy:
+    type: tool
+    platform: macOS
+    sources:
+      - path: TailscaleProxy
+        type: syncedFolder
+    settings:
+      base:
+        PRODUCT_NAME: attache-ts-proxy
+        SWIFT_VERSION: "5.0"
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: 584KQTRF3B
   AttacheUITests:
     type: bundle.ui-testing
     platform: macOS

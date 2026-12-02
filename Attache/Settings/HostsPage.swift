@@ -190,6 +190,17 @@ struct HostsPage: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
+                    Toggle("Connect through Attaché's Tailscale", isOn: $draft.viaTailscale)
+                        .accessibilityIdentifier("host.viaTailscale")
+                    Text(
+                        "For a host on your tailnet when this Mac has no Tailscale of its own. "
+                            + "Turn on Attaché's Tailscale in Settings → Tailscale first. "
+                            + "This overrides a ProxyJump your ssh config gives this host."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
                     TextField(
                         "tmux path", text: $draft.tmuxPath,
                         prompt: Text("found automatically")

@@ -362,7 +362,13 @@ final class SettingsFile {
                 // `HostConfig.parse`'s question, and an older build holding a
                 // newer file must carry the ones it does not know rather than
                 // flatten them away.
-                pendingHost?[key] = (value as? String) ?? String(describing: value)
+                // A TOML boolean is an NSNumber here, which String(describing:)
+                // spells "1"; `tailscale = true` has to read back as "true".
+                if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+                    pendingHost?[key] = number.boolValue ? "true" : "false"
+                } else {
+                    pendingHost?[key] = (value as? String) ?? String(describing: value)
+                }
             } else if !insideForeignTable {
                 values[key] = value
             }
@@ -474,7 +480,18 @@ final class SettingsFile {
     /// comment through an edit of the value beside them.
     static let hostManagedKeys = [
         "name", "ssh", "tmux_path", "tmux_socket", "git_tool_command", "remote_open_command",
+        "tailscale",
     ]
+
+    /// Managed keys whose value is a TOML boolean. The editor hands every
+    /// value over as text, and `encode` would quote it, so `tailscale = true`
+    /// written by hand would come back from an edit as `"true"`.
+    static let hostBooleanKeys: Set<String> = ["tailscale"]
+
+    private static func encodeHostValue(_ value: String, forKey key: String) -> String {
+        if hostBooleanKeys.contains(key), value == "true" || value == "false" { return value }
+        return encode(value)
+    }
 
     /// The host editor's read of the file, for the caller about to validate
     /// against `hostTables`: same semantics as the mutations themselves —
@@ -596,19 +613,19 @@ final class SettingsFile {
                         // odd spacing, inline comment and all.
                         rebuilt.append(raw)
                     } else {
-                        rebuilt.append(Self.replacingValueSpan(in: raw, with: Self.encode(value)))
+                        rebuilt.append(Self.replacingValueSpan(in: raw, with: Self.encodeHostValue(value, forKey: key)))
                     }
                 } else {
                     rebuilt.append(raw)
                 }
             }
             for (key, value) in fields where !written.contains(key) {
-                rebuilt.append("\(key) = \(Self.encode(value))")
+                rebuilt.append("\(key) = \(Self.encodeHostValue(value, forKey: key))")
             }
             lines.replaceSubrange((block.header + 1) ..< block.end, with: rebuilt)
         } else {
             var block = ["[[host]]"]
-            for (key, value) in fields { block.append("\(key) = \(Self.encode(value))") }
+            for (key, value) in fields { block.append("\(key) = \(Self.encodeHostValue(value, forKey: key))") }
             // After the last existing block, else at the end of the file —
             // in front of the final empty element that carries the trailing
             // newline, not behind it.
