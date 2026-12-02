@@ -82,6 +82,9 @@ final class HostContext {
     /// server of a host the rail no longer lists — two live connections for
     /// one machine, one of them invisible.
     private(set) var retired = false
+    /// Set once this context has gone looking for tmux itself; see
+    /// `discoverTmuxPath`.
+    private var lookedForTmux = false
 
     /// False until `start()`. The other half of sharing a pre-flight: its
     /// `addObserver` delivers the *current* state at registration, so a
@@ -435,6 +438,39 @@ final class HostContext {
         }
     }
 
+    /// A host saved with no tmux path — because the Apply that should have
+    /// found one could not reach the machine yet (the first connection was
+    /// still stopped at a host key, say) — runs bare `tmux`, which a
+    /// non-interactive shell rarely finds. Rather than leave it down for
+    /// good, look once, as Apply would have, and write what is found into
+    /// its `[[host]]` block; saving rebuilds this host with it. Returns
+    /// whether a look was started.
+    private func discoverTmuxPath(after problem: String) -> Bool {
+        guard !isLocal, !lookedForTmux, let config, let ssh = transport.ssh,
+              problem.localizedCaseInsensitiveContains("not found"),
+              var saved = AppSettings.hostDrafts.first(where: { $0.name == config.name }),
+              saved.tmuxPath.trimmingCharacters(in: .whitespaces).isEmpty
+        else { return false }
+        lookedForTmux = true
+        TmuxLog.lifecycle("tmux not found at bare \"tmux\" — looking for it", session: config.name)
+        HostProbe.run(config: config, sshPath: ssh.sshPath, discoverPath: true) { [weak self] outcome in
+            guard let self, !self.retired else { return }
+            if case .connected(_, let foundAt?, _) = outcome {
+                saved.tmuxPath = foundAt
+                if AppSettings.saveHost(saved, replacingName: config.name) == nil {
+                    TmuxLog.lifecycle("found tmux at \(foundAt); saved to the host block", session: config.name)
+                    return
+                }
+            }
+            self.state = .down(
+                "tmux did not answer at \"\(self.transport.tmuxPath)\" on \(self.displayName), and Attaché"
+                    + " could not find it there either — \(outcome.message). Set tmux path for this host"
+                    + " on the Hosts page."
+            )
+        }
+        return true
+    }
+
     private func probeAnswered(
         generation: Int, status: Int32, version: String, problem: String,
         fromServer: TmuxVersion?, binaryText: String?, serverText: String?,
@@ -455,6 +491,7 @@ final class HostContext {
               let parsed = fromServer ?? TmuxVersion.parse(version) ?? TmuxVersion.unnumbered(version)
         else {
             let path = transport.tmuxPath
+            if discoverTmuxPath(after: problem) { return }
             if isLocal {
                 // The rail draws no host tier for a lone local machine, so
                 // this state has nowhere to be seen there — say it loudly.

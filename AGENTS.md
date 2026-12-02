@@ -693,6 +693,26 @@ fine.
 Tools/TailscaleCheck/run.sh
 ```
 
+**A new host's first connection has one, and it runs real ssh into a sshd
+that has never seen this Mac.** `HostSetup` reads ssh's own words for the
+three things a first connection stops at — an unknown host key, a changed
+one, a key the machine does not accept yet — and clears each with one
+action (trust the fingerprint, make a key, add it with a password or a line
+to paste); `HostSetupPanel` puts that step under Test Connection and on a
+host that is down for one of them. A changed key is never offered as a
+trust. `run.sh` uses a throwaway loopback sshd with its own keys and a
+scratch ssh config, so nothing in `~/.ssh` is read or written; `remote.sh
+<other Mac>` runs the same steps from a second Mac over the real path, through
+the Attaché running there and its embedded Tailscale, with scratch files on
+that side too. Neither can type the real account password, so the password
+route is proved only as far as ssh asking `SSH_ASKPASS` and the wrong
+password coming back as a sentence. Run after touching `HostSetup`:
+
+```sh
+Tools/HostSetupCheck/run.sh
+Tools/HostSetupCheck/remote.sh <ssh name of another Mac>   # optional
+```
+
 **`PipeRead` has one, and what it protects is a single line whose absence
 costs whole cores.** `readUntilEOF` is how every pipe in this app is read, and
 it exists rather than `readabilityHandler` because the raw API keeps firing

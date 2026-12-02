@@ -25,6 +25,9 @@ struct AddServerSheet: View {
     /// The probe writing its discovered tmux path into the draft, told
     /// apart from the person typing — same rule as the Hosts page.
     @State private var fillingFromProbe = false
+    /// Set once Add & Connect found a first-connection step in the way:
+    /// the step is on screen, and pressing again saves without asking.
+    @State private var addAnyway = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -45,10 +48,28 @@ struct AddServerSheet: View {
                 }
                 GridRow {
                     Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                    Text("Key-based login must already work — there is nowhere to type a password.")
+                    Text(
+                        "Logs in with this Mac's ssh key. If the machine does not know this Mac yet, "
+                            + "Test Connection shows the next step."
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                GridRow {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    Toggle("Connect through Attaché's Tailscale", isOn: $draft.viaTailscale)
+                        .accessibilityIdentifier("addServer.viaTailscale")
+                }
+                GridRow {
+                    Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    Text(
+                        "For a machine on your tailnet when this Mac has no Tailscale of its own. "
+                            + "Turn on Attaché's Tailscale in Settings → Tailscale first."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 GridRow {
                     fieldLabel("tmux path")
@@ -105,16 +126,23 @@ struct AddServerSheet: View {
                         ProgressView().controlSize(.small)
                         Text("Trying \(draft.ssh)…").font(.caption).foregroundStyle(.secondary)
                     } else if let probeMessage {
+                        let explained = probeFailed && HostSetupProblem.diagnose(probeMessage) != nil
                         Label(
                             probeMessage,
-                            systemImage: probeFailed
+                            systemImage: explained ? "info.circle" : probeFailed
                                 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
                         )
                         .font(.caption)
-                        .foregroundStyle(probeFailed ? .red : .secondary)
+                        .foregroundStyle(probeFailed && !explained ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+
+            if !probing, probeFailed, let probeMessage,
+               let setupProblem = HostSetupProblem.diagnose(probeMessage), let config = draft.config
+            {
+                HostSetupPanel(problem: setupProblem, config: config) { testConnection() }
             }
 
             HStack {
@@ -123,13 +151,14 @@ struct AddServerSheet: View {
                 Spacer()
                 Button("Cancel") { onClose() }
                     .keyboardShortcut(.cancelAction)
-                Button("Add & Connect") { save() }
+                Button(addAnyway ? "Add Anyway" : "Add & Connect") { save() }
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 460)
         .onChange(of: draft) { _ in
+            addAnyway = false
             if fillingFromProbe {
                 fillingFromProbe = false
                 return
@@ -184,7 +213,7 @@ struct AddServerSheet: View {
         // the saved config carries the real location. Best effort: a
         // machine that is offline still saves, with bare "tmux" and the
         // connection error to say what to do next.
-        if draft.tmuxPath.trimmingCharacters(in: .whitespaces).isEmpty {
+        if draft.tmuxPath.trimmingCharacters(in: .whitespaces).isEmpty, !addAnyway {
             probeGeneration &+= 1
             let generation = probeGeneration
             probing = true
@@ -195,6 +224,14 @@ struct AddServerSheet: View {
                 if case .connected(_, let foundAt, _) = outcome, let foundAt {
                     fillingFromProbe = true
                     draft.tmuxPath = foundAt
+                }
+                // A step the panel can walk through is shown rather than
+                // saved past: the sheet stays, and pressing again adds it.
+                if outcome.isFailure, HostSetupProblem.diagnose(outcome.message) != nil {
+                    probeMessage = outcome.message
+                    probeFailed = true
+                    addAnyway = true
+                    return
                 }
                 finishSave()
             }

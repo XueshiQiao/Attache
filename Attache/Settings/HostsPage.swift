@@ -185,7 +185,10 @@ struct HostsPage: View {
                         prompt: Text("user@host, or an ~/.ssh/config alias")
                     )
                     .font(.system(.body, design: .monospaced))
-                    Text("Key-based login must already work — there is nowhere to type a password.")
+                    Text(
+                        "Logs in with this Mac's ssh key. If the machine does not know this Mac yet, "
+                            + "Test Connection shows the next step."
+                    )
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -207,8 +210,8 @@ struct HostsPage: View {
                     )
                     .font(.system(.body, design: .monospaced))
                     Text(
-                        "Left empty, Attaché finds tmux on that machine when you test or "
-                            + "apply — command -v first, then the usual install places — and "
+                        "Left empty, Attaché finds tmux on that machine when you test, "
+                            + "apply or connect — command -v first, then the usual install places — and "
                             + "fills this in."
                     )
                     .font(.caption).foregroundStyle(.secondary)
@@ -311,42 +314,76 @@ struct HostsPage: View {
         }
     }
 
+    /// One status line, never two. A saved host whose form is unchanged is
+    /// tested by connecting it — the live connection runs exactly these
+    /// settings, and finds tmux itself — so the line is that connection's
+    /// state and the button is Reconnect. A new host, or one with unsaved
+    /// edits, has no live connection for these settings, so the line is the
+    /// last test of the form and the button is Test Connection. (Both used
+    /// to be on screen at once, and read as two answers: "Connecting…" over
+    /// "Connected" — the owner's call, 2026-12-02.)
     private var statusSection: some View {
         Section {
-            HStack(spacing: 8) {
-                if let name = selectedName, let live = store.liveHost(named: name) {
-                    statusDot(for: name)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let live = liveForForm {
+                    statusDot(for: selectedName ?? live.displayName)
                     Text(statusText(for: live))
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .foregroundStyle(setupProblem != nil ? .secondary : .primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Reconnect") { live.reconnect() }
                 } else {
-                    Text(selection == .new ? "Not connected yet — apply to connect." : "Not connected.")
-                        .foregroundStyle(.secondary)
+                    testLine
                     Spacer()
+                    Button("Test Connection") { testConnection() }
+                        .disabled(probing)
                 }
-                Button("Test Connection") { testConnection() }
-                    .disabled(probing)
             }
-            if probing {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Trying \(draft.ssh)…").font(.caption).foregroundStyle(.secondary)
-                }
-            } else if let probeMessage {
-                Label(
-                    probeMessage,
-                    systemImage: probeFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
-                )
-                .font(.caption)
-                .foregroundStyle(probeFailed ? .red : .secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let problem = setupProblem, let config = draft.config {
+                HostSetupPanel(problem: problem, config: config) { setupStepDone() }
             }
         } header: {
             Text("Connection")
         } footer: {
-            Text("Test runs the draft as it stands — nothing is saved by testing.")
-                .font(.caption).foregroundStyle(.secondary)
+            Text(
+                liveForForm == nil
+                    ? "Test tries the settings as they stand — nothing is saved by testing."
+                    : "Reconnect drops this host's connection and makes it again; tmux there keeps running."
+            )
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The saved host's live connection, when it is running exactly what the
+    /// form shows; nil for a new host or a form with unsaved edits.
+    private var liveForForm: HostContext? {
+        guard let name = selectedName, !isDirty else { return nil }
+        return store.liveHost(named: name)
+    }
+
+    @ViewBuilder
+    private var testLine: some View {
+        if probing {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Trying \(draft.ssh)…").foregroundStyle(.secondary)
+            }
+        } else if let probeMessage {
+            // With a next step below it, ssh's line is the step's reason, not
+            // an alarm of its own: drawn quietly, so the step reads first.
+            let explained = setupProblem != nil
+            Label(
+                probeMessage,
+                systemImage: !probeFailed ? "checkmark.circle.fill"
+                    : explained ? "info.circle" : "exclamationmark.triangle.fill"
+            )
+            .foregroundStyle(probeFailed && !explained ? .red : .secondary)
+            .lineLimit(4)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(selection == .new ? "Not tried yet." : "Changed and not tried yet.")
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -499,6 +536,12 @@ struct HostsPage: View {
                     draft.tmuxPath = foundAt
                 }
                 continueApply()
+                // Saved either way; a failure stays on screen, because it is
+                // often the first-connection step the panel walks through.
+                if outcome.isFailure {
+                    probeMessage = outcome.message
+                    probeFailed = true
+                }
             }
             return
         }
@@ -575,6 +618,23 @@ struct HostsPage: View {
             probeMessage = outcome.message
             probeFailed = outcome.isFailure
         }
+    }
+
+    /// The first-connection step in the way: from why the live connection
+    /// is down when the line shows it, else from the last test.
+    private var setupProblem: HostSetupProblem? {
+        if let live = liveForForm {
+            if case .down(let reason) = live.state { return HostSetupProblem.diagnose(reason) }
+            return nil
+        }
+        guard !probing, probeFailed, let probeMessage else { return nil }
+        return HostSetupProblem.diagnose(probeMessage)
+    }
+
+    /// A setup step changed what the next connection meets: connect again —
+    /// the live connection when the line shows it, else a test of the form.
+    private func setupStepDone() {
+        if let live = liveForForm { live.reconnect() } else { testConnection() }
     }
 
     // ─── Status rendering ────────────────────────────────────────────────────
