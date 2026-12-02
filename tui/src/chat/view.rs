@@ -29,6 +29,9 @@ pub struct Cache {
 
 const SHUT_LINES: usize = 12;
 
+/// The note attache-cli puts where Claude Code compacted the conversation.
+const COMPACTED: &str = "Earlier conversation was compacted";
+
 fn hash_of(el: &Element, width: usize, values: u64, dark: bool, open: &HashSet<String>) -> u64 {
     let mut h = DefaultHasher::new();
     el.hash(&mut h);
@@ -381,8 +384,15 @@ fn frames(
             })
             .collect::<Vec<_>>()
             .join("\n\n");
+        // A compaction at the end of the range happened after the turn — an
+        // idle one comes an hour after the last reply — so the edge goes
+        // above its note, not below it.
+        let last = (i + 1..stop)
+            .rev()
+            .find(|&k| !matches!(&elements[k], Element::Row(Row::Note { text, .. }) if text == COMPACTED))
+            .unwrap_or(stop - 1);
         footers.insert(
-            stop - 1,
+            last,
             Footer {
                 key: format!("turn:{key}"),
                 took,
@@ -1653,6 +1663,20 @@ mod tests {
         // The running turn: a clock, and the page wakes each second.
         assert_eq!(footers[&5].took.as_ref().map(|(t, _)| t.as_str()), Some("⠙ working 9m01s"));
         assert!(ticking);
+    }
+
+    #[test]
+    fn the_edge_goes_above_a_compaction_that_came_after_the_turn() {
+        let els = vec![
+            numbered("u1", false, 1000, None, 1, None),
+            reply("a1", "done"),
+            Element::Row(Row::Note { key: "c".into(), text: COMPACTED.into() }),
+        ];
+        let status = rows::Status { last_at: Some(1070), turn: Some(rows::Turn { requests: 1, ..Default::default() }), ..Default::default() };
+        let values = HashMap::new();
+        let (_, footers, _) = frames(&els, false, Some(&status), 5000, paint(), &values);
+        assert_eq!(footers.keys().collect::<Vec<_>>(), [&1]);
+        assert_eq!(footers[&1].took.as_ref().map(|(t, _)| t.as_str()), Some("took 1m10s"));
     }
 
     #[test]

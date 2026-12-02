@@ -120,7 +120,18 @@ impl ClaudeTranscript {
         // Only what the person and the agent wrote moves the conversation;
         // bookkeeping is written at odd moments — a queue-operation the
         // instant something is typed mid-turn — and would end a turn early.
-        if matches!(kind, "user" | "assistant" | "system") && self.at.is_some() {
+        // Claude Code also writes while nobody is there, and that would end
+        // the turn late: `away_summary` about three minutes after the person
+        // left, and an idle compaction's boundary, summary and notice an
+        // hour after the last reply — measured on a turn that took 70 s and
+        // was shown as 56m54s, ending at the compaction.
+        let moves = match kind {
+            "user" => !bool_of(&root, "isCompactSummary"),
+            "assistant" => true,
+            "system" => str_of(&root, "subtype") == Some("local_command"),
+            _ => false,
+        };
+        if moves && self.at.is_some() {
             self.said.last_at = self.at;
         }
     }
@@ -772,6 +783,12 @@ mod tests {
             r#"{"type":"user","uuid":"u2","timestamp":"2026-11-06T05:40:00.000Z","message":{"content":"within the hour"}}"#,
             r#"{"type":"api-request","querySource":"repl_main_thread","timestamp":"2026-11-06T05:40:01.000Z"}"#,
             r#"{"type":"assistant","uuid":"a2","timestamp":"2026-11-06T05:41:00.000Z","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}"#,
+            // Written while nobody was there: none of it is the turn's end.
+            r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-11-06T05:41:00.200Z","durationMs":60000}"#,
+            r#"{"type":"system","subtype":"away_summary","timestamp":"2026-11-06T05:44:00.000Z","content":"x"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-11-06T06:41:00.000Z","content":"Conversation compacted"}"#,
+            r#"{"type":"user","uuid":"c1","isCompactSummary":true,"timestamp":"2026-11-06T06:41:00.000Z","message":{"content":"This session is being continued"}}"#,
+            r#"{"type":"system","subtype":"informational","timestamp":"2026-11-06T06:41:01.000Z","content":"Compacted while idle"}"#,
             r#"{"type":"user","uuid":"u3","timestamp":"2026-11-06T07:41:00.000Z","message":{"content":"two hours later"}}"#,
         ]);
         let stamps: Vec<_> = items

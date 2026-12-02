@@ -204,7 +204,10 @@ it; and, for Claude only, `cache_expired`, whether the last main-thread
 request was longer ago than the cache lifetime it wrote — the message paid
 to write the whole conversation again. All are epoch seconds or a bool,
 and absent when unknown. `status` carries `last_at`, the latest record's
-time: the end of the last turn, once the agent is done.
+time: the end of the last turn, once the agent is done. Only what the
+person and the agent wrote counts (0.3.28): what Claude Code writes while
+nobody is there — the away summary a few minutes later, an idle
+compaction an hour later — does not end the turn.
 
 Also on a `user` row: `number`, which of the person's messages it is in
 the file, from 1 — counted from the file's start even when the window read
