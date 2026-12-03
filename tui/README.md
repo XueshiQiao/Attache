@@ -38,15 +38,13 @@ back, and the terminal keeps running under the page either way. Each
 window is an entry of two or three lines beside a picture two rows tall:
 the repository's initials on a colour worked out from its name (an
 outline when the folder is in no repository), with the agent's mark under
-it. The first line is the window's name — or, when nobody named it, what
-its conversation is about (the pane title Claude writes) — with its tag
-dots, the agent's state as a dot and how long it has been in it; a
-finished turn nobody has looked at is bold. Under a name someone gave
-comes the conversation's title, then what the agent is doing (needs you,
-working, done, idle) and the repository and branch (read from the HEAD
-file, no `git` started; the branch left out when it is `main`). Without a
-conversation title the repository takes the second line and the state the
-third. `sidebar_shows_git = false` and `sidebar_shows_agent_text = false`
+it. The first line is what the window's conversation is about (the pane
+title Claude writes), or the window's name when there is none, with its
+tag dots, the agent's state as a dot and how long it has been in it; a
+finished turn nobody has looked at is bold. The second line is the
+repository and branch (read from the HEAD file, no `git` started; the
+branch left out when it is `main`) and the third what the agent is doing:
+needs you, working, done, idle. `sidebar_shows_git = false` and `sidebar_shows_agent_text = false`
 in `~/.config/attache.toml`, the Mac app's settings, take the place or
 the state away; an entry never goes below two lines, the picture's height.
 

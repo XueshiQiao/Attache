@@ -73,16 +73,13 @@ pub struct Repo {
 /// because its picture is two rows tall.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
-    /// The window's name — or, when nobody named it, what its conversation
-    /// is about — with tag dots, the agent's state dot and how long ago.
+    /// What the conversation is about, else the window's name, with tag
+    /// dots, the agent's state dot and how long ago.
     Title,
-    /// What the conversation is about, under a name the person gave.
-    Topic,
     /// The repository and branch, or the folder.
     Place,
-    /// What the agent is doing, in words; with the place after it when the
-    /// topic took the place's line.
-    Status { with_place: bool },
+    /// What the agent is doing, in words.
+    Status,
     Blank,
 }
 
@@ -702,36 +699,24 @@ impl App {
 
     // MARK: a window's entry
 
-    /// The window's heading, and what the conversation is about when the
-    /// heading is not already that. A name the person gave the window wins:
-    /// it is how they told their windows apart, and the conversation's title
-    /// goes underneath. A name tmux took from the program (`2.1.335`, `zsh`)
-    /// says nothing, so the conversation's title replaces it.
-    fn heading(&self, window: &Window) -> (String, Option<String>) {
-        let topic = self.window_agent(&window.id).and_then(|a| topic(&a.title, &[&a.kind, &a.command]));
-        match topic {
-            Some(t) if !window.named => (t, None),
-            Some(t) if t != window.name => (window.name.clone(), Some(t)),
-            _ => (window.name.clone(), None),
-        }
+    /// The window's heading: what its conversation is about (the pane title
+    /// Claude writes), else the window's name. The owner chose the
+    /// conversation over the name on 2026-12-03 — two titles on one entry
+    /// was one too many, and the conversation's is the one that tells
+    /// windows apart.
+    fn heading(&self, window: &Window) -> String {
+        self.window_agent(&window.id)
+            .and_then(|a| topic(&a.title, &[&a.kind, &a.command]))
+            .unwrap_or_else(|| window.name.clone())
     }
 
     fn entry_parts(&self, window: &Window) -> Vec<Part> {
-        let agent = self.window_agent(&window.id).is_some();
-        let (_, topic) = self.heading(window);
         let mut parts = vec![Part::Title];
-        if topic.is_some() {
-            parts.push(Part::Topic);
-            if (agent && self.rail_agent_text) || self.rail_git {
-                parts.push(Part::Status { with_place: self.rail_git });
-            }
-        } else {
-            if self.rail_git {
-                parts.push(Part::Place);
-            }
-            if agent && self.rail_agent_text {
-                parts.push(Part::Status { with_place: false });
-            }
+        if self.rail_git {
+            parts.push(Part::Place);
+        }
+        if self.window_agent(&window.id).is_some() && self.rail_agent_text {
+            parts.push(Part::Status);
         }
         while parts.len() < 2 {
             parts.push(Part::Blank);
@@ -808,7 +793,7 @@ impl App {
         let edge = right.saturating_sub(1);
         match part {
             Part::Title => {
-                let (heading, _) = self.heading(window);
+                let heading = self.heading(window);
                 // Right to left: how long ago, the state's dot, the tags.
                 let mut tail: Vec<(String, Style)> = Vec::new();
                 if let Some(a) = agent.filter(|a| a.since > 0) {
@@ -834,29 +819,15 @@ impl App {
                     put(buf, &mut tx, y, edge, text, *st);
                 }
             }
-            Part::Topic => {
-                let (_, topic) = self.heading(window);
-                let topic = topic.unwrap_or_default();
-                let text = truncate_end(&topic, edge.saturating_sub(x) as usize);
-                put(buf, &mut x, y, edge, &text, style);
-            }
             Part::Place => {
                 let place = self.place(window);
                 let text = head_truncate(&place, edge.saturating_sub(x) as usize);
                 put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
             }
-            Part::Status { with_place } => {
-                if let Some(a) = agent.filter(|_| self.rail_agent_text) {
+            Part::Status => {
+                if let Some(a) = agent {
                     let (word, colour) = phase_word(a);
                     put(buf, &mut x, y, edge, word, hl.mark(style, colour));
-                    if *with_place {
-                        put(buf, &mut x, y, edge, " · ", hl.mark(style, DIM));
-                    }
-                }
-                if *with_place {
-                    let place = self.place(window);
-                    let text = head_truncate(&place, edge.saturating_sub(x) as usize);
-                put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
                 }
             }
             Part::Blank => {}
