@@ -927,6 +927,16 @@ them). Put the whole command in a function or a script, never in a variable,
 and give `-f /dev/null` to every command, so it does not matter which one
 happens to start the server.
 
+A program under test that attaches to the throwaway server — the TUI
+above all — is quit, and its pid checked gone, **before** the server is
+killed. On 2026-12-03 a test TUI outlived its `-L` server, ran its start
+again, found no session and made one with `new-session`; that started the
+server with the owner's `~/.tmux.conf`, and tmux-resurrect brought six
+Claudes and three Antigravitys up in it, two of them resuming real
+conversations. The TUI no longer makes a session on a named server
+(`-L`/`-S`) — it says there is none and exits — but the order still holds
+for anything else that might.
+
 `TMUX_TMPDIR` is **not** an isolation mechanism and must not be used as one.
 Verified on tmux 3.6a: it is honoured only when `-L` is *also* given. On its
 own it is silently ignored and every command lands on the default server — so

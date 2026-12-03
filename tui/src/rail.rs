@@ -75,12 +75,11 @@ pub struct Repo {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
     /// What the conversation is about, else the window's name, with tag
-    /// dots, the agent's state dot and how long ago.
+    /// dots and how long ago.
     Title,
-    /// The repository and branch, or the folder.
-    Place,
-    /// What the agent is doing, in words.
-    Status,
+    /// The agent's mark, the repository and branch (or the folder), and
+    /// what the agent is doing, in words, at the right.
+    Detail,
     Blank,
 }
 
@@ -224,7 +223,7 @@ impl App {
                     if line == 0 && window.active && !is_current {
                         put(buf, &mut x, y, right, "·", style);
                     }
-                    self.draw_picture(buf, rail.x + 1, y, right, window, line, style);
+                    self.draw_picture(buf, rail.x + 1, y, right, window, line, style, selected);
                     x = rail.x + 6;
                     self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
                 }
@@ -711,18 +710,16 @@ impl App {
             .unwrap_or_else(|| window.name.clone())
     }
 
+    /// Always two lines, the picture's height: a third line under a
+    /// two-row picture looked lopsided, and the owner asked for two
+    /// (2026-12-03).
     fn entry_parts(&self, window: &Window) -> Vec<Part> {
-        let mut parts = vec![Part::Title];
-        if self.rail_git {
-            parts.push(Part::Place);
+        let agent = self.window_agent(&window.id).is_some();
+        if self.rail_git || agent {
+            vec![Part::Title, Part::Detail]
+        } else {
+            vec![Part::Title, Part::Blank]
         }
-        if self.window_agent(&window.id).is_some() && self.rail_agent_text {
-            parts.push(Part::Status);
-        }
-        while parts.len() < 2 {
-            parts.push(Part::Blank);
-        }
-        parts
     }
 
     /// The last rail row belonging to the entry that starts at `row`.
@@ -753,20 +750,8 @@ impl App {
     /// It keeps its own colours on the selected row, so a window is found by
     /// its picture wherever the highlight is.
     #[allow(clippy::too_many_arguments)]
-    fn draw_picture(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, line: usize, style: Style) {
+    fn draw_picture(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, line: usize, style: Style, selected: bool) {
         let mut cx = x;
-        if line == 2 {
-            if let Some(agent) = self.window_agent(&window.id) {
-                let (mark, colour) = kind_mark(&agent.kind);
-                cx += 1;
-                let mark_style = match colour {
-                    Some(c) => style.remove_modifier(Modifier::REVERSED).fg(c),
-                    None => style,
-                };
-                put(buf, &mut cx, y, right, mark, mark_style);
-            }
-            return;
-        }
         if line > 1 {
             return;
         }
@@ -777,8 +762,15 @@ impl App {
         match icon.map(|i| (i, &i.kind)) {
             Some((icon, host::IconKind::Image(path))) => {
                 let key = icon_key(path);
+                // On the selected row, the copy already laid on the row's
+                // colour: the picture sits on blank cells of the terminal's
+                // own background, so a transparent corner would show that
+                // background as a square around a rounded icon.
+                let on_selected = on_selected_key(path);
+                let shown = if selected && self.chat.images.ready(&on_selected).is_some() { on_selected } else { key.clone() };
                 match self.chat.images.ready(&key) {
                     Some(_) if self.outer.graphics != crate::outer::Graphics::Blocks => {
+                        let key = shown;
                         // Cells with no background of their own: the picture
                         // sits below any cell that has one (`Images::emit`).
                         put(buf, &mut cx, y, right, "    ", Style::reset());
@@ -816,6 +808,21 @@ impl App {
                 put(buf, &mut cx, y, right, outline, style.fg(DIM));
             }
         }
+    }
+
+    /// A project icon was read: make its copy for the selected row, laid
+    /// on the row's colour — the terminal's text colour, which the
+    /// highlight uses as its ground (`Highlight::base`). With the
+    /// terminal's colours unknown the highlight is reverse video, whose
+    /// colour cannot be matched, and the picture stays as it is.
+    pub fn icon_arrived(&mut self, key: &str) {
+        if !self.outer.answered_colours {
+            return;
+        }
+        let Some(path) = key.strip_prefix(ICON_PREFIX) else { return };
+        let ground = self.outer.foreground;
+        let to = on_selected_key(std::path::Path::new(path));
+        self.chat.images.derive(key, to, |image| flatten(image, (ground.r, ground.g, ground.b)));
     }
 
     /// One row of a picture, joined to the row above it when it continues
@@ -881,7 +888,9 @@ impl App {
                 if let Some(a) = agent.filter(|a| a.since > 0) {
                     tail.push((format!(" {}", age(a.since, now())), hl.mark(style, DIM)));
                 }
-                if let Some(colour) = agent.and_then(|a| phase_colour(a.phase)) {
+                // The state is in words on the second line; a dot only when
+                // the words are switched off.
+                if let Some(colour) = agent.filter(|_| !self.rail_agent_text).and_then(|a| phase_colour(a.phase)) {
                     tail.push((" ●".into(), hl.mark(style, colour)));
                 }
                 for tag in window.tags.iter().rev().filter_map(|t| self.tags.iter().find(|tag| &tag.id == t)) {
@@ -901,15 +910,28 @@ impl App {
                     put(buf, &mut tx, y, edge, text, *st);
                 }
             }
-            Part::Place => {
-                let place = self.place(window);
-                let text = head_truncate(&place, edge.saturating_sub(x) as usize);
-                put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
-            }
-            Part::Status => {
+            Part::Detail => {
+                // `✳ Attache · fix/rail-flicker      needs you`
                 if let Some(a) = agent {
-                    let (word, colour) = phase_word(a);
-                    put(buf, &mut x, y, edge, word, hl.mark(style, colour));
+                    let (mark, colour) = kind_mark(&a.kind);
+                    let mark_style = match colour {
+                        Some(c) => hl.mark(style, c),
+                        None => style,
+                    };
+                    put(buf, &mut x, y, edge, mark, mark_style);
+                    put(buf, &mut x, y, edge, " ", style);
+                }
+                let state = agent.filter(|_| self.rail_agent_text).map(phase_word);
+                let state_w = state.map(|(w, _)| w.width() as u16 + 1).unwrap_or(0);
+                if self.rail_git {
+                    let place = self.place(window);
+                    let room = edge.saturating_sub(x + state_w);
+                    let text = head_truncate(&place, room as usize);
+                    put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
+                }
+                if let Some((word, colour)) = state {
+                    let mut sx = edge.saturating_sub(word.width() as u16).max(x + 1);
+                    put(buf, &mut sx, y, edge, word, hl.mark(style, colour));
                 }
             }
             Part::Blank => {}
@@ -1146,9 +1168,29 @@ fn picture_colour(name: &str) -> Color {
     Color::Indexed(PALETTE[hash as usize % PALETTE.len()])
 }
 
+/// What every project icon's key starts with among the pictures.
+pub const ICON_PREFIX: &str = "icon:";
+
 /// The key a project icon's image is known by among the pictures.
 pub fn icon_key(path: &std::path::Path) -> String {
-    format!("icon:{}", path.display())
+    format!("{ICON_PREFIX}{}", path.display())
+}
+
+/// The key of its copy laid on the selected row's colour.
+fn on_selected_key(path: &std::path::Path) -> String {
+    format!("icon-on-selected:{}", path.display())
+}
+
+/// Lay a picture on an opaque colour, so its transparent parts show that
+/// colour wherever it is placed.
+fn flatten(image: &image::RgbaImage, (br, bg, bb): (u8, u8, u8)) -> image::RgbaImage {
+    let mut out = image.clone();
+    for px in out.pixels_mut() {
+        let a = px[3] as u32;
+        let mix = |c: u8, b: u8| ((c as u32 * a + b as u32 * (255 - a) + 127) / 255) as u8;
+        *px = image::Rgba([mix(px[0], br), mix(px[1], bg), mix(px[2], bb), 255]);
+    }
+    out
 }
 
 /// One row of a letters picture: the letters on the top row, the colour on

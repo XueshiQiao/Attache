@@ -153,6 +153,15 @@ impl Images {
         self.version += 1;
     }
 
+    /// A picture made from one already read — `to` from `from` through `f`
+    /// — known by its own key and sent to the terminal as its own image.
+    pub fn derive(&mut self, from: &str, to: String, f: impl FnOnce(&RgbaImage) -> RgbaImage) {
+        let Some(State::Ready(r)) = self.states.get(from) else { return };
+        let image = f(&r.image);
+        let png = encode_png(&image);
+        self.arrived(to, Ok((image, png)));
+    }
+
     pub fn ready(&self, key: &str) -> Option<&Ready> {
         match self.states.get(key) {
             Some(State::Ready(r)) => Some(r),

@@ -334,6 +334,7 @@ fn main() {
 
 fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, String> {
     let socket = (server.first().map(String::as_str) == Some("-L")).then(|| server[1].clone());
+    let server_args = server.clone();
     let tmux = Tmux::locate(server)?;
     preflight(&tmux)?;
     let server_version = tmux.server_version();
@@ -352,6 +353,18 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         .map(|(_, id)| id);
     let first = match latest {
         Some(id) => id,
+        // A named server (`-L`, `-S`) with no session is not given one.
+        // `new-session` would start it, loading ~/.tmux.conf — whose
+        // tmux-resurrect restores every saved session into it and starts a
+        // fresh copy of every agent, some resuming the owner's real
+        // conversations. Happened 2026-12-03: a test copy of this program,
+        // left running on an `-L` server that was then killed, ran this
+        // start again and brought six Claudes and three Antigravitys up in
+        // it. A test server is made by whoever runs the test, with
+        // `-f /dev/null` (AGENTS.md); this program never makes one.
+        None if !server_args.is_empty() => {
+            return Err("that tmux server has no session; start one first (a test server with -f /dev/null)".into());
+        }
         None => {
             tmux.run(&["new-session", "-d"])?;
             tmux.run(&["display-message", "-p", "#{session_id}"])?.trim().to_string()
@@ -665,7 +678,13 @@ impl App {
             }
             AppEvent::Stream(id, line) => self.on_stream(id, line),
             AppEvent::Later(what) => self.on_later(what),
-            AppEvent::Image(key, result) => self.chat.images.arrived(key, result),
+            AppEvent::Image(key, result) => {
+                let icon = key.starts_with(rail::ICON_PREFIX) && result.is_ok();
+                self.chat.images.arrived(key.clone(), result);
+                if icon {
+                    self.icon_arrived(&key);
+                }
+            }
             AppEvent::Restart => {
                 self.restart = true;
                 self.quit = Some(String::new());
