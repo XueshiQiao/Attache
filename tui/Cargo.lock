@@ -20,7 +20,7 @@ dependencies = [
 [[package]]
 name = "aiusagekit"
 version = "0.1.0"
-source = "git+https://github.com/XueshiQiao/AIUsageKit.git?rev=a8eb965033ac30b2d12dc1a7c0d5fbca34f96992#a8eb965033ac30b2d12dc1a7c0d5fbca34f96992"
+source = "git+https://github.com/XueshiQiao/AIUsageKit.git?rev=bdb0a7b6596bfd48eb9d27025c47efd18ea4e4ec#bdb0a7b6596bfd48eb9d27025c47efd18ea4e4ec"
 dependencies = [
  "libc",
  "serde",
