@@ -35,13 +35,20 @@ A window with Claude or Antigravity in it shows its **chat page** in the
 middle instead of the terminal, as the Mac app does; `Ctrl-] t` (or the
 page's Terminal button, or the window's menu) switches to the terminal and
 back, and the terminal keeps running under the page either way. Each
-window row has a second line: its Git branch (read from the repository's
-HEAD file, no `git` started; the folder's name when there is none) and
-what its agent is doing — needs you, working, done, idle.
-`sidebar_shows_git = false` and `sidebar_shows_agent_text = false` in
-`~/.config/attache.toml`, the Mac app's settings, take either away (the
-state then becomes a coloured dot before the number), and both make the
-rows one line again.
+window is an entry of two or three lines beside a picture two rows tall:
+the repository's initials on a colour worked out from its name (an
+outline when the folder is in no repository), with the agent's mark under
+it. The first line is the window's name — or, when nobody named it, what
+its conversation is about (the pane title Claude writes) — with its tag
+dots, the agent's state as a dot and how long it has been in it; a
+finished turn nobody has looked at is bold. Under a name someone gave
+comes the conversation's title, then what the agent is doing (needs you,
+working, done, idle) and the repository and branch (read from the HEAD
+file, no `git` started; the branch left out when it is `main`). Without a
+conversation title the repository takes the second line and the state the
+third. `sidebar_shows_git = false` and `sidebar_shows_agent_text = false`
+in `~/.config/attache.toml`, the Mac app's settings, take the place or
+the state away; an entry never goes below two lines, the picture's height.
 
 | where | what |
 |---|---|

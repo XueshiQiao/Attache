@@ -12,6 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
+use crate::model::Window;
 use crate::overlay::{Menu, put};
 use crate::sidebar::{TOOLS, Tool};
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
@@ -58,6 +59,31 @@ fn tool_buttons(rail: Rect) -> Vec<(u16, Tool, String)> {
             (at, tool, label)
         })
         .collect()
+}
+
+/// A window's repository, as far as the rail needs it.
+#[derive(Clone, Debug)]
+pub struct Repo {
+    /// The repository folder's name: what its picture's letters come from.
+    pub name: String,
+    pub branch: String,
+}
+
+/// What one line of a window's entry says. An entry is at least two lines,
+/// because its picture is two rows tall.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    /// The window's name — or, when nobody named it, what its conversation
+    /// is about — with tag dots, the agent's state dot and how long ago.
+    Title,
+    /// What the conversation is about, under a name the person gave.
+    Topic,
+    /// The repository and branch, or the folder.
+    Place,
+    /// What the agent is doing, in words; with the place after it when the
+    /// topic took the place's line.
+    Status { with_place: bool },
+    Blank,
 }
 
 /// Where a dragged window would land: the session, the window it would go
@@ -108,8 +134,8 @@ impl App {
                     hidden += 1;
                 } else {
                     rows.push((Row::Window(session.id.clone(), window.id.clone()), Line::default()));
-                    if self.rail_git || self.rail_agent_text {
-                        rows.push((Row::Detail(session.id.clone(), window.id.clone()), Line::default()));
+                    for line in 1..self.entry_parts(window).len() as u8 {
+                        rows.push((Row::Detail(session.id.clone(), window.id.clone(), line), Line::default()));
                     }
                 }
             }
@@ -177,8 +203,12 @@ impl App {
                         }
                     }
                 }
-                Row::Window(session, id) => {
+                Row::Window(session, id) | Row::Detail(session, id, _) => {
                     let Some(window) = self.window(id) else { continue };
+                    let line = match row {
+                        Row::Detail(_, _, n) => *n as usize,
+                        _ => 0,
+                    };
                     let is_current = current_session.as_deref() == Some(session.as_str());
                     let selected = is_current && current_window.as_deref() == Some(id.as_str());
                     let mut style = Style::new().add_modifier(underline);
@@ -193,71 +223,12 @@ impl App {
                     while fx < right {
                         put(buf, &mut fx, y, right, " ", style);
                     }
-                    let marker = if window.active && !is_current { "·" } else { " " };
-                    // What the window's agent is doing: in words on the second
-                    // line, or — when the words are switched off — as a dot
-                    // before the number. attache-cli's word, nothing worked out here.
-                    let dot = self.window_agent(id).filter(|_| !self.rail_agent_text).and_then(|a| match a.phase {
-                        crate::agents::Phase::NeedsYou => Some(Color::Indexed(214)),
-                        crate::agents::Phase::Working => Some(Color::Indexed(74)),
-                        crate::agents::Phase::Done => Some(Color::Indexed(71)),
-                        crate::agents::Phase::Idle => None,
-                    });
-                    if !self.rail_agent_text {
-                        match dot {
-                            Some(color) => put(buf, &mut x, y, right, "●", hl.mark(style, color)),
-                            None => put(buf, &mut x, y, right, " ", style),
-                        }
+                    if line == 0 && window.active && !is_current {
+                        put(buf, &mut x, y, right, "·", style);
                     }
-                    put(buf, &mut x, y, right, &format!("{marker}{:>2} ", window.index), style);
-                    let dots: Vec<Color> = window
-                        .tags
-                        .iter()
-                        .filter_map(|t| self.tags.iter().find(|tag| &tag.id == t))
-                        .map(|t| host::tag_color(&t.color))
-                        .collect();
-                    let name_limit = right.saturating_sub(if dots.is_empty() { 1 } else { dots.len() as u16 + 2 });
-                    put(buf, &mut x, y, name_limit, &window.name, style);
-                    if !dots.is_empty() {
-                        let mut dx = right.saturating_sub(dots.len() as u16 + 1);
-                        for color in dots {
-                            put(buf, &mut dx, y, right, "●", hl.mark(style, color));
-                        }
-                    }
-                }
-                Row::Detail(session, id) => {
-                    let Some(window) = self.window(id) else { continue };
-                    let selected = current_session.as_deref() == Some(session.as_str())
-                        && current_window.as_deref() == Some(id.as_str());
-                    let mut style = Style::new().add_modifier(underline);
-                    if selected {
-                        style = hl.base(style);
-                    }
-                    if dragged.as_deref() == Some(id.as_str()) {
-                        style = style.add_modifier(Modifier::DIM);
-                    }
-                    let mut fx = rail.x;
-                    while fx < right {
-                        put(buf, &mut fx, y, right, " ", style);
-                    }
-                    // Lined up under the name.
-                    x = rail.x + if self.rail_agent_text { 4 } else { 5 };
-                    let state = self.window_agent(id).filter(|_| self.rail_agent_text).map(|a| match a.phase {
-                        crate::agents::Phase::NeedsYou => ("needs you", Color::Indexed(214)),
-                        crate::agents::Phase::Working => ("working", Color::Indexed(74)),
-                        crate::agents::Phase::Done => ("done", Color::Indexed(71)),
-                        crate::agents::Phase::Idle => ("idle", DIM),
-                    });
-                    let state_w = state.map(|(w, _)| w.len() as u16 + 1).unwrap_or(0);
-                    if self.rail_git {
-                        let place = self.branches.get(id).cloned().unwrap_or_else(|| folder_name(&window.path));
-                        let room = right.saturating_sub(x + state_w + 1) as usize;
-                        put(buf, &mut x, y, right, &head_truncate(&place, room), hl.mark(style, DIM));
-                    }
-                    if let Some((word, color)) = state {
-                        let mut sx = right.saturating_sub(state_w);
-                        put(buf, &mut sx, y, right, word, hl.mark(style, color));
-                    }
+                    self.draw_picture(buf, rail.x + 1, y, right, window, line, style);
+                    x = rail.x + 6;
+                    self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
                 }
                 Row::Hidden(_, count) => {
                     let text = format!("    {count} hidden · show");
@@ -565,7 +536,7 @@ impl App {
         let list_h = self.list_height(rail);
         let in_list = mouse.row < rail.y + list_h;
         let mut row = (mouse.row.saturating_sub(rail.y) + self.rail_scroll) as usize;
-        if matches!(self.rows.get(row), Some(Row::Detail(..))) {
+        while row > 0 && matches!(self.rows.get(row), Some(Row::Detail(..))) {
             row -= 1;
         }
         let at = Position { x: mouse.column, y: mouse.row };
@@ -702,9 +673,8 @@ impl App {
             Row::Window(s, t) if s != session => {
                 let theirs = visible_in(s);
                 let at = theirs.iter().position(|w| w == t)?;
-                let last = if matches!(self.rows.get(over + 1), Some(Row::Detail(..))) { over + 1 } else { over };
                 let anchor = theirs.get(at + 1).map(|w| w.to_string());
-                return Some(DropPlan { session: s.clone(), anchor, line_row: last });
+                return Some(DropPlan { session: s.clone(), anchor, line_row: self.entry_end(over) });
             }
             _ => {}
         }
@@ -713,8 +683,7 @@ impl App {
             Row::Window(s, t) if s == session => {
                 let to = visible.iter().position(|w| w == t)?;
                 if to > from {
-                    let last = if matches!(self.rows.get(over + 1), Some(Row::Detail(..))) { over + 1 } else { over };
-                    here(visible.get(to + 1).copied(), last)
+                    here(visible.get(to + 1).copied(), self.entry_end(over))
                 } else if to < from {
                     here(Some(t.as_str()), over.checked_sub(1)?)
                 } else {
@@ -729,6 +698,183 @@ impl App {
             return None;
         }
         Some(plan)
+    }
+
+    // MARK: a window's entry
+
+    /// The window's heading, and what the conversation is about when the
+    /// heading is not already that. A name the person gave the window wins:
+    /// it is how they told their windows apart, and the conversation's title
+    /// goes underneath. A name tmux took from the program (`2.1.335`, `zsh`)
+    /// says nothing, so the conversation's title replaces it.
+    fn heading(&self, window: &Window) -> (String, Option<String>) {
+        let topic = self.window_agent(&window.id).and_then(|a| topic(&a.title, &[&a.kind, &a.command]));
+        match topic {
+            Some(t) if !window.named => (t, None),
+            Some(t) if t != window.name => (window.name.clone(), Some(t)),
+            _ => (window.name.clone(), None),
+        }
+    }
+
+    fn entry_parts(&self, window: &Window) -> Vec<Part> {
+        let agent = self.window_agent(&window.id).is_some();
+        let (_, topic) = self.heading(window);
+        let mut parts = vec![Part::Title];
+        if topic.is_some() {
+            parts.push(Part::Topic);
+            if (agent && self.rail_agent_text) || self.rail_git {
+                parts.push(Part::Status { with_place: self.rail_git });
+            }
+        } else {
+            if self.rail_git {
+                parts.push(Part::Place);
+            }
+            if agent && self.rail_agent_text {
+                parts.push(Part::Status { with_place: false });
+            }
+        }
+        while parts.len() < 2 {
+            parts.push(Part::Blank);
+        }
+        parts
+    }
+
+    /// The last rail row belonging to the entry that starts at `row`.
+    fn entry_end(&self, row: usize) -> usize {
+        let mut end = row;
+        while matches!(self.rows.get(end + 1), Some(Row::Detail(..))) {
+            end += 1;
+        }
+        end
+    }
+
+    /// Whether any entry on the rail says how long ago, so the clock has
+    /// to move it on.
+    pub fn rail_shows_ages(&self) -> bool {
+        self.show_rail && self.chat.agents.iter().any(|a| a.since > 0)
+    }
+
+    /// The picture, four cells wide: two rows of the repository's letters
+    /// on a colour of their own, an outline for a folder that is in no
+    /// repository, and under either, on the third line, the agent's mark.
+    /// It keeps its own colours on the selected row, so a window is found
+    /// by its picture wherever the highlight is.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_picture(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, line: usize, style: Style) {
+        let mut x = x;
+        match (line, self.repos.get(&window.id)) {
+            (0 | 1, Some(repo)) => {
+                let block = Style::new().bg(picture_colour(&repo.name)).fg(Color::Indexed(231)).add_modifier(Modifier::BOLD);
+                let text = if line == 0 { format!(" {:<2} ", initials(&repo.name)) } else { "    ".to_string() };
+                // `{:<2}` pads by characters; a wide initial is already two cells.
+                let text = if line == 0 && initials(&repo.name).width() == 2 { format!(" {} ", initials(&repo.name)) } else { text };
+                put(buf, &mut x, y, right, &text, block);
+            }
+            (0 | 1, None) => {
+                let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
+                put(buf, &mut x, y, right, outline, style.fg(DIM));
+            }
+            (2, _) => {
+                if let Some(agent) = self.window_agent(&window.id) {
+                    let (mark, colour) = kind_mark(&agent.kind);
+                    x += 1;
+                    let mark_style = match colour {
+                        Some(c) => style.remove_modifier(Modifier::REVERSED).fg(c),
+                        None => style,
+                    };
+                    put(buf, &mut x, y, right, mark, mark_style);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_entry_line(
+        &self,
+        buf: &mut Buffer,
+        x: u16,
+        y: u16,
+        right: u16,
+        window: &Window,
+        line: usize,
+        style: Style,
+        hl: &crate::overlay::Highlight,
+    ) {
+        let mut x = x;
+        let parts = self.entry_parts(window);
+        let Some(part) = parts.get(line) else { return };
+        let agent = self.window_agent(&window.id);
+        let edge = right.saturating_sub(1);
+        match part {
+            Part::Title => {
+                let (heading, _) = self.heading(window);
+                // Right to left: how long ago, the state's dot, the tags.
+                let mut tail: Vec<(String, Style)> = Vec::new();
+                if let Some(a) = agent.filter(|a| a.since > 0) {
+                    tail.push((format!(" {}", age(a.since, now())), hl.mark(style, DIM)));
+                }
+                if let Some(colour) = agent.and_then(|a| phase_colour(a.phase)) {
+                    tail.push((" ●".into(), hl.mark(style, colour)));
+                }
+                for tag in window.tags.iter().rev().filter_map(|t| self.tags.iter().find(|tag| &tag.id == t)) {
+                    tail.push(("●".into(), hl.mark(style, host::tag_color(&tag.color))));
+                }
+                let tail_w: u16 = tail.iter().map(|(t, _)| t.width() as u16).sum();
+                // A finished turn nobody has looked at yet reads as unread.
+                let mut title_style = style;
+                if agent.is_some_and(|a| a.phase == crate::agents::Phase::Done) {
+                    title_style = title_style.add_modifier(Modifier::BOLD);
+                }
+                let limit = edge.saturating_sub(tail_w);
+                let text = truncate_end(&heading, limit.saturating_sub(x) as usize);
+                put(buf, &mut x, y, limit, &text, title_style);
+                let mut tx = edge.saturating_sub(tail_w);
+                for (text, st) in tail.iter().rev() {
+                    put(buf, &mut tx, y, edge, text, *st);
+                }
+            }
+            Part::Topic => {
+                let (_, topic) = self.heading(window);
+                let topic = topic.unwrap_or_default();
+                let text = truncate_end(&topic, edge.saturating_sub(x) as usize);
+                put(buf, &mut x, y, edge, &text, style);
+            }
+            Part::Place => {
+                let place = self.place(window);
+                let text = head_truncate(&place, edge.saturating_sub(x) as usize);
+                put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
+            }
+            Part::Status { with_place } => {
+                if let Some(a) = agent.filter(|_| self.rail_agent_text) {
+                    let (word, colour) = phase_word(a);
+                    put(buf, &mut x, y, edge, word, hl.mark(style, colour));
+                    if *with_place {
+                        put(buf, &mut x, y, edge, " · ", hl.mark(style, DIM));
+                    }
+                }
+                if *with_place {
+                    let place = self.place(window);
+                    let text = head_truncate(&place, edge.saturating_sub(x) as usize);
+                put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
+                }
+            }
+            Part::Blank => {}
+        }
+    }
+
+    /// `Attache · fix/rail-flicker`: the repository and its branch, the
+    /// branch left out when it is the main line; the folder's name outside
+    /// a repository.
+    fn place(&self, window: &Window) -> String {
+        match self.repos.get(&window.id) {
+            Some(repo) if repo.branch == "main" || repo.branch == "master" => repo.name.clone(),
+            Some(repo) => format!("{} · {}", repo.name, repo.branch),
+            None => {
+                let home = std::env::var("HOME").unwrap_or_default();
+                if !home.is_empty() && window.path == home { "~".into() } else { folder_name(&window.path) }
+            }
+        }
     }
 
     // MARK: keyboard navigation
@@ -775,9 +921,7 @@ impl App {
     /// one being hidden right now), and keep the Git tool on the current
     /// window's folder.
     pub fn after_lists_changed(&mut self) {
-        if self.rail_git {
-            self.branches = self.windows.iter().filter_map(|w| Some((w.id.clone(), branch_of(&w.path)?))).collect();
-        }
+        self.repos = self.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect();
         let existing: std::collections::HashSet<String> = self.windows.iter().map(|w| w.id.clone()).collect();
         self.hidden.retain(|id| existing.contains(id));
         let current = self.current_window().map(|w| w.id.clone());
@@ -841,10 +985,11 @@ fn head_truncate(s: &str, width: usize) -> String {
     format!("…{}", out.into_iter().collect::<String>())
 }
 
-/// The branch checked out in the repository holding `path`, from its HEAD
-/// file: `ref: refs/heads/<name>`, or the first seven of a detached commit.
-/// A worktree's `.git` is a file naming the real folder.
-pub fn branch_of(path: &str) -> Option<String> {
+/// The repository holding `path`: its folder's name, and the branch
+/// checked out from its HEAD file — `ref: refs/heads/<name>`, or the first
+/// seven of a detached commit. A worktree's `.git` is a file naming the
+/// real folder.
+pub fn repo_of(path: &str) -> Option<Repo> {
     let mut dir = std::path::Path::new(path);
     loop {
         let dotgit = dir.join(".git");
@@ -859,11 +1004,186 @@ pub fn branch_of(path: &str) -> Option<String> {
             };
             let head = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
             let head = head.trim();
-            return Some(match head.strip_prefix("ref: refs/heads/") {
+            let branch = match head.strip_prefix("ref: refs/heads/") {
                 Some(name) => name.to_string(),
                 None => head.chars().take(7).collect(),
-            });
+            };
+            return Some(Repo { name: folder_name(&dir.to_string_lossy()), branch });
         }
         dir = dir.parent()?;
+    }
+}
+
+/// What a pane title says the conversation is about, or None when it says
+/// nothing. Claude Code writes `✳ <title>` — a spinner in the ✳'s place
+/// while it works — and `Claude Code` until it has a title of its own; a
+/// pane nobody titled carries tmux's default, the host name; and a shell
+/// that titles the pane after the command it ran leaves the agent's own
+/// command line there (`agy --dangerously-skip-permissions`), which names
+/// the program, not the conversation — `programs` are the words that do.
+fn topic(title: &str, programs: &[&str]) -> Option<String> {
+    let title = title.trim();
+    let mut chars = title.chars();
+    let rest = match (chars.next(), chars.next()) {
+        (Some(mark), Some(' ')) if !mark.is_alphanumeric() => chars.as_str().trim(),
+        _ => title,
+    };
+    let rest: String = rest.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let first = rest.split_whitespace().next().unwrap_or("");
+    let program = first.rsplit('/').next().unwrap_or(first);
+    let names_program = programs.iter().any(|p| !p.is_empty() && *p == program);
+    (!rest.is_empty() && rest != "Claude Code" && !names_program && !is_host_name(&rest)).then_some(rest)
+}
+
+fn is_host_name(text: &str) -> bool {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is writable for its whole length, which is passed.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return false;
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let full = String::from_utf8_lossy(&name[..end]);
+    let short = full.split('.').next().unwrap_or("");
+    text == full || (!short.is_empty() && text == short)
+}
+
+/// Two letters for a repository's picture: the first of each of its first
+/// two words (`attache-android`, `AttacheAndroid` → `AA`), or the first two
+/// of a single word (`attache` → `At`). A wide first character — a CJK
+/// name — is the picture by itself.
+fn initials(name: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && prev_lower && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        word.push(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let Some(first) = words.first().and_then(|w| w.chars().next()) else { return "?".into() };
+    if unicode_width::UnicodeWidthChar::width(first).unwrap_or(1) >= 2 {
+        return first.to_string();
+    }
+    let second = match words.get(1) {
+        Some(w) => w.chars().next().map(|c| c.to_uppercase().to_string()),
+        None => words[0].chars().nth(1).filter(|c| unicode_width::UnicodeWidthChar::width(*c) == Some(1)).map(|c| c.to_lowercase().to_string()),
+    };
+    format!("{}{}", first.to_uppercase(), second.unwrap_or_default())
+}
+
+/// A repository's colour, worked out from its name so the same repository
+/// is the same colour in every window, on every run, with nothing stored.
+/// Mid-tone 256-colour entries that carry white letters on a dark scheme
+/// and a light one alike.
+fn picture_colour(name: &str) -> Color {
+    const PALETTE: [u8; 16] = [25, 29, 31, 61, 64, 66, 94, 96, 97, 125, 130, 131, 133, 136, 166, 168];
+    let hash = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    Color::Indexed(PALETTE[hash as usize % PALETTE.len()])
+}
+
+/// The agent's mark under its picture, and its colour (None: the text's).
+fn kind_mark(kind: &str) -> (&'static str, Option<Color>) {
+    match kind {
+        "claude" => ("✳", Some(Color::Indexed(173))),
+        "agy" | "gemini" => ("✦", Some(Color::Indexed(75))),
+        "codex" => ("◎", None),
+        "grok" => ("◆", None),
+        _ => ("•", None),
+    }
+}
+
+fn phase_colour(phase: crate::agents::Phase) -> Option<Color> {
+    match phase {
+        crate::agents::Phase::NeedsYou => Some(Color::Indexed(214)),
+        crate::agents::Phase::Working => Some(Color::Indexed(74)),
+        crate::agents::Phase::Done => Some(Color::Indexed(71)),
+        crate::agents::Phase::Idle => None,
+    }
+}
+
+/// attache-cli's word for what the agent is doing, nothing worked out here.
+fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
+    match agent.phase {
+        crate::agents::Phase::NeedsYou => ("needs you", Color::Indexed(214)),
+        crate::agents::Phase::Working => ("working", Color::Indexed(74)),
+        crate::agents::Phase::Done => ("done", Color::Indexed(71)),
+        crate::agents::Phase::Idle if agent.unknown => ("running", DIM),
+        crate::agents::Phase::Idle => ("idle", DIM),
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// `now`, `5m`, `3h`, `2d`: how long the agent has been in its state.
+fn age(since: i64, now: i64) -> String {
+    let s = (now - since).max(0);
+    match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
+    }
+}
+
+/// Cut from the end with an ellipsis, by display width.
+fn truncate_end(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    format!("{}…", truncate(s, width.saturating_sub(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pane_title_is_read_for_its_topic() {
+        let p = ["claude", "2.1.335"];
+        assert_eq!(topic("✳ 左侧菜单 UX 优化", &p).as_deref(), Some("左侧菜单 UX 优化"));
+        assert_eq!(topic("⠂ Fix rail flicker", &p).as_deref(), Some("Fix rail flicker"));
+        assert_eq!(topic("✳ Claude Code", &p), None);
+        assert_eq!(topic("", &p), None);
+        assert_eq!(topic("Daily notes", &p).as_deref(), Some("Daily notes"));
+        // A first word is not a status mark.
+        assert_eq!(topic("a b", &p).as_deref(), Some("a b"));
+        // The agent's own command line, as a shell titled the pane.
+        assert_eq!(topic("agy --dangerously-skip-permissions ", &["agy", "agy"]), None);
+        assert_eq!(topic("/opt/bin/claude --resume", &p), None);
+    }
+
+    #[test]
+    fn initials_take_the_first_two_words() {
+        assert_eq!(initials("attache"), "At");
+        assert_eq!(initials("attache-android"), "AA");
+        assert_eq!(initials("AttacheAndroid"), "AA");
+        assert_eq!(initials("FunnyDogHub"), "FD");
+        assert_eq!(initials("api_server"), "AS");
+        assert_eq!(initials("视频下载"), "视");
+        assert_eq!(initials("x"), "X");
+        assert_eq!(initials("---"), "?");
+    }
+
+    #[test]
+    fn ages_count_minutes_hours_days() {
+        assert_eq!(age(1000, 1030), "now");
+        assert_eq!(age(1000, 1000 + 125), "2m");
+        assert_eq!(age(1000, 1000 + 3 * 3600 + 5), "3h");
+        assert_eq!(age(1000, 1000 + 2 * 86400), "2d");
+        assert_eq!(age(2000, 1000), "now");
     }
 }

@@ -75,6 +75,12 @@ pub struct AgentRow {
     pub transcript: Option<String>,
     pub model: Option<String>,
     pub cwd: Option<String>,
+    /// The pane's title as tmux has it: what the agent calls the
+    /// conversation (Claude puts its own title there, behind a status mark),
+    /// or whatever the person gave it with `rename`.
+    pub title: String,
+    /// The program tmux sees in the pane (`pane_current_command`).
+    pub command: String,
 }
 
 impl AgentRow {
@@ -95,6 +101,8 @@ impl AgentRow {
             transcript: opt_text(o, "transcript"),
             model: opt_text(o, "model"),
             cwd: opt_text(o, "cwd"),
+            title: text(o, "title"),
+            command: text(o, "command"),
         })
     }
 

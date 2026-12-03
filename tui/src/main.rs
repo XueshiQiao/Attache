@@ -67,6 +67,8 @@ pub enum AppEvent {
     Restart,
     /// A second has passed while a turn's clock is on screen.
     Tick,
+    /// Time to redraw the rail's ages ("2m" → "3m").
+    RailTick,
 }
 
 /// How `run` ended.
@@ -174,9 +176,10 @@ pub enum Row {
     Blank,
     Session(String),
     Window(String, String),
-    /// A window row's second line: its branch or folder, and what its
-    /// agent is doing. Clicks on it are clicks on the window.
-    Detail(String, String),
+    /// A window's second or third line (1 or 2): what its conversation is
+    /// about, its folder and branch, what its agent is doing — and the lower
+    /// half of its picture. Clicks on it are clicks on the window.
+    Detail(String, String, u8),
     Hidden(String, usize),
 }
 
@@ -253,9 +256,12 @@ pub struct App {
     /// `~/.config/attache.toml` at startup and never written.
     rail_git: bool,
     rail_agent_text: bool,
-    /// Each window's branch, read from its repository's HEAD file when the
-    /// lists are read again — a file read, no `git` process.
-    branches: std::collections::HashMap<String, String>,
+    /// Each window's repository — its folder's name and the branch — read
+    /// from the HEAD file when the lists are read again: a file read, no
+    /// `git` process.
+    repos: std::collections::HashMap<String, rail::Repo>,
+    /// A wake is on its way to move the rail's "2m" on (`AppEvent::RailTick`).
+    rail_tick_armed: bool,
 
     overlay: Option<Overlay>,
     drag: Drag,
@@ -429,7 +435,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         hidden: HashSet::new(),
         hiding_active: None,
         show_rail: true,
-        rail_width: 30,
+        rail_width: 34,
         side_open: false,
         side_width,
         side: sidebar::Sidebar::default(),
@@ -439,7 +445,8 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         rail_scroll: 0,
         rail_git: rail::setting("sidebar_shows_git"),
         rail_agent_text: rail::setting("sidebar_shows_agent_text"),
-        branches: std::collections::HashMap::new(),
+        repos: std::collections::HashMap::new(),
+        rail_tick_armed: false,
         overlay: None,
         drag: Drag::None,
         hover: None,
@@ -599,6 +606,16 @@ impl App {
                     let _ = events.send(AppEvent::Tick);
                 });
             }
+            // The rail's ages count minutes: one wake every half minute while
+            // any is shown, by the same kind of sleeping thread — no process.
+            if self.rail_shows_ages() && !self.rail_tick_armed {
+                self.rail_tick_armed = true;
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    let _ = events.send(AppEvent::RailTick);
+                });
+            }
             let wanted = std::mem::take(&mut self.chat.wanted);
             if !wanted.is_empty() {
                 self.want_values(wanted);
@@ -630,6 +647,7 @@ impl App {
             AppEvent::Cli(request, result) => self.on_cli(request, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
             AppEvent::Tick => self.chat.tick_armed = false,
+            AppEvent::RailTick => self.rail_tick_armed = false,
             AppEvent::AiUsage(event) => {
                 let events = self.events.clone();
                 self.refresher.on_event(event, &events);

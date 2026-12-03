@@ -7,8 +7,11 @@ pub const SEP: char = '\u{01}';
 /// sessions are drawn in that order so both rails agree.
 pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{@attache_order}\u{01}#{session_name}";
 /// `@attache_tags` is the window's tag ids, joined by commas (attache-cli's
-/// protocol); `pane_current_path` is the active pane's folder.
-pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{@attache_tags}\u{01}#{pane_current_path}\u{01}#{window_name}";
+/// protocol); `pane_current_path` is the active pane's folder;
+/// `automatic-rename` is off once someone named the window (`rename-window`
+/// turns it off, on every client), which is what says the name is theirs
+/// rather than the program tmux last saw — measured on tmux 3.6a.
+pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{@attache_tags}\u{01}#{pane_current_path}\u{01}#{automatic-rename}\u{01}#{window_name}";
 pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}";
 
 #[derive(Clone, Debug)]
@@ -25,6 +28,8 @@ pub struct Window {
     pub active: bool,
     pub tags: Vec<String>,
     pub path: String,
+    /// The name was given by a person, not taken from the running program.
+    pub named: bool,
     pub name: String,
 }
 
@@ -75,6 +80,7 @@ pub fn parse_windows(lines: &[String]) -> Vec<Window> {
                     .map(str::to_string)
                     .collect(),
                 path: f.next()?.to_string(),
+                named: f.next()? == "0",
                 // The name is the last field so a separator inside it, which
                 // tmux would allow, cannot shift the others.
                 name: printable(&f.collect::<Vec<_>>().join("\u{01}")),
