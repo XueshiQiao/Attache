@@ -1226,6 +1226,7 @@ impl App {
                         rows: 1,
                         from: slot.row,
                         rows_total: slot.rows,
+                        z: super::images::PAGE_Z,
                     }),
                 }
             }

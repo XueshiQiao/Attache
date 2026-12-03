@@ -495,6 +495,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         cli.run(vec!["icons".into()], host::Request::Icons, app.events.clone());
         app.start_agents();
     }
+    app.load_badges();
 
     if let Some(c) = carried {
         app.hidden = c.hidden;

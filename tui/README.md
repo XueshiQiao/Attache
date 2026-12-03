@@ -43,11 +43,13 @@ WezTerm and iTerm2, laid on the highlight's colour on the selected row so
 a transparent corner does not show as a square, and as its letters on the
 picture's own average colour elsewhere — else the repository's initials
 on a colour worked out from its name, or an outline when the folder is in
-no repository. The first line is what the window's conversation is about
+no repository. The agent's badge (its mark on a chip of its colour,
+`assets/agents/`) sits on the picture's bottom-right corner, two cells
+wide, where the terminal shows pictures. The first line is what the window's conversation is about
 (the pane title Claude writes), or the window's name when there is none,
 with its tag dots and how long the agent has been in its state; a
 finished turn nobody has looked at is bold. The second line is the
-agent's mark, the repository and branch (read from the HEAD file, no
+agent's mark in text (only where the badge cannot be drawn), the repository and branch (read from the HEAD file, no
 `git` started; the branch left out when it is `main`) and, at the right,
 what the agent is doing: needs you, working, done, idle.
 `sidebar_shows_git = false` and `sidebar_shows_agent_text = false` in

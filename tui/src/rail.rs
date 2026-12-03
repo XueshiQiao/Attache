@@ -224,6 +224,9 @@ impl App {
                         put(buf, &mut x, y, right, "·", style);
                     }
                     self.draw_picture(buf, rail.x + 1, y, right, window, line, style, selected);
+                    if line == 1 {
+                        self.draw_badge(buf, rail.x + 1, y, right, window);
+                    }
                     x = rail.x + 6;
                     self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
                 }
@@ -774,7 +777,7 @@ impl App {
                         // Cells with no background of their own: the picture
                         // sits below any cell that has one (`Images::emit`).
                         put(buf, &mut cx, y, right, "    ", Style::reset());
-                        self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2 });
+                        self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2, z: ICON_Z });
                     }
                     Some(ready) => {
                         let average = self.average_colour(&key, &ready.image);
@@ -807,6 +810,39 @@ impl App {
                 let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
                 put(buf, &mut cx, y, right, outline, style.fg(DIM));
             }
+        }
+    }
+
+    /// The agent's badge, two cells on the bottom-right of the picture —
+    /// about a square, half the picture's width — when the terminal shows
+    /// pictures. Its cells are blanked so it shows over a letters picture
+    /// as over an image one; it sits above the icon (`BADGE_Z`), whose
+    /// pixels show through its rounded corners.
+    fn draw_badge(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window) -> bool {
+        let Some(key) = self.badge_key(window) else { return false };
+        let mut bx = x + 2;
+        put(buf, &mut bx, y, right, "  ", Style::reset());
+        self.add_rail_picture(Placement { key, x: x + 2, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: BADGE_Z });
+        true
+    }
+
+    /// The key of the badge this window's agent gets, when there is one and
+    /// the terminal can show it.
+    fn badge_key(&self, window: &Window) -> Option<String> {
+        if self.outer.graphics == crate::outer::Graphics::Blocks {
+            return None;
+        }
+        let agent = self.window_agent(&window.id)?;
+        let key = badge_key(&agent.kind)?;
+        self.chat.images.ready(&key).map(|_| key)
+    }
+
+    /// Put the built-in agent badges among the pictures, once, at start.
+    pub fn load_badges(&mut self) {
+        for (kind, bytes) in BADGES {
+            let Some(key) = badge_key(kind) else { continue };
+            let result = image::load_from_memory(bytes).map(|i| (i.to_rgba8(), bytes.to_vec())).map_err(|e| e.to_string());
+            self.chat.images.arrived(key, result);
         }
     }
 
@@ -912,7 +948,8 @@ impl App {
             }
             Part::Detail => {
                 // `✳ Attache · fix/rail-flicker      needs you`
-                if let Some(a) = agent {
+                // The mark in text only where the badge is not drawn.
+                if let Some(a) = agent.filter(|_| self.badge_key(window).is_none()) {
                     let (mark, colour) = kind_mark(&a.kind);
                     let mark_style = match colour {
                         Some(c) => hl.mark(style, c),
@@ -1166,6 +1203,24 @@ fn picture_colour(name: &str) -> Color {
     const PALETTE: [u8; 16] = [25, 29, 31, 61, 64, 66, 94, 96, 97, 125, 130, 131, 133, 136, 166, 168];
     let hash = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     Color::Indexed(PALETTE[hash as usize % PALETTE.len()])
+}
+
+/// Project icons sit below the badges laid on them; both stay below any
+/// cell with a background, so a menu or a tooltip covers them.
+const ICON_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 2;
+const BADGE_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 1;
+
+/// The agent badges, built in (`assets/agents/README.md`).
+const BADGES: [(&str, &[u8]); 5] = [
+    ("claude", include_bytes!("../assets/agents/claude.png")),
+    ("codex", include_bytes!("../assets/agents/codex.png")),
+    ("agy", include_bytes!("../assets/agents/agy.png")),
+    ("gemini", include_bytes!("../assets/agents/gemini.png")),
+    ("grok", include_bytes!("../assets/agents/grok.png")),
+];
+
+fn badge_key(kind: &str) -> Option<String> {
+    BADGES.iter().any(|(k, _)| *k == kind).then(|| format!("badge:{kind}"))
 }
 
 /// What every project icon's key starts with among the pictures.

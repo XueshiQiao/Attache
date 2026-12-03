@@ -68,7 +68,18 @@ pub struct Placement {
     pub rows: u16,
     pub from: u16,
     pub rows_total: u16,
+    /// The kitty z-index. Every value here is below
+    /// `UNDER_GROUNDED_CELLS`, so a cell with a background of its own — a
+    /// menu, a tooltip — covers the picture; among pictures a higher one is
+    /// drawn over a lower one.
+    pub z: i32,
 }
+
+/// kitty draws a picture below cells that have a background colour only
+/// when its z-index is below -1,073,741,824.
+pub const UNDER_GROUNDED_CELLS: i32 = -1_073_741_824;
+/// The chat page's pictures.
+pub const PAGE_Z: i32 = UNDER_GROUNDED_CELLS - 1;
 
 #[derive(Default)]
 pub struct Images {
@@ -222,13 +233,14 @@ impl Images {
                     // first.
                     let _ = write!(
                         out,
-                        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={},p={},c={},r={},x=0,y={y},w={w},h={ch},C=1,z=-1073741825,q=2\x1b\\\x1b8",
+                        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={},p={},c={},r={},x=0,y={y},w={w},h={ch},C=1,z={},q=2\x1b\\\x1b8",
                         p.y + 1,
                         p.x + 1,
                         r.kitty_id,
                         n + 1,
                         p.cols,
-                        p.rows
+                        p.rows,
+                        p.z
                     );
                 }
             }
@@ -407,7 +419,7 @@ mod tests {
     }
 
     fn at(from: u16, rows: u16) -> Placement {
-        Placement { key: "k".into(), x: 4, y: 2, cols: 5, rows, from, rows_total: 10 }
+        Placement { key: "k".into(), x: 4, y: 2, cols: 5, rows, from, rows_total: 10, z: PAGE_Z }
     }
 
     #[test]
