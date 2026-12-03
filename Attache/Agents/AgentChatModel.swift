@@ -39,6 +39,14 @@ nonisolated struct PendingMessage: Equatable {
 /// person does reaches the agent as keys into the same pane, which
 /// attache-cli presses only after reading the screen again itself. So
 /// `tmux attach` at another desk shows exactly what was done here.
+/// A folder on the agent's machine that dropped files are saved into, and
+/// the saver: one file in, its path there (or why not) out, on the main
+/// queue. Never replaces a file — a name already taken gets " 2", " 3"….
+struct ChatDropDestination {
+    let folder: String
+    let save: (_ file: URL, _ done: @escaping @MainActor (_ path: String?, _ problem: String?) -> Void) -> Void
+}
+
 @MainActor
 final class AgentChatModel {
     enum TranscriptState { case loading, live, missing }
@@ -65,6 +73,14 @@ final class AgentChatModel {
 
     /// Called on every change; the view reads what it needs.
     var onChange: (() -> Void)?
+
+    /// Where a file dropped or pasted into the composer is saved, asked at
+    /// the moment of the drop: the window's Files folder (its pin, else the
+    /// shell's folder) when that setting is on and the folder is known, nil
+    /// otherwise — and nil keeps the older way in `stage(files:)`. Set by the
+    /// content half, which knows the window and the settings; this type
+    /// knows neither.
+    var dropDestination: (() -> ChatDropDestination?)?
 
     /// Whether the page is in front of the person: only then does an agent
     /// that finished count as seen, and only then does the pane's
@@ -456,11 +472,16 @@ final class AgentChatModel {
 
     // MARK: - Files into the message
 
-    /// Paths the agent can open for files on this Mac: the paths themselves
-    /// when the agent runs here, copies in the host's `/tmp` when it runs
-    /// elsewhere — a local path on another machine names nothing, or the
-    /// wrong file.
+    /// Paths the agent can open for files on this Mac. By default each file
+    /// is saved into the window's Files folder (`dropDestination`) on the
+    /// agent's machine and that path is typed. Without one — the setting off,
+    /// or no folder known yet — the older way: the paths themselves when the
+    /// agent runs here, copies in the host's `/tmp` when it runs elsewhere.
+    /// A local path on another machine names nothing, or the wrong file.
     func stage(files: [URL], then insert: @escaping (String) -> Void) {
+        if let destination = dropDestination?() {
+            return stage(files: files, into: destination, then: insert)
+        }
         guard !link.transport.pathsAreLocal else {
             insert(files.map { Self.shellToken($0.path) }.joined(separator: " ") + " ")
             return
@@ -495,6 +516,37 @@ final class AgentChatModel {
             }
             if !paths.isEmpty { insert(paths.map(Self.shellToken).joined(separator: " ") + " ") }
         }
+    }
+
+    /// Each file saved into the window's folder, one at a time so the names
+    /// a collision picks (" 2", " 3") are decided in drop order, and the
+    /// paths typed in that order. No size limit here, unlike the `/tmp` way:
+    /// the bytes are streamed from the file rather than read into memory.
+    private func stage(files: [URL], into destination: ChatDropDestination,
+                       then insert: @escaping (String) -> Void) {
+        var paths: [String] = []
+        var problems: [String] = []
+        var queue = files[...]
+        func next() {
+            guard let url = queue.popFirst() else {
+                if !problems.isEmpty {
+                    notice = problems.joined(separator: "; ")
+                    onChange?()
+                }
+                if !paths.isEmpty { insert(paths.map(Self.shellToken).joined(separator: " ") + " ") }
+                return
+            }
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                problems.append("\(url.lastPathComponent) is a folder")
+                return next()
+            }
+            destination.save(url) { path, problem in
+                if let path { paths.append(path) }
+                else { problems.append("\(url.lastPathComponent): \(problem ?? "could not be saved")") }
+                next()
+            }
+        }
+        next()
     }
 
     /// An image on the pasteboard with no file behind it (a screenshot):

@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum TmuxCommand {
+nonisolated enum TmuxCommand {
     /// Quote a string for tmux's command parser.
     ///
     /// Only needed for genuine user text such as a new window name — every

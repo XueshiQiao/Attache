@@ -315,6 +315,9 @@ final class TmuxSessionConnection {
     /// `@attache_tags_rev` as tmux last reported it; nil before the first
     /// report or when no tag was ever saved on this server.
     private(set) var tagRevision: String?
+    /// Each pinned window's `@attache_files_dir`, keyed by window id, as tmux
+    /// reported it. Unpinned windows are absent. See `FilesPin`.
+    private(set) var filesPinByWindow = [String: String]()
 
     /// What each pane has told us, before any strategy has had an opinion.
     ///
@@ -657,9 +660,13 @@ final class TmuxSessionConnection {
         // U+0001 separators, and `TmuxCommand.quote` is reserved for real user
         // text — these are constants written here, so there is nothing to
         // escape and nothing a name could smuggle in.
+        // The Files tool's pin rides on the path subscription rather than one
+        // of its own: it is asked at the same scope, the tool reads the two
+        // together, and a third field costs nothing a second subscription
+        // would not.
         client.send(
             "refresh-client -B '\(Self.pathSubscription):@*:"
-                + "#{pane_current_path}\u{01}#{@agent_seen}'"
+                + "#{pane_current_path}\u{01}#{@agent_seen}\u{01}#{\(FilesPin.windowOption)}'"
         )
         client.send(
             "refresh-client -B '\(Self.agentSubscription):%*:\(AgentDetector.paneFormat)'"
@@ -700,6 +707,43 @@ final class TmuxSessionConnection {
         if changed { notifyModelChanged() }
     }
 
+    /// The folder the Files tool shows for a window, and where a file dropped
+    /// on that window's chat page is saved: its pin, else its active pane's
+    /// working directory.
+    func filesFolder(ofWindow windowID: String) -> FilesFolder? {
+        FilesFolder.resolve(pin: filesPinByWindow[windowID], panePath: pathByWindow[windowID])
+    }
+
+    /// The same, for the window a pane is in.
+    func filesFolder(ofPane paneID: String) -> FilesFolder? {
+        guard let window = windows.first(where: { $0.paneIDs.contains(paneID) }) else { return nil }
+        return filesFolder(ofWindow: window.id)
+    }
+
+    /// Pins a window to `path`, or unpins it with nil. Nothing changes here
+    /// until tmux reports the option back — read straight away, for the reason
+    /// `setTags` reads its option back. Returns false for a path that cannot
+    /// be a pin (`FilesPin.isPinnable`), with nothing sent.
+    @discardableResult
+    func setFilesPin(windowID: String, path: String?) -> Bool {
+        guard let command = FilesPin.setCommand(window: windowID, path: path),
+              let read = FilesPin.readCommand(window: windowID)
+        else { return false }
+        client.send(command)
+        client.run(read) { [weak self] lines, failed in
+            guard let self, !failed else { return }
+            if noteFilesPin(window: windowID, value: lines.first ?? "") { notifyModelChanged() }
+        }
+        return true
+    }
+
+    /// Records a window's pin as tmux reported it; true when it changed.
+    private func noteFilesPin(window: String, value: String) -> Bool {
+        value.isEmpty
+            ? filesPinByWindow.removeValue(forKey: window) != nil
+            : filesPinByWindow.updateValue(value, forKey: window) != value
+    }
+
     /// Files this connection has written for a paste and not yet cleaned up.
     /// Emptied by `stop()`, because the only other cleanup runs in a command
     /// completion and a client that dies never delivers one.
@@ -720,7 +764,7 @@ final class TmuxSessionConnection {
     ///
     /// **The text goes through a file, and that is the whole design.** tmux's
     /// command parser expands `$VAR` inside a double-quoted argument — measured
-    /// on 3.6a, `set-buffer -b probe "…$HOME…"` stores `/Users/joey` — and a
+    /// on 3.6a, `set-buffer -b probe "…$HOME…"` stores `/Users/me` — and a
     /// single-quoted argument is literal but can carry neither a newline nor a
     /// single quote. Clipboard text is arbitrary and often multi-line, so there
     /// is no quoting of it that is both correct and safe. `load-buffer` takes a
@@ -1833,6 +1877,7 @@ final class TmuxSessionConnection {
                 let seen = parts.count > 1 ? TimeInterval(parts[1]) : nil
                 let seenChanged = seenByWindow[window] != seen
                 seenByWindow[window] = seen
+                let pinChanged = noteFilesPin(window: window, value: parts.count > 2 ? parts[2] : "")
                 // An empty path is what a window whose pane has already died
                 // reports. Dropping the entry rather than storing "" keeps
                 // "we have never been told" and "it is nothing" the same
@@ -1840,7 +1885,7 @@ final class TmuxSessionConnection {
                 let changed = value.isEmpty
                     ? pathByWindow.removeValue(forKey: window) != nil
                     : pathByWindow.updateValue(value, forKey: window) != value
-                if changed || seenChanged { notifyModelChanged() }
+                if changed || seenChanged || pinChanged { notifyModelChanged() }
 
             case Self.tagsSubscription:
                 guard let window else { return }

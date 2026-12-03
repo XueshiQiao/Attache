@@ -83,12 +83,43 @@ final class ChatPaneView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         build()
+        // Files dropped anywhere on the page, not only on the field: the
+        // page is most of the window and the field a strip at its foot.
+        // Nothing here registered before, so such a drop was refused.
+        registerForDraggedTypes([.fileURL])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
 
     override var isFlipped: Bool { true }
+
+    // MARK: - Files dropped on the page
+
+    private func droppedFiles(_ sender: NSDraggingInfo) -> [URL]? {
+        guard model != nil, composer.isEnabled,
+              let urls = sender.draggingPasteboard.readObjects(
+                  forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+              ) as? [URL], !urls.isEmpty
+        else { return nil }
+        return urls
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedFiles(sender) == nil ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedFiles(sender) == nil ? [] : .copy
+    }
+
+    /// The same road as a paste into the field — `AgentChatModel.stage` —
+    /// with the paths typed at the field's insertion point.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = droppedFiles(sender), let model else { return false }
+        model.stage(files: urls) { [weak self] text in self?.composer.textView.insertAtCursor(text) }
+        return true
+    }
 
     /// The page itself: a solid rounded sheet set into the window's glass,
     /// or nothing at all, by `ChatStyle`. Text set in a column straight over

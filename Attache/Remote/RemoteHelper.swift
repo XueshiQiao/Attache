@@ -56,6 +56,13 @@ nonisolated struct RemoteGitStatusBatch {
     let roots: [Root]
 }
 
+/// A `LIST` answer before it is read: the header lines and the blobs, in
+/// order. See `FileListing.parseHelperList`.
+nonisolated struct RemoteFolderFrame {
+    let headers: [String]
+    let blobs: [Data]
+}
+
 /// The client half of `RemoteHelperScript`: owns the channel process, frames
 /// requests, verifies tags, and turns the wire's two statuses plus its own
 /// channel state into `HelperOutcome`s.
@@ -293,6 +300,20 @@ nonisolated final class RemoteHelper {
             return .answered(RemoteGitStatusBatch(
                 rootIndexByPath: indexByPath, failedPathIndexes: failed, roots: roots
             ))
+        } deliver: { completion($0) }
+    }
+
+    /// One folder's entries, as the raw frame: `FileListing.parseHelperList`
+    /// reads it. Left raw here so this file — and the check that compiles it
+    /// — does not grow a dependency on the Files tool's model. Sixty seconds,
+    /// because a folder whose single `stat` overflowed the argument list is
+    /// answered one `stat` per name.
+    func list(path: String, completion: @escaping (HelperOutcome<RemoteFolderFrame>) -> Void) {
+        request(verb: "LIST", paths: [path], timeout: 60) { reply in
+            guard let reply else { return .unavailable("channel down") }
+            if let failure = Self.executionFailure(reply) { return .unavailable(failure) }
+            guard reply.status == 0 else { return .absent }
+            return .answered(RemoteFolderFrame(headers: reply.headers, blobs: reply.blobs))
         } deliver: { completion($0) }
     }
 

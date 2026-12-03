@@ -67,7 +67,10 @@ would draw.
   [lazygit](https://github.com/jesseduffield/lazygit) on the worktree that
   window is sitting in. It follows as you switch windows, restarting only when
   the repository actually changes; swap lazygit for anything else with
-  `git_tool_command` in the settings file.
+  `git_tool_command` in the settings file. A Files tab lists the window's
+  folder — or a folder you pin the window to — natively, with size and date;
+  on a host the files stay there until you double-click or drag one in, and
+  downloads keep the host's layout under a folder you choose.
 - **Settings live in `~/.config/attache.toml`** — a file you can read, edit,
   diff, keep in a dotfiles repository and restore by hand. The app rewrites only
   the lines it recognises, so your comments and anything it does not know about
@@ -155,7 +158,9 @@ tmux 回报之后才会真正生效 —— 所以你在另一个终端里敲 `pr
 - **右栏是一组工具**，用它标题行右侧的图标切换：当前窗口里 agent 的对话，以及一个 Git
   标签页 —— 在这个窗口所在的 worktree 上跑
   [lazygit](https://github.com/jesseduffield/lazygit)。它跟着你切窗口走，只有仓库真的变了
-  才会重启；想换掉 lazygit，改设置文件里的 `git_tool_command` 就行。
+  才会重启；想换掉 lazygit，改设置文件里的 `git_tool_command` 就行。还有一个 Files 标签页，
+  用原生列表显示这个窗口所在的文件夹（也可以把窗口固定到某个文件夹），带大小和日期；远程机器上的
+  文件只有你双击下载或者拖进去上传时才会传输，下载的文件按远程路径放在你选定的文件夹下。
 - **设置存在 `~/.config/attache.toml`** —— 一个你能读、能改、能 diff、能放进 dotfiles 仓库、
   能手工恢复的文件。app 只会重写它认识的那些行，所以你写的注释和它不认识的键都会原样保留。
 

@@ -51,8 +51,10 @@ MainViewController     the two-level rail + the current session's content
  │   └─ TmuxTerminalView     the surface tmux draws the whole session into
  └─ ToolRailView             the right rail: one tool up, tab icons in the header row
      ├─ ConversationSidebarView   the window's agent conversation
-     └─ GitToolView               lazygit in an app-owned terminal — not in tmux —
-                                  opened on the current window's worktree root
+     ├─ GitToolView               lazygit in an app-owned terminal — not in tmux —
+     │                            opened on the current window's worktree root
+     └─ FilesToolView             the window's folder as a native list; a host's
+                                  files listed over its helper, downloaded on request
 ```
 
 `SessionModel` and the controller beside it are split on one line: the model
@@ -70,12 +72,13 @@ controller if there is not one yet, because the rail lists the windows of every
 session it has open and acting on one of them is not conditional on having
 looked at it.
 
-Four things in the UI are authored locally and nothing else is: the hidden
+Five things in the UI are authored locally and nothing else is: the hidden
 window ids in `SessionViewController`, `expandedSessions` in
-`SessionSidebarView`, which rail tool is up in `ToolRailView`, and the windows
+`SessionSidebarView`, which rail tool is up in `ToolRailView`, the windows
 switched back to their terminal (`terminalWindows` in
-`EmbeddedSessionViewController`). tmux has no
-opinion about any of them. The Git tool's lazygit child is the app's own
+`EmbeddedSessionViewController`), and the subfolder the Files tool has been
+opened into (`browsePath` in `FilesToolView`, reset whenever the window's
+folder changes). tmux has no opinion about any of them. The Git tool's lazygit child is the app's own
 process on purpose — inside tmux it would appear in every attached client and
 outlive the app in their session lists.
 
@@ -152,6 +155,28 @@ one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
 
+**The Files tool's folder is tmux's; its downloads are the disk's.** The
+rail's third tool shows the window's folder: its pin when it has one, else
+the active pane's `pane_current_path` (`FilesFolder.resolve`). The pin is
+the window option `@attache_files_dir`, carried on the existing path
+subscription as a third field and set through the control client — a path is
+the person's text, so this is the second user of `TmuxCommand.quote` after
+renaming, and `Tools/FilesCheck` reads awkward pins back from a real tmux.
+A host's folder is read with the helper's `LIST` verb (`RemoteHelperScript`);
+a download or an upload is its own `ssh … /bin/sh -c <script> sh <path>`
+(`FileTransfer`), never a request on the helper, whose one FIFO channel the
+git readers share. Downloads land in the folder the person chose
+(`files_download_folder`) as `<folder>/<host name>/<path on the host>`
+(`FileMirror`), stamped with the host file's modification time, so each
+file's state — on the host only, downloaded, changed on the host, edited
+here — is read off the disk and remembered nowhere. Nothing is downloaded
+unasked and nothing is listed on a timer: the tool lists when it comes on
+screen, when the window or its folder changes, after its own transfers and
+on Refresh. Files dropped or pasted into a chat page are saved into the same
+folder (`chat_drops_into_files_folder`, on by default) through
+`AgentChatModel.dropDestination`, beside and never over a file of the same
+name.
+
 **A repository's pull requests and issues are attache-cli's too.** `attache-cli
 github` (0.3.24, protocol in `cli/README.md`) lists them for the repository a
 window's folder is in and reads one of them, through `gh` on that host with
@@ -207,7 +232,7 @@ after the node comes up did on the real tailnet.
 [docs/embedded-tailscale.md](docs/embedded-tailscale.md) has the design and
 every measurement, including why `SSLKEYLOGFILE` costs a re-exec.
 
-`Attache/Tmux/` and `Attache/Agents/` have no AppKit imports and should stay
+`Attache/Tmux/`, `Attache/Agents/` and `Attache/Files/` have no AppKit imports and should stay
 that way. `Attache/UI/` is the only place that touches views.
 
 ## Rules that are not style preferences
@@ -711,6 +736,36 @@ password coming back as a sentence. Run after touching `HostSetup`:
 ```sh
 Tools/HostSetupCheck/run.sh
 Tools/HostSetupCheck/remote.sh <ssh name of another Mac>   # optional
+```
+
+**The Files tool has one, and it moves real bytes through real ssh.**
+`Tools/FilesCheck/run.sh` compiles the Files model (`Attache/Files/`) with
+the shipped helper, transport and `TmuxCommand`, and runs them against a temp
+directory, a throwaway loopback sshd with its own host key and a scratch ssh
+config (nothing in `~/.ssh` is read or written), and a throwaway `-L` tmux
+server started with `-f /dev/null`. It holds that `LIST` agrees with the file
+system name for name, kind for kind, size and time — over `/bin/sh` and over
+ssh — for names with spaces, both quotes, a newline, a tab, non-ASCII, a
+leading dash, a literal `*`, dotfiles, every kind of link and a fifo, and for
+6,000 long names that overflow one `stat`'s argument list; that the reader
+refuses a frame that disagrees with itself; that the mirror's layout cannot
+climb out of the download folder; that uploads and downloads are byte-exact
+for every byte value and 3 MiB of noise through awkward names, locally, over
+ssh, and behind a login shell that prints a banner; that a copy carries the
+host's time and reads back in each of the four states; that an upload never
+replaces unasked, keeps the mode when it does, and leaves no temporary file;
+that a chat drop lands beside, not over; and that every awkward pin —
+`#{…}`, `$HOME`, `~`, quotes, a trailing `;` — reads back from tmux as given.
+Two measurements are in it: one `stat` per name took over 60 s for 6,000
+names, which timed out and took the shared helper channel down (hence
+`xargs -0`), and filtering the glob list with `set -- "$@" "$f"` never
+finished at all (quadratic; hence one glob at a time). Mutation, measured
+2026-12-02: quoting the pin with bare single quotes fails 1 case; keeping
+what precedes the download marker fails 7. Run after touching
+`Attache/Files/`, the `LIST` verb, or `FileTransfer`'s scripts:
+
+```sh
+Tools/FilesCheck/run.sh
 ```
 
 **`PipeRead` has one, and what it protects is a single line whose absence

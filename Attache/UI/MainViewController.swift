@@ -86,7 +86,9 @@ final class MainViewController: NSSplitViewController {
     /// to measure the conversation view measures the container now, because
     /// the rail's width is the rail's whichever tool is up.
     private let gitTool = GitToolView(frame: .zero)
-    private lazy var rail = ToolRailView(conversation: conversation, git: gitTool)
+    /// The third tool: the window's folder as a list.
+    private let filesTool = FilesToolView(frame: .zero)
+    private lazy var rail = ToolRailView(conversation: conversation, git: gitTool, files: filesTool)
     private var conversationItem: NSSplitViewItem?
     private var appliedConversationWidth: CGFloat?
     private var hasPlacedConversation = false
@@ -134,7 +136,9 @@ final class MainViewController: NSSplitViewController {
                     // nothing to say. With the Git tool up the rail is showing
                     // a repository, which a window has whether or not an agent
                     // is in it — hiding it would end lazygit mid-look.
-                    || rail.activeTool == .git))
+                    // The same holds for the Files tool: a window has a
+                    // folder whether or not an agent is in it.
+                    || rail.activeTool == .git || rail.activeTool == .files))
     }
 
     /// What the View menu's checkmark and the corner toggle read: the rail as
@@ -2124,6 +2128,28 @@ final class MainViewController: NSSplitViewController {
             summary: path.flatMap { service?.summary(forPath: $0) }
         )
 
+        // The Files tool follows the same window: its pin, else its shell's
+        // folder. The pin closure is bound to *this* window's connection, so
+        // a click lands on the window the list was showing even if another
+        // has come on screen since (`wireSidebar`'s rule).
+        let filesWindowKey = windowKey
+        filesTool.update(
+            host: currentHost.map { host in
+                FilesToolView.HostEnv(
+                    id: host.id, name: host.displayName, isLocal: host.isLocal,
+                    transport: host.transport, helper: host.helper,
+                    reachable: host.isLocal || host.state == .ready
+                )
+            },
+            windowKey: filesWindowKey,
+            folder: windowID.flatMap { connection?.filesFolder(ofWindow: $0) },
+            setPin: windowID.flatMap { id in
+                connection.map { connection in
+                    { [weak connection] path in connection?.setFilesPin(windowID: id, path: path) ?? false }
+                }
+            }
+        )
+
         // Off screen is off duty: a hidden rail keeping a transcript watcher
         // alive would re-render a conversation nobody can see on every write
         // the agent makes. `follow(nil)` is what stops the watcher — and for
@@ -2158,6 +2184,7 @@ final class MainViewController: NSSplitViewController {
     /// a divider drag collapses the item behind the rule's back.
     private func syncGitToolVisibility() {
         gitTool.isRailVisible = isConversationRailVisible
+        filesTool.isRailVisible = isConversationRailVisible
     }
 
     private func placeholderForConversation(evidence: AgentPaneEvidence?) -> String {

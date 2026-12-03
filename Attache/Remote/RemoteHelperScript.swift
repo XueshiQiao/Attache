@@ -9,7 +9,7 @@ import Foundation
 /// host as one argv word on every connection — nothing is installed remotely,
 /// so there is no remote version to skew against.
 ///
-/// Five remote features reduce to "run a small read-only thing over there and
+/// Six remote features (the Files tool's `LIST` is the newest) reduce to "run a small read-only thing over there and
 /// get bytes back", and doing each as its own `ssh host cmd` fails on the
 /// channel budget, not on speed: `MaxSessions` defaults to 10 per network
 /// connection, which is exactly what one ControlMaster multiplexes, and
@@ -45,6 +45,29 @@ import Foundation
 /// been state here (the stat-triple fingerprints) lives on the client, which
 /// compares the answers instead.
 ///
+/// `LIST` (the Files tool) answers one folder. Names travel as one
+/// NUL-separated blob, because NUL is the one byte a file name cannot hold —
+/// a newline it can. Kinds come from `test` builtins, so there is no process
+/// per entry. Sizes and times come from `stat` run by `xargs -0`, which
+/// splits the names into as few runs as the argument limit allows and keeps
+/// their order. If the answer is not exactly one line per name (a name
+/// vanished, or this `xargs` has no `-0`), a folder of up to 200 names is
+/// asked one `stat` per name and a bigger one is sent with its sizes unknown:
+/// unknown is honest, while one `stat` per name was measured at over 60 s for
+/// 6,000 names on macOS — which timed out and took the whole channel, the
+/// git readers' share included, down with it. Symlinks to files get a second
+/// blob, `LINKS`, of their targets' stats in the same order, because a
+/// download reads the target. It runs in a subshell so its `cd` and `set --`
+/// touch nothing the loop keeps. `FileListing.parseHelperList` is the reader.
+///
+/// Each glob is tried on its own and kept only if it matched, rather than
+/// globbing all three and filtering the argument list: filtering means
+/// `set -- "$@" "$f"` once per name, which copies the whole list every time
+/// and did not finish 6,000 names in three minutes. An unmatched glob is the
+/// pattern itself, which cannot exist (a file of that name would have matched
+/// it). A name that vanishes between the glob and the tests is kind `-`, and
+/// the reader drops it.
+///
 /// The script contains **no single quote anywhere** — `helperScriptHasNoSingleQuote`
 /// is checked by `Tools/HelperCheck` — because the whole text travels inside
 /// one level of single-quoting (`TmuxTransport.helperArgv`).
@@ -62,8 +85,10 @@ enum RemoteHelperScript {
 
     if stat -f "%d %i %z %m" / >/dev/null 2>&1; then
       st() { stat -f "%d %i %z %m" -- "$1" 2>/dev/null; }
+      SF=-f; SFMT="%d %i %z %m"
     else
       st() { stat -c "%d %i %s %Y" -- "$1" 2>/dev/null; }
+      SF=-c; SFMT="%d %i %s %Y"
     fi
 
     emit_file() {
@@ -123,6 +148,66 @@ enum RemoteHelperScript {
           i=$((i + 1))
         done
         say "END $tag 0" ;;
+
+      LIST)
+        IFS= read -r p || break
+        if [ ! -e "$p" ]; then
+          say "BEGIN $tag"; say "ABSENT"; say "END $tag 1"
+        elif [ ! -d "$p" ] || [ ! -r "$p" ] || [ ! -x "$p" ]; then
+          say "BEGIN $tag"; say "unreadable: $p"; say "END $tag 3"
+        else
+          say "BEGIN $tag"
+          (
+            cd "$p" || exit 0
+            kinds=""
+            set --
+            for g in *; do if [ -e "$g" ] || [ -L "$g" ]; then set -- *; fi; break; done
+            for g in .[!.]*; do if [ -e "$g" ] || [ -L "$g" ]; then set -- "$@" .[!.]*; fi; break; done
+            for g in ..?*; do if [ -e "$g" ] || [ -L "$g" ]; then set -- "$@" ..?*; fi; break; done
+            for f do
+              if [ -L "$f" ]; then
+                if [ -d "$f" ]; then k=L; elif [ -f "$f" ]; then k=l; elif [ -e "$f" ]; then k=o; else k=x; fi
+              elif [ -d "$f" ]; then k=d
+              elif [ -f "$f" ]; then k=f
+              elif [ -e "$f" ]; then k=o
+              else k=-
+              fi
+              kinds="$kinds$k"
+            done
+            if [ "$#" -eq 0 ]; then
+              say "NAMES 0"; say "BYTES 0"; say ""
+              say "KINDS "; say "BYTES 0"; say ""
+              exit 0
+            fi
+            n=$(printf "%s\\000" "$@" | wc -c); n=$((n))
+            say "NAMES $#"; say "BYTES $n"; printf "%s\\000" "$@"; say ""
+            say "KINDS $kinds"
+            out=$(printf "%s\\000" "$@" | xargs -0 stat $SF "$SFMT" -- 2>/dev/null)
+            c=0
+            if [ -n "$out" ]; then c=$(printf "%s\\n" "$out" | wc -l); c=$((c)); fi
+            if [ "$c" -ne "$#" ]; then
+              out=""
+              if [ "$#" -le 200 ]; then
+                for f do
+                  s=$(st "$f"); [ -n "$s" ] || s="- - - -"
+                  out="$out$s
+    "
+                done
+                out=${out%?}
+              fi
+            fi
+            n=$(printf "%s\\n" "$out" | wc -c); n=$((n))
+            say "BYTES $n"; printf "%s\\n" "$out"; say ""
+            case $kinds in *l*)
+              out=$(for f do
+                if [ -L "$f" ] && [ ! -d "$f" ] && [ -f "$f" ]; then printf "%s\\000" "$f"; fi
+              done | xargs -0 stat -L $SF "$SFMT" -- 2>/dev/null)
+              n=$(printf "%s\\n" "$out" | wc -c); n=$((n))
+              say "LINKS"; say "BYTES $n"; printf "%s\\n" "$out"; say ""
+            esac
+          )
+          say "END $tag 0"
+        fi ;;
 
       PROBE)
         IFS= read -r p || break

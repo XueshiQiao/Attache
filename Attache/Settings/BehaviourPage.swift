@@ -3,6 +3,7 @@
 //  Attache
 //
 
+import AppKit
 import SwiftUI
 
 // Settings that change what the app does rather than how it looks.
@@ -351,6 +352,54 @@ struct BehaviourPage: View {
                 )
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section {
+                HStack {
+                    featureLabel(
+                        "arrow.down.circle", store.filesDownloadFolder == nil ? .gray : .blue,
+                        "Download folder",
+                        store.filesDownloadFolder.map { ($0 as NSString).abbreviatingWithTildeInPath }
+                            ?? "Not chosen yet — the first download will ask."
+                    )
+                    Spacer(minLength: 8)
+                    Button("Choose…") { store.chooseFilesDownloadFolder() }
+                    if let folder = store.filesDownloadFolder {
+                        Button("Show") {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                        }
+                    }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { store.chatDropsIntoFilesFolder },
+                    set: { store.setChatDropsIntoFilesFolder($0) }
+                )) {
+                    iconLabel(
+                        "tray.and.arrow.down",
+                        store.chatDropsIntoFilesFolder ? .blue : .gray,
+                        "Save files dropped on a chat into the window's folder"
+                    )
+                }
+            } header: {
+                Text("Files")
+            } footer: {
+                Text(
+                    "The Files tool in the right rail shows the folder of the window on screen: "
+                        + "the shell's folder, or the folder you pinned the window to. Files on a "
+                        + "host stay there until you ask for one; it is then kept in the download "
+                        + "folder at <folder>/<host name>/<path on the host>, which is how the tool "
+                        + "can tell a downloaded file from one that changed on the host since.\n\n"
+                        + "With the switch on, a file dropped or pasted into a chat is copied into "
+                        + "that same folder (beside, never over, a file of the same name) and its "
+                        + "path is typed into the message. Off, an agent on this Mac is given the "
+                        + "file's own path and one on a host a copy in the host's /tmp."
+                )
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AppSettings.didChange)) { _ in
+                store.refreshFilesSettings()
             }
 
             Section {

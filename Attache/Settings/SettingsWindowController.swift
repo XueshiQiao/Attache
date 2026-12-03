@@ -51,6 +51,8 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var gitAutoFetch: Bool
     @Published private(set) var gitAutoFetchMinutes: Int
     @Published private(set) var hidesConversationWithoutAgent: Bool
+    @Published private(set) var filesDownloadFolder: String?
+    @Published private(set) var chatDropsIntoFilesFolder: Bool
 
     // ─── Remote hosts (Behaviour page) ───────────────────────────────────────
 
@@ -309,6 +311,8 @@ final class SettingsStore: ObservableObject {
         gitAutoFetch = AppSettings.gitAutoFetch
         gitAutoFetchMinutes = AppSettings.gitAutoFetchMinutes
         hidesConversationWithoutAgent = AppSettings.hidesConversationWithoutAgent
+        filesDownloadFolder = AppSettings.filesDownloadFolder?.path
+        chatDropsIntoFilesFolder = AppSettings.chatDropsIntoFilesFolder
         windowOpacity = AppSettings.windowOpacity
         blurRadius = AppSettings.blurRadius
         railExtraOpacity = AppSettings.railExtraOpacity
@@ -437,6 +441,32 @@ final class SettingsStore: ObservableObject {
     func setHidesConversationWithoutAgent(_ hides: Bool) {
         AppSettings.hidesConversationWithoutAgent = hides
         hidesConversationWithoutAgent = hides
+        AppSettings.notifyChanged()
+    }
+
+    func setFilesDownloadFolder(_ folder: URL?) {
+        AppSettings.filesDownloadFolder = folder
+        filesDownloadFolder = folder?.path
+        AppSettings.notifyChanged()
+    }
+
+    /// The chooser behind the Files section's button. Shared with the Files
+    /// tool's own first-download prompt so both ask the same question.
+    func chooseFilesDownloadFolder() {
+        guard let folder = FilesDownloadFolderPanel.run(current: AppSettings.filesDownloadFolder) else { return }
+        setFilesDownloadFolder(folder)
+    }
+
+    /// The Files tool can set the folder too (its first download asks), so
+    /// the page re-reads it whenever any setting changes.
+    func refreshFilesSettings() {
+        let folder = AppSettings.filesDownloadFolder?.path
+        if folder != filesDownloadFolder { filesDownloadFolder = folder }
+    }
+
+    func setChatDropsIntoFilesFolder(_ drops: Bool) {
+        AppSettings.chatDropsIntoFilesFolder = drops
+        chatDropsIntoFilesFolder = drops
         AppSettings.notifyChanged()
     }
 

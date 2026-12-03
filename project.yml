@@ -147,7 +147,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: me.xueshi.attache
         MARKETING_VERSION: "1.4"
-        CURRENT_PROJECT_VERSION: "9"
+        CURRENT_PROJECT_VERSION: "10"
         GENERATE_INFOPLIST_FILE: YES
         # A *partial* Info.plist, merged on top of the generated one. Sparkle
         # needs `SUFeedURL` and `SUPublicEDKey` in the bundle, and neither has an

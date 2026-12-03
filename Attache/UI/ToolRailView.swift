@@ -8,8 +8,8 @@ import AppKit
 /// The right-hand rail as a whole: one tool showing, the others a click away.
 ///
 /// The rail used to *be* the conversation; now the conversation is the first
-/// of its tools and Git is the second. This container owns nothing but the
-/// choice — which tool is up — and the pair of icons that make it. The tools
+/// of its tools, Git the second and Files the third. This container owns nothing but the
+/// choice — which tool is up — and the icons that make it. The tools
 /// draw their own headers, so the icons sit *over* the header row, at its
 /// right end, and each tool leaves that corner blank via
 /// `reserveHeaderSpace`. Chosen over a tab strip of its own row in a mock-up
@@ -26,6 +26,7 @@ final class ToolRailView: NSView {
     enum Tool {
         case conversation
         case git
+        case files
     }
 
     private(set) var activeTool: Tool = .conversation
@@ -35,8 +36,10 @@ final class ToolRailView: NSView {
 
     private let conversationView: ConversationSidebarView
     private let gitView: GitToolView
+    private let filesView: FilesToolView
     private let conversationButton = RailButton()
     private let gitButton = RailButton()
+    private let filesButton = RailButton()
     /// Collapse every turn, expand every turn, and a hairline before the tabs.
     /// Shown only when there are turns on screen to fold — see
     /// `showFoldButtons`. They used to sit in the content half's title band,
@@ -46,9 +49,10 @@ final class ToolRailView: NSView {
     private let foldSeparator = NSBox()
     private var clusterCenterY: NSLayoutConstraint?
 
-    init(conversation: ConversationSidebarView, git: GitToolView) {
+    init(conversation: ConversationSidebarView, git: GitToolView, files: FilesToolView) {
         conversationView = conversation
         gitView = git
+        filesView = files
         super.init(frame: .zero)
         build()
     }
@@ -59,7 +63,7 @@ final class ToolRailView: NSView {
     private func build() {
         translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [conversationView, gitView] {
+        for view in [conversationView, gitView, filesView] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
             NSLayoutConstraint.activate([
@@ -79,6 +83,7 @@ final class ToolRailView: NSView {
              "Conversation", #selector(conversationClicked)),
             (gitButton, "arrow.triangle.branch",
              "Git (\(AppSettings.gitToolCommand))", #selector(gitClicked)),
+            (filesButton, "folder", "Files", #selector(filesClicked)),
         ] {
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
             button.imageScaling = .scaleProportionallyDown
@@ -101,7 +106,7 @@ final class ToolRailView: NSView {
         foldSeparator.heightAnchor.constraint(equalToConstant: 12).isActive = true
 
         let cluster = NSStackView(views: [
-            collapseButton, expandButton, foldSeparator, conversationButton, gitButton,
+            collapseButton, expandButton, foldSeparator, conversationButton, gitButton, filesButton,
         ])
         cluster.orientation = .horizontal
         cluster.alignment = .centerY
@@ -125,13 +130,14 @@ final class ToolRailView: NSView {
 
         showFoldButtons(false)
         gitView.reserveHeaderSpace(Self.tabsWidth)
+        filesView.reserveHeaderSpace(Self.tabsWidth)
 
         apply(tool: .conversation)
     }
 
-    /// 2 × 24pt of tab, the 2pt between them, and air so a truncating title
-    /// does not touch the first glyph.
-    private static let tabsWidth: CGFloat = 58
+    /// 3 × 24pt of tab, the 2 × 2pt between them, and air so a truncating
+    /// title does not touch the first glyph.
+    private static let tabsWidth: CGFloat = 84
     /// The fold pair in front of the tabs: 2 × 24 + 2, then 7 + 1 + 7 of
     /// hairline.
     private static let foldWidth: CGFloat = 65
@@ -154,6 +160,7 @@ final class ToolRailView: NSView {
         let top: CGFloat = AppSettings.paneCards ? 12 : 30
         conversationView.setHeaderTop(top)
         gitView.setHeaderTop(top)
+        filesView.setHeaderTop(top)
         clusterCenterY?.constant = top + 13
     }
 
@@ -161,6 +168,7 @@ final class ToolRailView: NSView {
     @objc private func expandClicked() { conversationView.expandAllTurns() }
     @objc private func conversationClicked() { select(.conversation) }
     @objc private func gitClicked() { select(.git) }
+    @objc private func filesClicked() { select(.files) }
 
     func select(_ tool: Tool) {
         guard tool != activeTool else { return }
@@ -173,6 +181,8 @@ final class ToolRailView: NSView {
         conversationView.isHidden = tool != .conversation
         gitView.isHidden = tool != .git
         gitView.isRevealed = tool == .git
+        filesView.isHidden = tool != .files
+        filesView.isRevealed = tool == .files
         applyChromeTheme()
     }
 
@@ -181,10 +191,11 @@ final class ToolRailView: NSView {
         applyHeaderTop()
         conversationView.applyChromeTheme()
         gitView.applyChromeTheme()
+        filesView.applyChromeTheme()
         collapseButton.contentTintColor = theme.faintText
         expandButton.contentTintColor = theme.faintText
         foldSeparator.fillColor = theme.faintText.withAlphaComponent(0.35)
-        for (button, tool) in [(conversationButton, Tool.conversation), (gitButton, .git)] {
+        for (button, tool) in [(conversationButton, Tool.conversation), (gitButton, .git), (filesButton, .files)] {
             let active = tool == activeTool
             button.contentTintColor = active ? theme.text : theme.faintText
             button.layer?.backgroundColor = active ? theme.hover.cgColor : nil

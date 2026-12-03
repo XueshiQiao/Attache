@@ -1835,6 +1835,33 @@ final class ComposerTextView: NSTextView {
         NSSound.beep()
     }
 
+    /// A file dropped on the field goes the way a pasted one does. Left to
+    /// NSTextView, a drop typed the file's local path, bare and unquoted —
+    /// a path that names nothing when the agent runs on another machine, and
+    /// that splits at the first space when it runs here.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard isEditable, let onPasteFiles,
+              let urls = sender.draggingPasteboard.readObjects(
+                  forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+              ) as? [URL], !urls.isEmpty
+        else { return super.performDragOperation(sender) }
+        let at = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+        window?.makeFirstResponder(self)
+        onPasteFiles(urls) { [weak self] text in
+            guard let self else { return }
+            let range = NSRange(location: min(at, (self.string as NSString).length), length: 0)
+            self.insertText(text, replacementRange: range)
+        }
+        return true
+    }
+
+    /// Text for a file dropped somewhere else on the chat page: at the
+    /// insertion point, as a paste would put it.
+    func insertAtCursor(_ text: String) {
+        window?.makeFirstResponder(self)
+        insertText(text, replacementRange: selectedRange())
+    }
+
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         // A plain Return only: ⇧/⌥ add a line, ⌃/⌘ are someone else's

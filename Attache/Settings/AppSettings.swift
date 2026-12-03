@@ -68,6 +68,9 @@ enum AppSettings {
         static let sshPath                = "ssh_path"
         static let paneCards              = "pane_cards"
         static let embeddedTailscale      = "embedded_tailscale"
+        static let filesDownloadFolder    = "files_download_folder"
+        static let filesShowHidden        = "files_show_hidden"
+        static let chatDropsIntoFilesFolder = "chat_drops_into_files_folder"
     }
 
     /// The old `UserDefaults` name for each key, for the migration and nothing
@@ -347,6 +350,36 @@ enum AppSettings {
             return (value?.isEmpty ?? true) ? "lazygit" : value!
         }
         set { store.set(newValue, forKey: Key.gitToolCommand) }
+    }
+
+    /// Where the Files tool keeps what it downloads from a host, mirrored as
+    /// `<this folder>/<host name>/<path on the host>` (`FileMirror`). nil
+    /// until the person picks one: the first download asks, because a folder
+    /// chosen for them is one they then have to go and find.
+    static var filesDownloadFolder: URL? {
+        get {
+            let value = store.string(forKey: Key.filesDownloadFolder)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value, !value.isEmpty else { return nil }
+            return URL(fileURLWithPath: (value as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        set { store.set(newValue?.path, forKey: Key.filesDownloadFolder) }
+    }
+
+    /// Whether the Files tool lists names that begin with a dot. Off by
+    /// default, as in Finder.
+    static var filesShowHidden: Bool {
+        get { store.object(forKey: Key.filesShowHidden) as? Bool ?? false }
+        set { store.set(newValue, forKey: Key.filesShowHidden) }
+    }
+
+    /// Whether a file dropped or pasted into a chat page is saved into the
+    /// window's Files folder (its pin, else the shell's folder) before its
+    /// path is typed. Off restores the old way: the file's own path for an
+    /// agent on this Mac, a copy in the host's `/tmp` for one elsewhere.
+    static var chatDropsIntoFilesFolder: Bool {
+        get { store.object(forKey: Key.chatDropsIntoFilesFolder) as? Bool ?? true }
+        set { store.set(newValue, forKey: Key.chatDropsIntoFilesFolder) }
     }
 
     static var conversationWidth: CGFloat {

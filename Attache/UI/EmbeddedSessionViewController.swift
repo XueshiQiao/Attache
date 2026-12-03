@@ -455,6 +455,26 @@ final class EmbeddedSessionViewController: NSViewController {
             return entry.model
         }
         let model = AgentChatModel(link: HostAgents.shared(for: host.transport).link, pane: pane, known: known)
+        // The Files tool's folder for the window this pane is in, read at the
+        // moment of the drop — a `cd` or a new pin since the page opened is
+        // where the file goes.
+        let transport = host.transport
+        model.dropDestination = { [weak self] in
+            guard AppSettings.chatDropsIntoFilesFolder,
+                  let folder = self?.connection.filesFolder(ofPane: pane)?.path
+            else { return nil }
+            return ChatDropDestination(folder: folder) { file, done in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = FileTransfer.saveDropped(file: file, into: folder, transport: transport)
+                    DispatchQueue.main.async {
+                        switch result {
+                        case .success(let path): done(path, nil)
+                        case .failure(let failure): done(nil, failure.message)
+                        }
+                    }
+                }
+            }
+        }
         model.start()
         chatModels.append((pane, model))
         while chatModels.count > 8 { chatModels.removeFirst().model.stop() }
