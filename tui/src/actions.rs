@@ -502,8 +502,11 @@ impl App {
         self.cli_run(vec!["tags"], Request::Tags);
     }
 
+    /// Also the icons: a right-click is when the person is looking, and
+    /// the file is theirs to edit by hand, with nothing to say it changed.
     pub fn reload_projects(&mut self) {
         self.cli_run(vec!["projects"], Request::Projects);
+        self.cli_run(vec!["icons"], Request::Icons);
     }
 
     pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
@@ -530,6 +533,23 @@ impl App {
                 }
             }
             Request::Projects => self.projects = host::parse_projects(&lines),
+            Request::Icons => {
+                // A failed read (an old attache-cli without `icons`) leaves
+                // whatever was there: the letters stand in.
+                if lines.last().is_some_and(|l| l.contains("\"icons\"")) {
+                    self.icons = host::parse_icons(&lines);
+                    let wanted = self
+                        .icons
+                        .iter()
+                        .filter_map(|i| match &i.kind {
+                            host::IconKind::Image(path) => Some((crate::rail::icon_key(path), crate::chat::images::Source::File(path.clone()))),
+                            _ => None,
+                        })
+                        .collect();
+                    let cli = self.cli.clone();
+                    self.chat.images.want(wanted, cli.as_ref(), &self.events);
+                }
+            }
             Request::ProjectDraft { window } => match host::parse_draft(&lines) {
                 Ok(draft) if self.overlay.is_none() && self.window(&window).is_some() => {
                     self.overlay =

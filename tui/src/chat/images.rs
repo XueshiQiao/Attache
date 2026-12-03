@@ -191,7 +191,7 @@ impl Images {
                         let _ = write!(out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", r.kitty_id);
                     }
                 }
-                for p in &now {
+                for (n, p) in now.iter().enumerate() {
                     let Some(State::Ready(r)) = self.states.get_mut(&p.key) else { continue };
                     if !r.sent {
                         kitty_send(out, r.kitty_id, &r.png);
@@ -206,13 +206,18 @@ impl Images {
                     // keeps the terminal from answering on our stdin, and
                     // the z-index puts the picture below every cell with a
                     // background colour, so a tooltip or a menu — filled
-                    // with the terminal's own background — covers it.
+                    // with the terminal's own background — covers it. Each
+                    // placement has its own number: one picture can be in
+                    // several places at once (the rail's project icons), and
+                    // a second placement under the same number moves the
+                    // first.
                     let _ = write!(
                         out,
-                        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={},p=1,c={},r={},x=0,y={y},w={w},h={ch},C=1,z=-1073741825,q=2\x1b\\\x1b8",
+                        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={},p={},c={},r={},x=0,y={y},w={w},h={ch},C=1,z=-1073741825,q=2\x1b\\\x1b8",
                         p.y + 1,
                         p.x + 1,
                         r.kitty_id,
+                        n + 1,
                         p.cols,
                         p.rows
                     );

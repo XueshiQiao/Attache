@@ -29,6 +29,7 @@ mod usage;
 mod watch;
 mod projects;
 mod tags;
+mod icons;
 
 use serde_json::json;
 
@@ -84,6 +85,7 @@ fn dispatch(args: &[String]) -> i32 {
         "project" => projects::run(rest),
         "tags" => tags::run_list(rest),
         "tag" => tags::run(rest),
+        "icons" => icons::run(rest),
         "mermaid" => mermaid::run(rest),
         "github" => github::run(rest),
         "prices" => prices::run(rest),
@@ -92,7 +94,7 @@ fn dispatch(args: &[String]) -> i32 {
         "uninstall" => setup::run_uninstall(),
         _ => {
             eprintln!(
-                "attache-cli {}\n\nUsage:\n  attache-cli version\n  attache-cli send <file>...\n  attache-cli agents [--pane %N]\n  attache-cli seen <kind> <conversation>\n  attache-cli rename <%pane> --name <base64>\n  attache-cli follow <claude|agy> <transcript> [--before <offset>]\n  attache-cli input <%pane> --text <base64> [--enter] | --key <name> --if <approval:<fingerprint>|panel|working>\n  attache-cli screen <%pane>\n  attache-cli usage [--watch]\n  attache-cli projects\n  attache-cli project save [--id <id>] --name <base64> --path <base64> --command <base64>\n  attache-cli project remove <id>\n  attache-cli project open <id> --session <$N>\n  attache-cli project draft <@window>\n  attache-cli project commands [--set <base64>]\n  attache-cli mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]\n  attache-cli github prs|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]\n  attache-cli github pr|issue <number> --path <base64>\n  attache-cli prices [update]\n  attache-cli guard <mask|restore|run|hook|test|rules|events|reveal|vault|status|install|uninstall|pause> ...\n  attache-cli setup | uninstall\n  attache-cli statusline claude   (run by Claude Code)",
+                "attache-cli {}\n\nUsage:\n  attache-cli version\n  attache-cli send <file>...\n  attache-cli agents [--pane %N]\n  attache-cli seen <kind> <conversation>\n  attache-cli rename <%pane> --name <base64>\n  attache-cli follow <claude|agy> <transcript> [--before <offset>]\n  attache-cli input <%pane> --text <base64> [--enter] | --key <name> --if <approval:<fingerprint>|panel|working>\n  attache-cli screen <%pane>\n  attache-cli usage [--watch]\n  attache-cli projects\n  attache-cli project save [--id <id>] --name <base64> --path <base64> --command <base64>\n  attache-cli project remove <id>\n  attache-cli project open <id> --session <$N>\n  attache-cli project draft <@window>\n  attache-cli project commands [--set <base64>]\n  attache-cli icons [--data]\n  attache-cli mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]\n  attache-cli github prs|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]\n  attache-cli github pr|issue <number> --path <base64>\n  attache-cli prices [update]\n  attache-cli guard <mask|restore|run|hook|test|rules|events|reveal|vault|status|install|uninstall|pause> ...\n  attache-cli setup | uninstall\n  attache-cli statusline claude   (run by Claude Code)",
                 env!("CARGO_PKG_VERSION")
             );
             if cmd == "help" || cmd == "--help" {

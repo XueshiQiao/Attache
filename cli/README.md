@@ -35,6 +35,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
+| `icons [--data]` | clients | the pictures the person chose for their projects' folders, one JSON object a line; never looks for one itself |
 | `mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]` | clients | draws a Mermaid diagram as a PNG, for a ```` ```mermaid ```` block in a reply |
 | `github prs\|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]` | clients | a page of the pull requests or issues of the GitHub repository that folder belongs to, newest change first |
 | `github pr\|issue <number> --path <base64>` | clients | that one, with its description and what was said under it |
@@ -94,6 +95,19 @@ person has written a list, it is the commands their saved projects run.
 That line is always the last, so an answer without it was cut short; it
 carries `commands_why` when the list in the file cannot be edited from a
 client (written over several lines).
+
+`icons` (0.3.29): one line per `[[icon]]` of the file below, in its
+order — `folder` (a full path, `~` expanded, no trailing slash) and one of
+`image` (a full path to a PNG, JPEG, GIF or WebP file of at most 1 MiB),
+`emoji` or `letters` (one or two characters), with `colour` (`#rrggbb`)
+beside letters or alone (recolouring the letters a client works out) —
+then `{"icons":N}`. An entry that cannot be used comes with `why` and no
+kind; a client skips it. A client draws the entry of the deepest folder
+holding a window's folder, and its own letters where there is none. With
+`--data` each image's bytes come along as `data` (base64), for a client
+that cannot open this host's files. Nothing here looks for an icon in a
+repository: which picture a project gets is the person's choice, and
+`docs/project-icons.md` tells whoever fills the file in how to find one.
 
 `tags`: one line, `{"tags":[{"id","name","color"},…],"colors":[…]}`, the
 tags in the file's order and the colour names (`gray`, `red`, `orange`,
@@ -349,6 +363,11 @@ Window tags too: `~/.config/attache-tags.toml`, one `[[tag]]` block each
 values in the block being changed, through a link to the file it points
 at. A block written without an `id` works under one worked out from its
 name.
+
+Project icons are the person's as well, and this program only reads
+them: `~/.config/attache-icons.toml`, one `[[icon]]` block each (`folder`,
+then `image`, `emoji` or `letters`, and `colour`), written by hand or by an
+agent following `docs/project-icons.md`.
 
 The privacy guard's rules are the person's too:
 `~/.config/attache-guard.toml` (`enabled`, `paused_until`, `allow = [...]`,

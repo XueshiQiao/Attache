@@ -36,9 +36,13 @@ middle instead of the terminal, as the Mac app does; `Ctrl-] t` (or the
 page's Terminal button, or the window's menu) switches to the terminal and
 back, and the terminal keeps running under the page either way. Each
 window is an entry of two or three lines beside a picture two rows tall:
-the repository's initials on a colour worked out from its name (an
-outline when the folder is in no repository), with the agent's mark under
-it. The first line is what the window's conversation is about (the pane
+the icon the person chose for the folder in `~/.config/attache-icons.toml`
+(read through `attache-cli icons`, at start and on every right-click of
+the rail; see `docs/project-icons.md`) — drawn as a picture in Ghostty,
+kitty, WezTerm and iTerm2, and as its letters on the picture's own
+average colour elsewhere — else the repository's initials on a colour
+worked out from its name, or an outline when the folder is in no
+repository; the agent's mark is under it. The first line is what the window's conversation is about (the pane
 title Claude writes), or the window's name when there is none, with its
 tag dots, the agent's state as a dot and how long it has been in it; a
 finished turn nobody has looked at is bold. The second line is the

@@ -13,6 +13,7 @@ use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 use crate::model::Window;
+use crate::chat::images::Placement;
 use crate::overlay::{Menu, put};
 use crate::sidebar::{TOOLS, Tool};
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
@@ -739,39 +740,120 @@ impl App {
         self.show_rail && self.chat.agents.iter().any(|a| a.since > 0)
     }
 
-    /// The picture, four cells wide: two rows of the repository's letters
-    /// on a colour of their own, an outline for a folder that is in no
-    /// repository, and under either, on the third line, the agent's mark.
-    /// It keeps its own colours on the selected row, so a window is found
-    /// by its picture wherever the highlight is.
+    /// The picture, four cells wide and two rows tall, with the agent's mark
+    /// under it on the third line. What it shows, first that applies:
+    ///
+    /// - the icon the person chose for the folder (`attache-cli icons`):
+    ///   an image placed over blank cells (kitty, iTerm2) — or, where the
+    ///   terminal shows no pictures, its letters on the image's own average
+    ///   colour; an emoji; letters and a colour of their choosing;
+    /// - the repository's initials on a colour worked out from its name;
+    /// - an outline, for a folder in no repository.
+    ///
+    /// It keeps its own colours on the selected row, so a window is found by
+    /// its picture wherever the highlight is.
     #[allow(clippy::too_many_arguments)]
     fn draw_picture(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, line: usize, style: Style) {
-        let mut x = x;
-        match (line, self.repos.get(&window.id)) {
-            (0 | 1, Some(repo)) => {
-                let block = Style::new().bg(picture_colour(&repo.name)).fg(Color::Indexed(231)).add_modifier(Modifier::BOLD);
-                let text = if line == 0 { format!(" {:<2} ", initials(&repo.name)) } else { "    ".to_string() };
-                // `{:<2}` pads by characters; a wide initial is already two cells.
-                let text = if line == 0 && initials(&repo.name).width() == 2 { format!(" {} ", initials(&repo.name)) } else { text };
-                put(buf, &mut x, y, right, &text, block);
+        let mut cx = x;
+        if line == 2 {
+            if let Some(agent) = self.window_agent(&window.id) {
+                let (mark, colour) = kind_mark(&agent.kind);
+                cx += 1;
+                let mark_style = match colour {
+                    Some(c) => style.remove_modifier(Modifier::REVERSED).fg(c),
+                    None => style,
+                };
+                put(buf, &mut cx, y, right, mark, mark_style);
             }
-            (0 | 1, None) => {
-                let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
-                put(buf, &mut x, y, right, outline, style.fg(DIM));
-            }
-            (2, _) => {
-                if let Some(agent) = self.window_agent(&window.id) {
-                    let (mark, colour) = kind_mark(&agent.kind);
-                    x += 1;
-                    let mark_style = match colour {
-                        Some(c) => style.remove_modifier(Modifier::REVERSED).fg(c),
-                        None => style,
-                    };
-                    put(buf, &mut x, y, right, mark, mark_style);
+            return;
+        }
+        if line > 1 {
+            return;
+        }
+        let repo = self.repos.get(&window.id);
+        let name = repo.map(|r| r.name.clone()).unwrap_or_else(|| folder_name(&window.path));
+        let icon = host::icon_for(&self.icons, &window.path);
+        let chosen = |icon: &host::ProjectIcon| icon.colour.map(|c| self.rgb(c));
+        match icon.map(|i| (i, &i.kind)) {
+            Some((icon, host::IconKind::Image(path))) => {
+                let key = icon_key(path);
+                match self.chat.images.ready(&key) {
+                    Some(_) if self.outer.graphics != crate::outer::Graphics::Blocks => {
+                        // Cells with no background of their own: the picture
+                        // sits below any cell that has one (`Images::emit`).
+                        put(buf, &mut cx, y, right, "    ", Style::reset());
+                        self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2 });
+                    }
+                    Some(ready) => {
+                        let average = self.average_colour(&key, &ready.image);
+                        letters_block(buf, x, y, right, line, &initials(&name), self.rgb(average), Some(average));
+                    }
+                    None => {
+                        let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
+                        letters_block(buf, x, y, right, line, &initials(&name), colour, icon.colour);
+                    }
                 }
             }
-            _ => {}
+            Some((_, host::IconKind::Emoji(emoji))) => {
+                if line == 0 {
+                    let pad = 3usize.saturating_sub(emoji.width());
+                    put(buf, &mut cx, y, right, &format!(" {emoji}{}", " ".repeat(pad)), style);
+                }
+            }
+            Some((icon, host::IconKind::Letters(letters))) => {
+                let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
+                letters_block(buf, x, y, right, line, letters, colour, icon.colour);
+            }
+            Some((icon, host::IconKind::Colour)) => {
+                let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
+                letters_block(buf, x, y, right, line, &initials(&name), colour, icon.colour);
+            }
+            None if repo.is_some() => {
+                letters_block(buf, x, y, right, line, &initials(&name), picture_colour(&name), None);
+            }
+            None => {
+                let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
+                put(buf, &mut cx, y, right, outline, style.fg(DIM));
+            }
         }
+    }
+
+    /// One row of a picture, joined to the row above it when it continues
+    /// the same picture, as the chat page joins its rows.
+    fn add_rail_picture(&self, p: Placement) {
+        let mut placed = self.rail_pictures.borrow_mut();
+        if let Some(last) = placed.last_mut() {
+            if last.key == p.key && last.x == p.x && last.y + last.rows == p.y && last.from + last.rows == p.from {
+                last.rows += 1;
+                return;
+            }
+        }
+        placed.push(p);
+    }
+
+    fn rgb(&self, (r, g, b): (u8, u8, u8)) -> Color {
+        if self.outer.truecolor {
+            Color::Rgb(r, g, b)
+        } else {
+            Color::Indexed(crate::embed::nearest_256(alacritty_terminal::vte::ansi::Rgb { r, g, b }))
+        }
+    }
+
+    /// The average of a picture's opaque pixels, worked out once.
+    fn average_colour(&self, key: &str, image: &image::RgbaImage) -> (u8, u8, u8) {
+        if let Some(c) = self.icon_colours.borrow().get(key) {
+            return *c;
+        }
+        let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+        for px in image.pixels().filter(|p| p[3] > 128) {
+            r += px[0] as u64;
+            g += px[1] as u64;
+            b += px[2] as u64;
+            n += 1;
+        }
+        let c = if n == 0 { (128, 128, 128) } else { ((r / n) as u8, (g / n) as u8, (b / n) as u8) };
+        self.icon_colours.borrow_mut().insert(key.to_string(), c);
+        c
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1062,6 +1144,29 @@ fn picture_colour(name: &str) -> Color {
     const PALETTE: [u8; 16] = [25, 29, 31, 61, 64, 66, 94, 96, 97, 125, 130, 131, 133, 136, 166, 168];
     let hash = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     Color::Indexed(PALETTE[hash as usize % PALETTE.len()])
+}
+
+/// The key a project icon's image is known by among the pictures.
+pub fn icon_key(path: &std::path::Path) -> String {
+    format!("icon:{}", path.display())
+}
+
+/// One row of a letters picture: the letters on the top row, the colour on
+/// both. The letters are white, or black on a light colour when the colour
+/// is known exactly (`rgb`).
+#[allow(clippy::too_many_arguments)]
+fn letters_block(buf: &mut Buffer, x: u16, y: u16, right: u16, line: usize, letters: &str, colour: Color, rgb: Option<(u8, u8, u8)>) {
+    let light = rgb.is_some_and(|(r, g, b)| 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64 > 170.0);
+    let ink = if light { Color::Indexed(16) } else { Color::Indexed(231) };
+    let block = Style::new().bg(colour).fg(ink).add_modifier(Modifier::BOLD);
+    let text = if line == 0 {
+        let pad = 3usize.saturating_sub(letters.width());
+        format!(" {letters}{}", " ".repeat(pad))
+    } else {
+        "    ".to_string()
+    };
+    let mut x = x;
+    put(buf, &mut x, y, right, &text, block);
 }
 
 /// The agent's mark under its picture, and its colour (None: the text's).

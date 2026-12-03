@@ -230,6 +230,13 @@ pub struct App {
     refresher: aiusage::Refresher,
     tags: Vec<host::Tag>,
     projects: Vec<host::Project>,
+    /// The pictures the person chose for their projects' folders.
+    icons: Vec<host::ProjectIcon>,
+    /// Where the rail put its pictures this frame, gathered while drawing
+    /// (which borrows the app immutably) and placed after it.
+    rail_pictures: std::cell::RefCell<Vec<chat::images::Placement>>,
+    /// Each picture's average colour, for a terminal that cannot show it.
+    icon_colours: std::cell::RefCell<std::collections::HashMap<String, (u8, u8, u8)>>,
     usage: host::Usage,
 
     /// Authored here and nowhere else — tmux has no opinion about any of
@@ -430,6 +437,9 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         refresher: aiusage::Refresher::new(),
         tags: Vec::new(),
         projects: Vec::new(),
+        icons: Vec::new(),
+        rail_pictures: Default::default(),
+        icon_colours: Default::default(),
         usage: host::Usage::default(),
         collapsed: HashSet::new(),
         hidden: HashSet::new(),
@@ -469,6 +479,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         app.refresher.start(&events);
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
+        cli.run(vec!["icons".into()], host::Request::Icons, app.events.clone());
         app.start_agents();
     }
 
@@ -1343,7 +1354,11 @@ impl App {
             self.chat.images.placed.clear();
         }
         self.tip_was = tip;
-        let now = if hidden { Vec::new() } else { self.chat.placements.clone() };
+        let mut now = if hidden { Vec::new() } else { self.chat.placements.clone() };
+        let rail_pictures = std::mem::take(&mut *self.rail_pictures.borrow_mut());
+        if !hidden {
+            now.extend(rail_pictures);
+        }
         let mut out = Vec::new();
         if self.chat.images.emit(self.outer.graphics, now.clone(), &mut out) {
             // iTerm2's pictures are in the cells: the old ones stay until

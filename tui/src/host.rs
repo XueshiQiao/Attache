@@ -24,6 +24,7 @@ pub fn locate_cli() -> Option<PathBuf> {
 pub enum Request {
     Tags,
     Projects,
+    Icons,
     ProjectDraft { window: String },
     ProjectSave,
     ProjectRemove,
@@ -255,6 +256,72 @@ pub fn tag_color(name: &str) -> ratatui::style::Color {
     }
 }
 
+// MARK: icons
+
+/// A project's picture, as `attache-cli icons` lists it: chosen by the
+/// person for a folder and everything under it (`docs/project-icons.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectIcon {
+    /// A full path, no trailing slash.
+    pub folder: String,
+    pub kind: IconKind,
+    pub colour: Option<(u8, u8, u8)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IconKind {
+    Image(PathBuf),
+    Emoji(String),
+    Letters(String),
+    /// Only a colour: the letters worked out from the name, on it.
+    Colour,
+}
+
+fn hex_colour(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+}
+
+/// The usable entries; one attache-cli says why it cannot use is skipped.
+pub fn parse_icons(lines: &[String]) -> Vec<ProjectIcon> {
+    lines
+        .iter()
+        .filter_map(|l| object(l))
+        .filter(|o| o.contains_key("folder") && !o.contains_key("why"))
+        .filter_map(|o| {
+            let folder = text(&o, "folder");
+            if !folder.starts_with('/') || folder.chars().any(char::is_control) {
+                return None;
+            }
+            let colour = hex_colour(&text(&o, "colour"));
+            let kind = if o.contains_key("image") {
+                IconKind::Image(PathBuf::from(text(&o, "image")))
+            } else if o.contains_key("emoji") {
+                IconKind::Emoji(printable(&text(&o, "emoji")))
+            } else if o.contains_key("letters") {
+                IconKind::Letters(printable(&text(&o, "letters")))
+            } else {
+                colour?;
+                IconKind::Colour
+            };
+            Some(ProjectIcon { folder, kind, colour })
+        })
+        .collect()
+}
+
+/// The icon for a folder: the entry for the deepest folder holding it.
+pub fn icon_for<'a>(icons: &'a [ProjectIcon], path: &str) -> Option<&'a ProjectIcon> {
+    icons
+        .iter()
+        .filter(|i| {
+            path == i.folder
+                || i.folder == "/"
+                || path.strip_prefix(i.folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|i| i.folder.len())
+}
+
 // MARK: projects
 
 #[derive(Clone, Debug)]
@@ -481,6 +548,32 @@ fn printable(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_are_read_and_the_deepest_folder_wins() {
+        let lines: Vec<String> = [
+            r##"{"folder":"/h/Code","colour":"#102030"}"##,
+            r##"{"folder":"/h/Code/A","image":"/h/i/a.png"}"##,
+            r##"{"folder":"/h/Code/A/sub","emoji":"🎬"}"##,
+            r##"{"folder":"/h/Code/B","why":"`image` does not exist"}"##,
+            r##"{"folder":"rel","emoji":"x"}"##,
+            r##"{"icons":5}"##,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let icons = parse_icons(&lines);
+        assert_eq!(icons.len(), 3);
+        assert_eq!(icons[0].kind, IconKind::Colour);
+        assert_eq!(icons[0].colour, Some((0x10, 0x20, 0x30)));
+        let at = |p: &str| icon_for(&icons, p).map(|i| i.folder.clone());
+        assert_eq!(at("/h/Code/A").as_deref(), Some("/h/Code/A"));
+        assert_eq!(at("/h/Code/A/x/y").as_deref(), Some("/h/Code/A"));
+        assert_eq!(at("/h/Code/A/sub/z").as_deref(), Some("/h/Code/A/sub"));
+        // A sibling whose name starts the same is not inside it.
+        assert_eq!(at("/h/Code/AB").as_deref(), Some("/h/Code"));
+        assert_eq!(at("/h/Other"), None);
+    }
 
     #[test]
     fn usage_lines_carry_when_the_numbers_are_from() {

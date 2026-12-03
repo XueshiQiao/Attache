@@ -155,6 +155,16 @@ one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
 
+**Project icons are chosen by the person, never found.** The picture
+beside a window comes from `~/.config/attache-icons.toml` on the host
+(folder → image, emoji or letters and colour; the deepest folder wins),
+read through `attache-cli icons` and written by hand or by an agent
+following [docs/project-icons.md](docs/project-icons.md). Neither the
+apps nor attache-cli search a repository for an icon — the owner ruled
+that out on 2026-12-03: which picture a project gets is theirs to choose.
+A folder with no entry gets its repository's initials on a colour worked
+out from the name.
+
 **The Files tool's folder is tmux's; its downloads are the disk's.** The
 rail's third tool shows the window's folder: its pin when it has one, else
 the active pane's `pane_current_path` (`FilesFolder.resolve`). The pin is
