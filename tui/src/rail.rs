@@ -130,10 +130,14 @@ impl App {
                 if self.hidden.contains(&window.id) {
                     hidden += 1;
                 } else {
+                    if !matches!(rows.last(), Some((Row::Gap, _))) {
+                        rows.push((Row::Gap, Line::default()));
+                    }
                     rows.push((Row::Window(session.id.clone(), window.id.clone()), Line::default()));
                     for line in 1..self.entry_parts(window).len() as u8 {
                         rows.push((Row::Detail(session.id.clone(), window.id.clone(), line), Line::default()));
                     }
+                    rows.push((Row::Gap, Line::default()));
                 }
             }
             if hidden > 0 {
@@ -184,6 +188,34 @@ impl App {
                     }
                 }
                 Row::Blank => {}
+                Row::Gap => {
+                    // The selection's card reaches into the gap above its
+                    // entry and the gap below it.
+                    let card_row = match (i.checked_sub(1).and_then(|p| self.rows.get(p)), self.rows.get(i + 1)) {
+                        (_, Some(Row::Window(s, w))) if self.is_selected(s, w, &current_session, &current_window) => Some(0),
+                        (Some(Row::Window(s, w) | Row::Detail(s, w, _)), _) if self.is_selected(s, w, &current_session, &current_window) => {
+                            Some(CARD_ROWS - 1)
+                        }
+                        _ => None,
+                    };
+                    if let Some(key) = card_row.and_then(|_| self.selection_card(rail.width)) {
+                        self.add_rail_picture(Placement {
+                            key,
+                            x: rail.x,
+                            y,
+                            cols: rail.width,
+                            rows: 1,
+                            from: card_row.unwrap_or(0),
+                            rows_total: CARD_ROWS,
+                            z: CARD_Z,
+                        });
+                    }
+                    if !underline.is_empty() {
+                        while x < right {
+                            put(buf, &mut x, y, right, " ", Style::new().add_modifier(underline));
+                        }
+                    }
+                }
                 Row::Session(id) => {
                     let Some(session) = self.sessions.iter().find(|s| &s.id == id) else { continue };
                     let arrow = if self.collapsed.contains(id) { " ▸ " } else { " ▾ " };
@@ -207,7 +239,7 @@ impl App {
                         _ => 0,
                     };
                     let is_current = current_session.as_deref() == Some(session.as_str());
-                    let selected = is_current && current_window.as_deref() == Some(id.as_str());
+                    let selected = self.is_selected(session, id, &current_session, &current_window);
                     let card = if selected { self.selection_card(rail.width) } else { None };
                     let mut style = Style::new().add_modifier(underline);
                     if selected {
@@ -228,7 +260,16 @@ impl App {
                         put(buf, &mut fx, y, right, " ", style);
                     }
                     if let Some(key) = card.clone() {
-                        self.add_rail_picture(Placement { key, x: rail.x, y, cols: rail.width, rows: 1, from: line as u16, rows_total: 2, z: CARD_Z });
+                        self.add_rail_picture(Placement {
+                            key,
+                            x: rail.x,
+                            y,
+                            cols: rail.width,
+                            rows: 1,
+                            from: line as u16 + 1,
+                            rows_total: CARD_ROWS,
+                            z: CARD_Z,
+                        });
                     }
                     if line == 0 && window.active && !is_current {
                         put(buf, &mut x, y, right, "·", style);
@@ -567,7 +608,13 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
+                // Over a gap the drop stays where it was: the line already
+                // sits in the gap the pointer is in.
+                let on_gap = matches!(self.rows.get(row), Some(Row::Gap));
                 if let Drag::Window { start, over, moved, .. } = &mut self.drag {
+                    if on_gap {
+                        return;
+                    }
                     if row != *start {
                         *moved = true;
                     }
@@ -655,7 +702,7 @@ impl App {
                     self.hidden.remove(&id);
                 }
             }
-            Row::Blank | Row::Detail(..) => {}
+            Row::Blank | Row::Gap | Row::Detail(..) => {}
         }
     }
 
@@ -684,7 +731,7 @@ impl App {
                 let theirs = visible_in(s);
                 let at = theirs.iter().position(|w| w == t)?;
                 let anchor = theirs.get(at + 1).map(|w| w.to_string());
-                return Some(DropPlan { session: s.clone(), anchor, line_row: self.entry_end(over) });
+                return Some(DropPlan { session: s.clone(), anchor, line_row: self.line_below(over) });
             }
             _ => {}
         }
@@ -693,7 +740,7 @@ impl App {
             Row::Window(s, t) if s == session => {
                 let to = visible.iter().position(|w| w == t)?;
                 if to > from {
-                    here(visible.get(to + 1).copied(), self.entry_end(over))
+                    here(visible.get(to + 1).copied(), self.line_below(over))
                 } else if to < from {
                     here(Some(t.as_str()), over.checked_sub(1)?)
                 } else {
@@ -744,6 +791,19 @@ impl App {
         } else {
             vec![Part::Title, Part::Blank]
         }
+    }
+
+    /// Whether a window's entry is the selected one: the current window of
+    /// the current session.
+    fn is_selected(&self, session: &str, window: &str, current_session: &Option<String>, current_window: &Option<String>) -> bool {
+        current_session.as_deref() == Some(session) && current_window.as_deref() == Some(window)
+    }
+
+    /// The row a drop line after the entry starting at `row` is drawn on:
+    /// the gap below it.
+    fn line_below(&self, row: usize) -> usize {
+        let end = self.entry_end(row);
+        if matches!(self.rows.get(end + 1), Some(Row::Gap)) { end + 1 } else { end }
     }
 
     /// The last rail row belonging to the entry that starts at `row`.
@@ -820,8 +880,7 @@ impl App {
                 // colour: the picture sits on blank cells of the terminal's
                 // own background, so a transparent corner would show that
                 // background as a square around a rounded icon.
-                // Not over a card picture, which shows through the corners
-                // and stops short of the row's top and bottom.
+                // Not over a card picture, which shows through the corners.
                 let on_selected = on_selected_key(path);
                 let shown = if selected && !on_card && self.chat.images.ready(&on_selected).is_some() { on_selected } else { key.clone() };
                 match self.chat.images.ready(&key) {
@@ -892,11 +951,12 @@ impl App {
 
     /// The selected entry's highlight as a picture, when the terminal can
     /// put text over one (kitty's protocol; iTerm2's pictures replace their
-    /// cells): a rounded card that stops a few pixels short of the entry's
-    /// top and bottom, so it does not touch the entries beside it — a gap
-    /// no row of cells can make, a cell being the smallest step text has
-    /// (asked for 2026-12-04). Its key, or None for the cells' own reverse
-    /// colours.
+    /// cells): a rounded card over the entry that reaches part of the way
+    /// into the gap rows above and below it, so the text has room inside
+    /// it and the entries beside it stay clear — the card's edges can be
+    /// anywhere, the text cannot move off its rows (the owner's choice
+    /// among mock-ups, 2026-12-04). Its key, or None for the cells' own
+    /// reverse colours.
     fn selection_card(&self, cols: u16) -> Option<String> {
         if !self.cards_shown() {
             return None;
@@ -949,10 +1009,12 @@ impl App {
             } else if let Some(rest) = p.key.strip_prefix(CARD_PREFIX) {
                 let Some((colour, cols)) = rest.split_once(':') else { continue };
                 let (Some(colour), Ok(cols)) = (hex(colour), cols.parse::<u32>()) else { continue };
-                let (w, h) = (cols * cw, 2 * ch);
-                // Short of the top and bottom by an eighth of a row, and of
-                // the rail's edges by a third of a column.
-                let image = rounded_rect(w, h, cw / 3, ch / 8, ch as f32 * 0.4, colour);
+                let (w, h) = (cols * cw, CARD_ROWS as u32 * ch);
+                // Over the entry and 0.4 of the gap above and below it —
+                // room around the text, and 0.6 of a row left between the
+                // card and the next entry — short of the rail's edges by a
+                // third of a column.
+                let image = rounded_rect(w, h, cw / 3, ch * 3 / 5, ch as f32 * 0.4, colour);
                 self.chat.images.made(p.key.clone(), image);
             } else if let Some(colour) = p.key.strip_prefix(TILE_PREFIX) {
                 let Some(colour) = hex(colour) else { continue };
@@ -1332,6 +1394,9 @@ fn picture_colour(name: &str) -> Color {
 const ICON_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 2;
 /// The selection's card, below the icons on it.
 const CARD_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 3;
+/// The rows the card's picture covers: the gap above the entry, its two
+/// lines, the gap below.
+const CARD_ROWS: u16 = 4;
 const BADGE_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 1;
 
 /// The agent badges, built in (`assets/agents/README.md`).
