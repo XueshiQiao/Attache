@@ -2,6 +2,12 @@
 //! Enter sends; Shift+Enter, Alt+Enter and Ctrl+J add a line. The terminal
 //! cursor sits where the next character goes, which is also where an input
 //! method puts its candidate window.
+//!
+//! Up and Down move by the rows on screen, not by the lines the text holds:
+//! a long paragraph is one line of text folded over several rows, and an
+//! arrow that only knew the line breaks did nothing at all inside it.
+
+use std::cell::Cell;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use unicode_width::UnicodeWidthChar;
@@ -11,6 +17,12 @@ pub struct Composer {
     pub text: String,
     /// In characters, not bytes.
     cursor: usize,
+    /// How wide the box was when last drawn, so Up and Down can fold the
+    /// draft the way the person sees it. Zero until the first draw.
+    width: Cell<usize>,
+    /// The column Up and Down aim for: kept across a run of them, so passing
+    /// through a short row does not pull the cursor left for good.
+    goal: Option<usize>,
 }
 
 pub enum Edit {
@@ -84,6 +96,15 @@ impl Composer {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent) -> Edit {
+        let vertical = matches!(key.code, KeyCode::Up | KeyCode::Down);
+        let edit = self.edit(key);
+        if !vertical {
+            self.goal = None;
+        }
+        edit
+    }
+
+    fn edit(&mut self, key: &KeyEvent) -> Edit {
         let len = self.text.chars().count();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -139,21 +160,36 @@ impl Composer {
             KeyCode::Home => self.cursor = self.line_bounds(self.cursor).0,
             KeyCode::End => self.cursor = self.line_bounds(self.cursor).1,
             KeyCode::Up | KeyCode::Down => {
-                let (start, _) = self.line_bounds(self.cursor);
-                let column = self.cursor - start;
-                let target = if key.code == KeyCode::Up {
-                    if start == 0 {
-                        return Edit::Ignored;
-                    }
-                    self.line_bounds(start - 1)
-                } else {
-                    let (_, end) = self.line_bounds(self.cursor);
-                    if end >= len {
-                        return Edit::Ignored;
-                    }
-                    self.line_bounds(end + 1)
+                let width = match self.width.get() {
+                    0 => usize::MAX / 2,
+                    w => w,
                 };
-                self.cursor = (target.0 + column).min(target.1);
+                let (_, places) = self.fold(width);
+                let (row, col) = places[self.cursor.min(len)];
+                let goal = *self.goal.get_or_insert(col);
+                let last_row = places[len].0;
+                // Past the first or the last row the cursor goes to that
+                // end of the draft, as a Mac text field does, and the goal
+                // starts again from there.
+                self.cursor = match (key.code, row) {
+                    (KeyCode::Up, 0) => {
+                        self.goal = None;
+                        0
+                    }
+                    (KeyCode::Down, r) if r >= last_row => {
+                        self.goal = None;
+                        len
+                    }
+                    (code, r) => {
+                        let target = if code == KeyCode::Up { r - 1 } else { r + 1 };
+                        // The rightmost place on the target row that does not
+                        // pass the goal; a row's first place is column 0.
+                        (0..=len)
+                            .filter(|&i| places[i].0 == target && places[i].1 <= goal)
+                            .last()
+                            .unwrap_or(self.cursor)
+                    }
+                };
             }
             _ => return Edit::Ignored,
         }
@@ -161,17 +197,24 @@ impl Composer {
     }
 
     /// The draft laid out in a box `width` cells wide: each line's text,
-    /// and the cursor's row and column.
+    /// and the cursor's row and column. Remembers the width for Up and Down.
     pub fn layout(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        self.width.set(width.max(2));
+        let (lines, places) = self.fold(width);
+        let cursor = places[self.cursor.min(places.len() - 1)];
+        (lines, cursor)
+    }
+
+    /// Each row's text, and the row and column of every place the cursor
+    /// can be — one per character, and one after the last.
+    fn fold(&self, width: usize) -> (Vec<String>, Vec<(usize, usize)>) {
         let width = width.max(2);
         let mut lines = vec![String::new()];
+        let mut places = Vec::with_capacity(self.text.len() + 1);
         let mut col = 0;
-        let mut cursor = (0, 0);
-        for (i, c) in self.text.chars().enumerate() {
-            if i == self.cursor {
-                cursor = (lines.len() - 1, col);
-            }
+        for c in self.text.chars() {
             if c == '\n' {
+                places.push((lines.len() - 1, col));
                 lines.push(String::new());
                 col = 0;
                 continue;
@@ -180,21 +223,17 @@ impl Composer {
             if col + w > width {
                 lines.push(String::new());
                 col = 0;
-                if i == self.cursor {
-                    cursor = (lines.len() - 1, 0);
-                }
             }
+            places.push((lines.len() - 1, col));
             lines.last_mut().unwrap().push(c);
             col += w;
         }
-        if self.cursor >= self.text.chars().count() {
-            if col >= width {
-                lines.push(String::new());
-                col = 0;
-            }
-            cursor = (lines.len() - 1, col);
+        if col >= width {
+            lines.push(String::new());
+            col = 0;
         }
-        (lines, cursor)
+        places.push((lines.len() - 1, col));
+        (lines, places)
     }
 }
 
@@ -209,8 +248,59 @@ mod tests {
         let (lines, cursor) = c.layout(4);
         assert_eq!(lines, vec!["abcd", "ef", "xy"]);
         assert_eq!(cursor, (2, 2));
+        // One row up is the end of "ef", the folded half of the first line.
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.layout(4).1, (1, 2));
         c.on_key(&KeyEvent::from(KeyCode::Up));
         assert_eq!(c.layout(4).1, (0, 2));
+    }
+
+    #[test]
+    fn up_and_down_move_through_a_folded_line() {
+        let mut c = Composer::default();
+        c.insert("abcdefghij");
+        assert_eq!(c.layout(4), (vec!["abcd".into(), "efgh".into(), "ij".into()], (2, 2)));
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 6);
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 2);
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 0);
+        c.on_key(&KeyEvent::from(KeyCode::Down));
+        assert_eq!(c.cursor, 4);
+        c.on_key(&KeyEvent::from(KeyCode::Down));
+        c.on_key(&KeyEvent::from(KeyCode::Down));
+        assert_eq!(c.cursor, 10);
+        c.on_key(&KeyEvent::from(KeyCode::Down));
+        assert_eq!(c.cursor, 10);
+    }
+
+    #[test]
+    fn wide_characters_keep_the_column_in_cells() {
+        let mut c = Composer::default();
+        // Two cells each: three per row of six cells.
+        c.insert("一二三四五六");
+        c.layout(6);
+        c.cursor = 5;
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 2);
+        c.insert("x");
+        c.layout(6);
+        assert_eq!(c.text, "一二x三四五六");
+    }
+
+    #[test]
+    fn the_goal_column_survives_a_short_row() {
+        let mut c = Composer::default();
+        c.insert("abcdef\nx\nabcdef");
+        c.layout(20);
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 8);
+        c.on_key(&KeyEvent::from(KeyCode::Up));
+        assert_eq!(c.cursor, 6);
+        c.on_key(&KeyEvent::from(KeyCode::Left));
+        c.on_key(&KeyEvent::from(KeyCode::Down));
+        assert_eq!(c.cursor, 8);
     }
 
     #[test]
