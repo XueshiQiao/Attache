@@ -380,9 +380,18 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
 
     terminal::enable_raw_mode().map_err(|e| e.to_string())?;
     let outer = outer::probe();
-    let _ = execute!(std::io::stdout(), terminal::EnterAlternateScreen);
+    // Autowrap off for as long as this program draws. With it on, a
+    // character that does not fit in the last column goes onto the next
+    // row's first cells — a wide one there always does, and so does a row
+    // the outer terminal measures wider than we do — where the rail's
+    // first column is: the frame believes those cells blank and never
+    // writes them again, so stray characters piled up down the rail's
+    // left edge (reported 2026-12-04 in Ghostty, and before in another
+    // terminal). With it off, the overflow lands on the last cell instead.
+    let _ = execute!(std::io::stdout(), terminal::EnterAlternateScreen, terminal::DisableLineWrap);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), terminal::EnableLineWrap);
         ratatui::restore();
         hook(info);
     }));
@@ -535,7 +544,8 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         DisableMouseCapture,
         DisableBracketedPaste,
         DisableFocusChange,
-        cursor::SetCursorStyle::DefaultUserShape
+        cursor::SetCursorStyle::DefaultUserShape,
+        terminal::EnableLineWrap
     );
     ratatui::restore();
     // `app` is dropped on the way out, and with it every child: the `tmux
