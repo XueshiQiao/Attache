@@ -955,6 +955,16 @@ impl App {
         }
     }
 
+    /// Whether this frame's pictures are left off the screen. A menu, a
+    /// dialog or the key panel covers the pictures under it when boxes have
+    /// a ground (kitty pictures sit below it); without one, and always in
+    /// iTerm2, where pictures are in the cells, the pictures are hidden
+    /// while it is open.
+    pub fn pictures_hidden(&self) -> bool {
+        let covered = self.overlay.is_some() || self.prefix_pending;
+        covered && (self.outer.graphics == outer::Graphics::Iterm || !overlay::has_ground())
+    }
+
     /// The selected row's colours: the outer terminal's own, swapped.
     pub fn highlight(&self) -> overlay::Highlight {
         if !self.outer.answered_colours {
@@ -1384,12 +1394,7 @@ impl App {
         // Set again by the chat page if this frame draws a running clock.
         self.chat.tick = false;
         self.draw_frame(screen);
-        // A menu, a dialog or the key panel covers the pictures under it
-        // when boxes have a ground (kitty pictures sit below it); without
-        // one, and always in iTerm2, where pictures are in the cells, the
-        // pictures are hidden while it is open.
-        let covered = self.overlay.is_some() || self.prefix_pending;
-        let hidden = covered && (self.outer.graphics == outer::Graphics::Iterm || !overlay::has_ground());
+        let hidden = self.pictures_hidden();
         // iTerm2: a tooltip drawn over a picture replaced those cells; once
         // it is gone they are blank, so the picture is put back.
         let tip = self.tooltip_shown;
@@ -1399,6 +1404,7 @@ impl App {
         self.tip_was = tip;
         let mut now = if hidden { Vec::new() } else { self.chat.placements.clone() };
         let rail_pictures = std::mem::take(&mut *self.rail_pictures.borrow_mut());
+        self.make_rail_pictures(&rail_pictures);
         if !hidden {
             now.extend(rail_pictures);
         }

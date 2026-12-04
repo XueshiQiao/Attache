@@ -208,9 +208,16 @@ impl App {
                     };
                     let is_current = current_session.as_deref() == Some(session.as_str());
                     let selected = is_current && current_window.as_deref() == Some(id.as_str());
+                    let card = if selected { self.selection_card(rail.width) } else { None };
                     let mut style = Style::new().add_modifier(underline);
                     if selected {
-                        style = hl.base(style);
+                        style = match &card {
+                            // The text in the highlight's ink on no ground
+                            // of its own: the card picture under it is the
+                            // ground.
+                            Some(_) => hl.base(style).bg(Color::Reset),
+                            None => hl.base(style),
+                        };
                     }
                     if dragged.as_deref() == Some(id.as_str()) {
                         style = style.add_modifier(Modifier::DIM);
@@ -220,12 +227,15 @@ impl App {
                     while fx < right {
                         put(buf, &mut fx, y, right, " ", style);
                     }
+                    if let Some(key) = card.clone() {
+                        self.add_rail_picture(Placement { key, x: rail.x, y, cols: rail.width, rows: 1, from: line as u16, rows_total: 2, z: CARD_Z });
+                    }
                     if line == 0 && window.active && !is_current {
                         put(buf, &mut x, y, right, "·", style);
                     }
-                    self.draw_picture(buf, rail.x + 1, y, right, window, line, style, selected);
+                    let ground = self.draw_picture(buf, rail.x + 1, y, right, window, line, style, selected, card.is_some());
                     if line == 1 {
-                        self.draw_badge(buf, rail.x + 1, y, right, window);
+                        self.draw_badge(buf, rail.x + 1, y, right, window, ground);
                     }
                     x = rail.x + 6;
                     self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
@@ -763,12 +773,42 @@ impl App {
     ///
     /// It keeps its own colours on the selected row, so a window is found by
     /// its picture wherever the highlight is.
+    ///
+    /// Returns the colour under the picture's bottom-right corner when that
+    /// is a colour rather than an image — what the badge is laid on there
+    /// (`draw_badge`).
     #[allow(clippy::too_many_arguments)]
-    fn draw_picture(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, line: usize, style: Style, selected: bool) {
+    fn draw_picture(
+        &self,
+        buf: &mut Buffer,
+        x: u16,
+        y: u16,
+        right: u16,
+        window: &Window,
+        line: usize,
+        style: Style,
+        selected: bool,
+        on_card: bool,
+    ) -> Option<(u8, u8, u8)> {
         let mut cx = x;
         if line > 1 {
-            return;
+            return None;
         }
+        // The row's own ground: the highlight's on the selected row, the
+        // terminal's background elsewhere. Over a card picture there is
+        // none to give: the card shows through the badge's corners.
+        let row_ground = || {
+            if on_card {
+                None
+            } else if selected {
+                self.highlight().0.and_then(|(_, bg)| colour_rgb(bg))
+            } else if self.outer.answered_colours {
+                let bg = self.outer.background;
+                Some((bg.r, bg.g, bg.b))
+            } else {
+                None
+            }
+        };
         let repo = self.repos.get(&window.id);
         let name = repo.map(|r| r.name.clone()).unwrap_or_else(|| folder_name(&window.path));
         let icon = host::icon_for(&self.icons, &window.path);
@@ -780,8 +820,10 @@ impl App {
                 // colour: the picture sits on blank cells of the terminal's
                 // own background, so a transparent corner would show that
                 // background as a square around a rounded icon.
+                // Not over a card picture, which shows through the corners
+                // and stops short of the row's top and bottom.
                 let on_selected = on_selected_key(path);
-                let shown = if selected && self.chat.images.ready(&on_selected).is_some() { on_selected } else { key.clone() };
+                let shown = if selected && !on_card && self.chat.images.ready(&on_selected).is_some() { on_selected } else { key.clone() };
                 match self.chat.images.ready(&key) {
                     Some(_) if self.outer.graphics != crate::outer::Graphics::Blocks => {
                         let key = shown;
@@ -789,14 +831,15 @@ impl App {
                         // sits below any cell that has one (`Images::emit`).
                         put(buf, &mut cx, y, right, "    ", Style::reset());
                         self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2, z: ICON_Z });
+                        None
                     }
                     Some(ready) => {
                         let average = self.average_colour(&key, &ready.image);
-                        letters_block(buf, x, y, right, line, &initials(&name), self.rgb(average), Some(average));
+                        letters_block(buf, x, y, right, line, &initials(&name), self.rgb(average), Some(average))
                     }
                     None => {
                         let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
-                        letters_block(buf, x, y, right, line, &initials(&name), colour, icon.colour);
+                        self.letters(buf, x, y, right, line, &initials(&name), colour, icon.colour)
                     }
                 }
             }
@@ -805,36 +848,137 @@ impl App {
                     let pad = 3usize.saturating_sub(emoji.width());
                     put(buf, &mut cx, y, right, &format!(" {emoji}{}", " ".repeat(pad)), style);
                 }
+                row_ground()
             }
             Some((icon, host::IconKind::Letters(letters))) => {
                 let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
-                letters_block(buf, x, y, right, line, letters, colour, icon.colour);
+                self.letters(buf, x, y, right, line, letters, colour, icon.colour)
             }
             Some((icon, host::IconKind::Colour)) => {
                 let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
-                letters_block(buf, x, y, right, line, &initials(&name), colour, icon.colour);
+                self.letters(buf, x, y, right, line, &initials(&name), colour, icon.colour)
             }
-            None if repo.is_some() => {
-                letters_block(buf, x, y, right, line, &initials(&name), picture_colour(&name), None);
-            }
+            None if repo.is_some() => self.letters(buf, x, y, right, line, &initials(&name), picture_colour(&name), None),
             None => {
                 let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
                 put(buf, &mut cx, y, right, outline, style.fg(DIM));
+                row_ground()
             }
         }
     }
 
     /// The agent's badge, two cells on the bottom-right of the picture —
     /// about a square, half the picture's width — when the terminal shows
-    /// pictures. Its cells are blanked so it shows over a letters picture
-    /// as over an image one; it sits above the icon (`BADGE_Z`), whose
-    /// pixels show through its rounded corners.
-    fn draw_badge(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window) -> bool {
+    /// pictures. It sits above the icon (`BADGE_Z`), whose pixels show
+    /// through its rounded corners.
+    ///
+    /// Its cells are blanked, because a picture shows only under cells with
+    /// no background — so over a letters picture, whose colour is the
+    /// cells' background, those corners showed the terminal's own
+    /// background as a white square inside the coloured block. There the
+    /// badge is a copy laid on `ground`, the colour that should be under
+    /// it (made in `ground_badges`).
+    fn draw_badge(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, ground: Option<(u8, u8, u8)>) -> bool {
         let Some(key) = self.badge_key(window) else { return false };
+        let key = match ground {
+            Some((r, g, b)) => format!("{key}{GROUNDED}{r:02x}{g:02x}{b:02x}"),
+            None => key,
+        };
         let mut bx = x + 2;
         put(buf, &mut bx, y, right, "  ", Style::reset());
         self.add_rail_picture(Placement { key, x: x + 2, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: BADGE_Z });
         true
+    }
+
+    /// The selected entry's highlight as a picture, when the terminal can
+    /// put text over one (kitty's protocol; iTerm2's pictures replace their
+    /// cells): a rounded card that stops a few pixels short of the entry's
+    /// top and bottom, so it does not touch the entries beside it — a gap
+    /// no row of cells can make, a cell being the smallest step text has
+    /// (asked for 2026-12-04). Its key, or None for the cells' own reverse
+    /// colours.
+    fn selection_card(&self, cols: u16) -> Option<String> {
+        if !self.cards_shown() {
+            return None;
+        }
+        let (_, ground) = self.highlight().0?;
+        let (r, g, b) = colour_rgb(ground)?;
+        Some(format!("{CARD_PREFIX}{r:02x}{g:02x}{b:02x}:{cols}"))
+    }
+
+    /// Whether this frame's rail pictures will be on screen with text over
+    /// them: kitty's protocol, and nothing that hides the pictures
+    /// (`App::pictures_hidden`).
+    fn cards_shown(&self) -> bool {
+        self.outer.graphics == crate::outer::Graphics::Kitty && !self.pictures_hidden()
+    }
+
+    /// A letters picture: on kitty a rounded tile picture under the letters,
+    /// inset as an app icon is, so two above one another do not run into
+    /// one block; elsewhere cells in the colour (`letters_block`). Returns
+    /// what the badge is laid on there (`draw_picture`).
+    #[allow(clippy::too_many_arguments)]
+    fn letters(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, line: usize, letters: &str, colour: Color, rgb: Option<(u8, u8, u8)>) -> Option<(u8, u8, u8)> {
+        let shown = colour_rgb(colour);
+        let Some((r, g, b)) = shown.filter(|_| self.cards_shown()) else {
+            return letters_block(buf, x, y, right, line, letters, colour, rgb);
+        };
+        let style = Style::new().fg(letters_ink(rgb)).bg(Color::Reset).add_modifier(Modifier::BOLD);
+        let mut cx = x;
+        put(buf, &mut cx, y, right, &letters_text(line, letters), style);
+        let key = format!("{TILE_PREFIX}{r:02x}{g:02x}{b:02x}");
+        self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2, z: ICON_Z });
+        None
+    }
+
+    /// Make the pictures this frame places that are drawn here rather than
+    /// read — the badges laid on a colour, the selection's card, the letters
+    /// tiles — when they do not exist yet, before the frame's pictures go
+    /// out. Each is made once; its key says everything it is made from.
+    pub fn make_rail_pictures(&mut self, placed: &[Placement]) {
+        let hex = |s: &str| u32::from_str_radix(s, 16).ok().map(|v| ((v >> 16) as u8, (v >> 8) as u8, v as u8));
+        let (cw, ch) = self.picture_cell();
+        for p in placed {
+            if self.chat.images.ready(&p.key).is_some() {
+                continue;
+            }
+            if let Some((base, colour)) = p.key.split_once(GROUNDED) {
+                let Some(ground) = hex(colour) else { continue };
+                let base = base.to_string();
+                self.chat.images.derive(&base, p.key.clone(), |image| flatten(image, ground));
+            } else if let Some(rest) = p.key.strip_prefix(CARD_PREFIX) {
+                let Some((colour, cols)) = rest.split_once(':') else { continue };
+                let (Some(colour), Ok(cols)) = (hex(colour), cols.parse::<u32>()) else { continue };
+                let (w, h) = (cols * cw, 2 * ch);
+                // Short of the top and bottom by an eighth of a row, and of
+                // the rail's edges by a third of a column.
+                let image = rounded_rect(w, h, cw / 3, ch / 8, ch as f32 * 0.4, colour);
+                self.chat.images.made(p.key.clone(), image);
+            } else if let Some(colour) = p.key.strip_prefix(TILE_PREFIX) {
+                let Some(colour) = hex(colour) else { continue };
+                let (w, h) = (4 * cw, 2 * ch);
+                // An app icon's proportions (Apple's grid: 824 of 1024),
+                // so a tile sits among the image icons as one of them.
+                let side = w.min(h) as f32 * 0.805;
+                let image = rounded_rect(w, h, ((w as f32 - side) / 2.0) as u32, ((h as f32 - side) / 2.0) as u32, side * 0.225, colour);
+                self.chat.images.made(p.key.clone(), image);
+            }
+        }
+    }
+
+    /// One cell in the pixels the drawn pictures are made at: the
+    /// terminal's own size, doubled until a row is at least 32 pixels so a
+    /// rounded corner stays smooth when the terminal scales the picture.
+    fn picture_cell(&self) -> (u32, u32) {
+        let (mut w, mut h) = match self.cell_px {
+            (w, h) if w > 0 && h > 0 => (w as u32, h as u32),
+            _ => (10, 20),
+        };
+        while h < 32 {
+            w *= 2;
+            h *= 2;
+        }
+        (w, h)
     }
 
     /// The key of the badge this window's agent gets, when there is one and
@@ -1186,6 +1330,8 @@ fn picture_colour(name: &str) -> Color {
 /// Project icons sit below the badges laid on them; both stay below any
 /// cell with a background, so a menu or a tooltip covers them.
 const ICON_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 2;
+/// The selection's card, below the icons on it.
+const CARD_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 3;
 const BADGE_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 1;
 
 /// The agent badges, built in (`assets/agents/README.md`).
@@ -1199,6 +1345,45 @@ const BADGES: [(&str, &[u8]); 5] = [
 
 fn badge_key(kind: &str) -> Option<String> {
     BADGES.iter().any(|(k, _)| *k == kind).then(|| format!("badge:{kind}"))
+}
+
+/// Between a badge's key and the colour its copy is laid on
+/// (`badge:claude:on:6c3483`).
+const GROUNDED: &str = ":on:";
+/// The selection's card: `card:<colour>:<columns>`.
+const CARD_PREFIX: &str = "card:";
+/// A letters picture's tile: `tile:<colour>`.
+const TILE_PREFIX: &str = "tile:";
+
+/// A rounded rectangle in `colour`, inset from each side of a `w` × `h`
+/// picture by `ix` and `iy`, its edge smoothed over a pixel; transparent
+/// around it.
+fn rounded_rect(w: u32, h: u32, ix: u32, iy: u32, radius: f32, (r, g, b): (u8, u8, u8)) -> image::RgbaImage {
+    let (half_w, half_h) = ((w as f32 - 2.0 * ix as f32) / 2.0, (h as f32 - 2.0 * iy as f32) / 2.0);
+    let radius = radius.min(half_w).min(half_h).max(0.0);
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    image::RgbaImage::from_fn(w, h, |x, y| {
+        // Distance outside the shape, negative inside.
+        let qx = (x as f32 + 0.5 - cx).abs() - (half_w - radius);
+        let qy = (y as f32 + 0.5 - cy).abs() - (half_h - radius);
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+        let a = (0.5 - outside).clamp(0.0, 1.0);
+        image::Rgba([r, g, b, (a * 255.0).round() as u8])
+    })
+}
+
+/// The colour a cell drawn in `colour` shows, when that is known: an exact
+/// colour, or an entry of the 256-colour cube or grey ramp, which every
+/// terminal draws as xterm does. The first sixteen are the scheme's own.
+fn colour_rgb(colour: Color) -> Option<(u8, u8, u8)> {
+    match colour {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        Color::Indexed(n) if n >= 16 => {
+            let c = crate::embed::xterm_palette(n as usize);
+            Some((c.r, c.g, c.b))
+        }
+        _ => None,
+    }
 }
 
 /// What every project icon's key starts with among the pictures.
@@ -1230,18 +1415,29 @@ fn flatten(image: &image::RgbaImage, (br, bg, bb): (u8, u8, u8)) -> image::RgbaI
 /// both. The letters are white, or black on a light colour when the colour
 /// is known exactly (`rgb`).
 #[allow(clippy::too_many_arguments)]
-fn letters_block(buf: &mut Buffer, x: u16, y: u16, right: u16, line: usize, letters: &str, colour: Color, rgb: Option<(u8, u8, u8)>) {
+/// Returns the colour the block shows, when it is known (`colour_rgb`).
+fn letters_block(buf: &mut Buffer, x: u16, y: u16, right: u16, line: usize, letters: &str, colour: Color, rgb: Option<(u8, u8, u8)>) -> Option<(u8, u8, u8)> {
+    let block = Style::new().bg(colour).fg(letters_ink(rgb)).add_modifier(Modifier::BOLD);
+    let mut x = x;
+    put(buf, &mut x, y, right, &letters_text(line, letters), block);
+    colour_rgb(colour)
+}
+
+/// White letters, or black on a light colour when the colour is known
+/// exactly.
+fn letters_ink(rgb: Option<(u8, u8, u8)>) -> Color {
     let light = rgb.is_some_and(|(r, g, b)| 0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64 > 170.0);
-    let ink = if light { Color::Indexed(16) } else { Color::Indexed(231) };
-    let block = Style::new().bg(colour).fg(ink).add_modifier(Modifier::BOLD);
-    let text = if line == 0 {
+    if light { Color::Indexed(16) } else { Color::Indexed(231) }
+}
+
+/// A letters picture's row of text, four cells: the letters on the top row.
+fn letters_text(line: usize, letters: &str) -> String {
+    if line == 0 {
         let pad = 3usize.saturating_sub(letters.width());
         format!(" {letters}{}", " ".repeat(pad))
     } else {
         "    ".to_string()
-    };
-    let mut x = x;
-    put(buf, &mut x, y, right, &text, block);
+    }
 }
 
 /// The agent's mark under its picture, and its colour (None: the text's).

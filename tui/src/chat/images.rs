@@ -173,6 +173,12 @@ impl Images {
         self.arrived(to, Ok((image, png)));
     }
 
+    /// A picture drawn here rather than read, known by its own key.
+    pub fn made(&mut self, key: String, image: RgbaImage) {
+        let png = encode_png(&image);
+        self.arrived(key, Ok((image, png)));
+    }
+
     pub fn ready(&self, key: &str) -> Option<&Ready> {
         match self.states.get(key) {
             Some(State::Ready(r)) => Some(r),
