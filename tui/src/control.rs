@@ -20,6 +20,8 @@ pub enum Tag {
     Windows,
     Clients,
     Panes,
+    /// Every pane's title, for the rail's headings.
+    Titles,
     /// `new-session -P`: the new session's id, to switch to it.
     NewSession,
     Ignore,

@@ -45,9 +45,13 @@ picture's own average colour elsewhere — else the repository's initials
 on a colour worked out from its name, or an outline when the folder is in
 no repository. The agent's badge (its mark on a chip of its colour,
 `assets/agents/`) sits on the picture's bottom-right corner, two cells
-wide, where the terminal shows pictures. The first line is what the window's conversation is about
-(the pane title Claude writes), or the window's name when there is none,
-with its tag dots and how long the agent has been in its state; a
+wide, where the terminal shows pictures. The first line is the window's heading, and it comes from one
+place, the pane's title (the agent's pane, else the active one): the
+name a person gave it with Rename (`attache-cli rename`, the same name on
+the phone and every other client), else what the conversation is about
+(the title Claude writes there), else the agent's name, else the program
+running. A shell's own title and the tmux window's name are not used.
+Then come its tag dots and how long the agent has been in its state; a
 finished turn nobody has looked at is bold. The second line is the
 agent's mark in text (only where the badge cannot be drawn), the repository and branch (read from the HEAD file, no
 `git` started; the branch left out when it is `main`) and, at the right,
@@ -59,7 +63,7 @@ always two lines, the picture's height.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
 | a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, Open Project ▸ |
 | anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |

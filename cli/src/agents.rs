@@ -341,6 +341,22 @@ pub fn tidy_name(name: &str) -> String {
         .collect()
 }
 
+/// The global option every rename and reset sets anew. tmux tells no
+/// client that a pane's title changed — measured on 3.6a, a control client
+/// receives nothing at all when `select-pane -T` sets a title or a pane
+/// option is set — so a client that draws pane titles subscribes to this
+/// instead, the way `@attache_tags_rev` carries tag changes: a global
+/// option's subscription fires from any session.
+pub const NAMES_REV_OPTION: &str = "@attache_names_rev";
+
+fn names_rev() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// `select-pane -T` expands its argument as a tmux format, and in a format
 /// `#(…)` runs a shell command: measured on 3.6a, a title of
 /// `#{pane_id}` came out as `%0` and `#(echo hi)` was run. `##` is a
@@ -359,10 +375,12 @@ pub fn tmux_literal(text: &str) -> String {
 /// to have arrived in 3.3) fails the line before anything changes.
 fn set_title(pane: &str, name: &str) -> Result<(), &'static str> {
     let title = tmux_literal(name);
+    let rev = names_rev();
     crate::tmux::run(&[
         "set-option", "-p", "-t", pane, "allow-set-title", "off", ";",
         "set-option", "-p", "-t", pane, "@attache_renamed", "1", ";",
-        "select-pane", "-t", pane, "-T", &title,
+        "select-pane", "-t", pane, "-T", &title, ";",
+        "set-option", "-g", NAMES_REV_OPTION, &rev,
     ])
     .map(|_| ())
     .ok_or("tmux refused it (no allow-set-title before 3.3, or no such pane)")
@@ -392,10 +410,12 @@ fn reset_title(pane: &str) -> Result<(), &'static str> {
     // The title first and the lock last, in one line: unlocked first, the
     // program could write its own title and then have it overwritten here.
     let title = tmux_literal(&own);
+    let rev = names_rev();
     crate::tmux::run(&[
         "select-pane", "-t", pane, "-T", &title, ";",
         "set-option", "-p", "-t", pane, "-u", "@attache_renamed", ";",
-        "set-option", "-p", "-t", pane, "-u", "allow-set-title",
+        "set-option", "-p", "-t", pane, "-u", "allow-set-title", ";",
+        "set-option", "-g", NAMES_REV_OPTION, &rev,
     ])
     .map(|_| ())
     .ok_or("tmux")

@@ -158,7 +158,10 @@ On any other agent all of them are empty.
 and sets its title, every `#` doubled because `select-pane -T` expands
 formats and `#(…)` in a format runs a command; a reset unsets both and puts
 back Claude's own title (its transcript's last `ai-title`) or an empty
-one. It prints `{"renamed":true,"pane","name"}` or
+one. Both also set the global option `@attache_names_rev` (0.3.30), in
+the same command line: tmux tells no client that a pane's title changed,
+so a client drawing titles subscribes to that option, as it does to
+`@attache_tags_rev`. It prints `{"renamed":true,"pane","name"}` or
 `{"renamed":false,"why"}`.
 
 `input` prints `{"sent":true}` or `{"sent":false,"why":…}`. **No key and no

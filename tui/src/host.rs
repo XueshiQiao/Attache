@@ -32,6 +32,8 @@ pub enum Request {
     /// A new tag; when made from a window's menu, it goes on that window too.
     TagSave { put_on: Option<String> },
     TagRemove,
+    /// `rename`: a pane named, or its title given back.
+    Rename,
     /// `input` into a chat page's pane; `pending` is the message it typed.
     Input { pane: String, pending: Option<u64> },
     Reveal(Vec<String>),

@@ -702,15 +702,32 @@ impl App {
 
     // MARK: a window's entry
 
-    /// The window's heading: what its conversation is about (the pane title
-    /// Claude writes), else the window's name. The owner chose the
-    /// conversation over the name on 2026-12-03 — two titles on one entry
-    /// was one too many, and the conversation's is the one that tells
-    /// windows apart.
-    fn heading(&self, window: &Window) -> String {
-        self.window_agent(&window.id)
-            .and_then(|a| topic(&a.title, &[&a.kind, &a.command]))
-            .unwrap_or_else(|| window.name.clone())
+    /// The pane a window is named after: its agent's, else the active one.
+    /// Renaming the window renames this pane.
+    pub fn heading_pane(&self, window: &Window) -> String {
+        self.window_agent(&window.id).map_or_else(|| window.pane.clone(), |a| a.pane.clone())
+    }
+
+    /// The window's heading, and the window's tmux name is not part of it
+    /// (the owner's rule, 2026-12-04): one source, the pane's title, which a
+    /// person sets with `attache-cli rename` from any client. A title the
+    /// person gave wins; then the conversation's own title, which Claude
+    /// writes there; then the agent's name; then the program running. A
+    /// shell's own title (`user@host:folder`) is never used — five shell
+    /// windows in one folder read the same, word for word.
+    pub fn heading(&self, window: &Window) -> String {
+        let agent = self.window_agent(&window.id);
+        let title = self.pane_titles.get(&self.heading_pane(window));
+        if let Some(t) = title.filter(|t| t.renamed && !t.title.is_empty()) {
+            return t.title.clone();
+        }
+        if let Some(a) = agent {
+            // tmux's copy is read again after every rename; attache-cli's
+            // stands in until it has been read once.
+            let written = title.map_or(a.title.as_str(), |t| t.title.as_str());
+            return topic(written, &[&a.kind, &a.command]).unwrap_or_else(|| a.label().to_string());
+        }
+        if window.command.is_empty() { window.name.clone() } else { window.command.clone() }
     }
 
     /// Always two lines, the picture's height: a third line under a

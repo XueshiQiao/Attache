@@ -23,7 +23,7 @@ mod restart;
 mod sidebar;
 mod tmux;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
@@ -85,6 +85,8 @@ enum Exit {
 #[derive(Clone, Debug)]
 pub enum Action {
     RenameWindow { window: String },
+    /// Gives a renamed pane's title back to the program in it.
+    RestoreTitle { pane: String },
     ToggleTag { window: String, tag: String },
     NewTag { window: Option<String> },
     RenameTag { tag: String },
@@ -114,7 +116,8 @@ pub enum Action {
 /// What a dialog's confirm button does.
 #[derive(Clone, Debug)]
 pub enum Purpose {
-    RenameWindow { window: String },
+    /// A window is named by its pane's title, so renaming one names the pane.
+    RenamePane { pane: String },
     RenameSession { session: String },
     NewTag { window: Option<String> },
     RenameTag { tag: String },
@@ -221,6 +224,7 @@ pub struct App {
 
     sessions: Vec<Session>,
     windows: Vec<Window>,
+    pane_titles: HashMap<String, model::PaneTitle>,
     clients: Vec<Client>,
     reported_panes: HashSet<String>,
     refresh_wanted: bool,
@@ -442,6 +446,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         subscriptions: (major, minor) >= (3, 2),
         sessions: Vec::new(),
         windows: Vec::new(),
+        pane_titles: HashMap::new(),
         clients: Vec::new(),
         reported_panes: HashSet::new(),
         refresh_wanted: false,
@@ -830,6 +835,10 @@ impl App {
                     // A global option's subscription fires from any session.
                     control.send("refresh-client -B 'attache_tags_rev::#{@attache_tags_rev}'", Tag::Ignore);
                     control.send("refresh-client -B 'attache_window_tags::#{@attache_window_tags_rev}'", Tag::Ignore);
+                    // And this whenever a pane is renamed or given back its
+                    // title: tmux itself tells no client a title changed.
+                    // Its notification reads the lists again, below.
+                    control.send("refresh-client -B 'attache_names_rev::#{@attache_names_rev}'", Tag::Ignore);
                 }
                 self.control = Some(control);
                 self.reported_panes.clear();
@@ -853,6 +862,7 @@ impl App {
                 match tag {
                     Tag::Sessions => self.sessions = model::parse_sessions(&lines),
                     Tag::Windows => self.windows = model::parse_windows(&lines),
+                    Tag::Titles => self.pane_titles = model::parse_titles(&lines),
                     Tag::Clients => {
                         self.clients = model::parse_clients(&lines);
                         if let Some(session) = self.current_session() {
@@ -904,6 +914,7 @@ impl App {
         self.refresh_wanted = false;
         control.send(&format!("list-sessions -F '{}'", model::SESSIONS_FORMAT), Tag::Sessions);
         control.send(&format!("list-windows -a -F '{}'", model::WINDOWS_FORMAT), Tag::Windows);
+        control.send(&format!("list-panes -a -F '{}'", model::TITLES_FORMAT), Tag::Titles);
         control.send(&format!("list-clients -F '{}'", model::CLIENTS_FORMAT), Tag::Clients);
         if self.report_colours {
             control.send("list-panes -s -F '#{pane_id}'", Tag::Panes);

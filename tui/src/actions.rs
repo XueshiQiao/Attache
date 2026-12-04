@@ -56,7 +56,12 @@ impl App {
             .filter_map(|t| self.tags.iter().find(|tag| &tag.id == t))
             .map(|t| host::tag_color(&t.color))
             .collect();
-        let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() }), tags];
+        let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() })];
+        let pane = self.heading_pane(&w);
+        if self.pane_titles.get(&pane).is_some_and(|t| t.renamed) {
+            items.push(MenuItem::action("Restore Title", Action::RestoreTitle { pane }));
+        }
+        items.push(tags);
         // The chat page and the terminal are two faces of one window with an
         // agent in it; this is the way between them besides Ctrl-] t.
         if self.window_agent(window).is_some_and(|a| a.is_followed()) {
@@ -238,12 +243,20 @@ impl App {
     pub fn run_action(&mut self, action: Action) {
         match action {
             Action::RenameWindow { window } => {
-                let Some(w) = self.window(&window) else { return };
-                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenameWindow { window });
-                d.fields.push(Field::new("Name", w.name.clone()));
+                let Some(w) = self.window(&window).cloned() else { return };
+                if self.cli.is_none() {
+                    self.status = Some(("Renaming needs attache-cli".into(), true));
+                    return;
+                }
+                let pane = self.heading_pane(&w);
+                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenamePane { pane });
+                d.fields.push(Field::new("Name", self.heading(&w)));
+                d.message = vec!["Every client shows this name, and nothing running in the window can change it until you restore its title.".into()];
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
+            // An empty name is attache-cli's word for "give it back".
+            Action::RestoreTitle { pane } => self.cli_run(vec!["rename", &pane, "--name", ""], Request::Rename),
             Action::RenameSession { session } => {
                 let Some(s) = self.sessions.iter().find(|s| s.id == session) else { return };
                 let mut d = Dialog::new("Rename session", Purpose::RenameSession { session: session.clone() });
@@ -396,14 +409,13 @@ impl App {
     pub fn submit_dialog(&mut self, mut dialog: Dialog) {
         let name = dialog.field(0).to_string();
         match dialog.purpose.clone() {
-            Purpose::RenameWindow { window } | Purpose::RenameSession { session: window } if name.is_empty() => {
-                let _ = window;
+            Purpose::RenamePane { .. } | Purpose::RenameSession { .. } if name.is_empty() => {
                 dialog.error = Some("A name cannot be empty.".into());
                 self.overlay = Some(Overlay::Dialog(dialog));
             }
-            Purpose::RenameWindow { window } => {
-                if tmux::is_id(&window, '@') {
-                    self.command(format!("rename-window -t {window} {}", quote(&name)));
+            Purpose::RenamePane { pane } => {
+                if tmux::is_id(&pane, '%') {
+                    self.cli_run(vec!["rename", &pane, "--name", &host::b64(&name)], Request::Rename);
                 }
             }
             Purpose::RenameSession { session } => {
@@ -533,6 +545,12 @@ impl App {
                 }
             }
             Request::Projects => self.projects = host::parse_projects(&lines),
+            // The subscription to `@attache_names_rev` reads the titles
+            // again; this is for an attache-cli from before it set that.
+            Request::Rename => match host::refusal(&lines, "renamed") {
+                Some(why) => fail(self, why),
+                None => self.refresh_wanted = true,
+            },
             Request::Icons => {
                 // A failed read (an old attache-cli without `icons`) leaves
                 // whatever was there: the letters stand in.
