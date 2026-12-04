@@ -67,6 +67,11 @@ nonisolated struct AgentRow: Equatable, Sendable {
     let conversation: String?
     let transcript: String?
     let model: String?
+    /// What the agent calls the conversation, cleaned by attache-cli (0.3.31);
+    /// nil while it has said nothing that names the work.
+    let topic: String?
+    /// The agent's name for people (0.3.31); the kind from an older attache-cli.
+    let label: String
 
     /// The agents attache-cli reads a conversation for.
     var isFollowed: Bool { kind == "claude" || kind == "agy" }
@@ -86,6 +91,8 @@ nonisolated struct AgentRow: Equatable, Sendable {
         conversation = o["conversation"] as? String
         transcript = o["transcript"] as? String
         model = o["model"] as? String
+        topic = (o["topic"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        label = (o["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? kind
     }
 
     /// The `attache-cli seen` that turns this agent from Done to Idle, or nil

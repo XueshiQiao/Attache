@@ -352,16 +352,7 @@ impl App {
                 let Some(o) = agents::object(&line) else { return };
                 if o.get("t").and_then(|t| t.as_str()) == Some("agents") {
                     self.chat.host_retry.reset();
-                    let rows = agents::parse_agents(&o);
-                    // An agent writing its title tells no tmux client; this
-                    // is how it is heard, so the rail reads the titles again.
-                    let retitled = rows.iter().any(|r| {
-                        self.chat.agents.iter().find(|a| a.pane == r.pane).is_none_or(|a| a.title != r.title)
-                    });
-                    if retitled {
-                        self.refresh_wanted = true;
-                    }
-                    self.chat.agents = rows;
+                    self.chat.agents = agents::parse_agents(&o);
                 }
             }
             (Owner::Host, None) => {

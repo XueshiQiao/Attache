@@ -155,6 +155,19 @@ one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
 
+**A window's name is its pane's title, by one rule on every client.** The
+rail does not show the tmux window name (the owner's rule, 2026-12-04): the
+Mac app, the TUI and the phone all name a window by `cli/README.md`'s "A
+window's name" — the pane's title when a person renamed it
+(`@attache_renamed`, read from tmux), else the agent's `topic`, else its
+`label`, else the program running — so one window reads the same
+everywhere. What a title *means* (Claude's `✳`, `Claude Code` meaning
+"untitled", a shell's `user@host:folder`) is decided in attache-cli and
+nowhere else; `WindowName` only orders the answers. Rename is `attache-cli
+rename` on the agent's pane, else the active one, and Restore Title gives
+it back; Return on an unchanged name renames nothing, because a rename also
+stops the agent ever retitling the pane.
+
 **Project icons are chosen by the person, never found.** The picture
 beside a window comes from `~/.config/attache-icons.toml` on the host
 (folder → image, emoji or letters and colour; the deepest folder wins),
@@ -704,7 +717,7 @@ swiftc -O -o /tmp/attachecliccheck Attache/Agents/AttacheCliProtocol.swift \
   Attache/Agents/HostAgents.swift Attache/Agents/AttacheCliInstaller.swift \
   Attache/Agents/Projects.swift Attache/Agents/Tags.swift \
   Attache/Agents/MermaidCommand.swift \
-  Attache/Agents/PrivacyGuard.swift \
+  Attache/Agents/PrivacyGuard.swift Attache/Agents/WindowName.swift \
   Attache/Tmux/TmuxTransport.swift Attache/Tmux/TmuxSocket.swift \
   Attache/Tmux/PipeRead.swift Tools/AttacheCliCheck/main.swift
 /tmp/attachecliccheck

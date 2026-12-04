@@ -102,8 +102,99 @@ impl Agent {
             "cwd": self.cwd,
             "model": self.model,
             "name": self.name,
+            "topic": self.topic(),
+            "label": label(self.kind),
         })
     }
+
+    /// What the agent calls the conversation, cleaned for a heading, or
+    /// None when it has said nothing yet. A client names a window by the
+    /// rule in the README ("A window's name"): the person's name when tmux
+    /// says the pane is renamed, else this, else `label`, else the program
+    /// running — so the phone, the Mac app and the TUI cannot disagree.
+    ///
+    /// On a renamed pane the title is the person's, so this is what a reset
+    /// would put back: a client that has read the reset from tmux before
+    /// this line was read again then still shows the right thing.
+    pub fn topic(&self) -> Option<String> {
+        if self.pane.renamed {
+            return match self.kind {
+                "claude" => self.transcript.as_deref().and_then(claude_ai_title_cached),
+                _ => None,
+            };
+        }
+        title_topic(&self.pane.title, &[self.kind, &self.pane.command], &host_names())
+    }
+}
+
+/// An agent's name for people, by its kind.
+pub fn label(kind: &str) -> &str {
+    match kind {
+        "claude" => "Claude",
+        "agy" => "Antigravity",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "grok" => "Grok",
+        other => other,
+    }
+}
+
+/// What a pane title says the conversation is about, or None when it says
+/// nothing. Claude Code writes `✳ <title>` — a spinner (braille, `✻`, `·`
+/// …) in the ✳'s place while it works — and `Claude Code` until it has a
+/// title of its own. Everything else a pane is titled with names no work:
+/// tmux's default, the host's name (`mini`, `mini.local`); a shell's own
+/// `user@host:folder`; and a shell that titles the pane after the command
+/// it ran leaves the agent's command line (`agy
+/// --dangerously-skip-permissions`) — `programs` are the words that name a
+/// program rather than a conversation. These are the phone's rules
+/// (AgentPanes.cleanTitle) and the TUI's, joined, now in one place.
+pub fn title_topic(title: &str, programs: &[&str], hosts: &[String]) -> Option<String> {
+    let title = title.trim();
+    let marks = |c: char| {
+        matches!(c, '\u{2800}'..='\u{28FF}' | '\u{25D0}'..='\u{25D3}' | '✢' | '✱' | '✳' | '✻' | '✽' | '·' | '*')
+    };
+    let unmarked = title.trim_start_matches(marks);
+    let rest = if unmarked.len() != title.len() {
+        unmarked.trim_start()
+    } else {
+        // Any other one-character mark before a space.
+        let mut chars = title.chars();
+        match (chars.next(), chars.next()) {
+            (Some(mark), Some(' ')) if !mark.is_alphanumeric() => chars.as_str(),
+            _ => title,
+        }
+    };
+    let rest: String = rest
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let first = rest.split_whitespace().next().unwrap_or("");
+    let program = first.rsplit('/').next().unwrap_or(first);
+    let names_program = programs.iter().any(|p| !p.is_empty() && (*p == program || *p == rest));
+    let names_host = rest.ends_with(".local") || hosts.iter().any(|h| !h.is_empty() && *h == rest);
+    let shell_title = rest.split_once('@').is_some_and(|(user, after)| {
+        !user.is_empty()
+            && !user.contains(char::is_whitespace)
+            && after.split_once(':').is_some_and(|(host, _)| !host.is_empty() && !host.contains(char::is_whitespace))
+    });
+    (!rest.is_empty() && rest != "Claude Code" && !names_program && !names_host && !shell_title).then_some(rest)
+}
+
+/// This host's name, whole and up to its first dot: tmux titles a pane
+/// with it until a program gives one.
+fn host_names() -> Vec<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is writable for its whole length, which is passed.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return Vec::new();
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let full = String::from_utf8_lossy(&name[..end]).into_owned();
+    let short = full.split('.').next().unwrap_or("").to_owned();
+    vec![full, short]
 }
 
 /// What every provider may look at, read once per run.
@@ -313,6 +404,13 @@ pub fn run_rename(args: &[String]) -> i32 {
         set_title(pane, &name)
     };
     let ok = answer.is_ok();
+    if ok {
+        // A running `agents --watch` hears of this through its state folder,
+        // as it hears `seen`, and reads the pane list again at once: tmux
+        // tells it nothing, and a client that names a window by the row's
+        // `name` would otherwise wait for the minute's safety net.
+        let _ = write_atomic(&paths::state_dir().join("names.changed"), names_rev().as_bytes());
+    }
     println!(
         "{}",
         match answer {
@@ -424,6 +522,52 @@ fn reset_title(pane: &str) -> Result<(), &'static str> {
 /// The last title Claude gave the conversation, from its transcript's
 /// `ai-title` records, read a line at a time: a long transcript runs to
 /// tens of megabytes.
+/// `claude_ai_title` for a `watch` that asks on every look: a transcript
+/// only grows, so each ask reads just what was appended since the last
+/// one, and a renamed pane costs nothing while its conversation is quiet.
+fn claude_ai_title_cached(transcript: &str) -> Option<String> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    static SEEN: std::sync::Mutex<Option<HashMap<String, (u64, Option<String>)>>> =
+        std::sync::Mutex::new(None);
+    let mut guard = SEEN.lock().ok()?;
+    let seen = guard.get_or_insert_with(HashMap::new);
+    let mut file = fs::File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    let (from, mut last) = match seen.get(transcript) {
+        // Shorter than last time: another file under the same name.
+        Some((at, title)) if *at <= len => (*at, title.clone()),
+        _ => (0, None),
+    };
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut read = from;
+    // Only whole lines: a line still being written is read next time.
+    for line in std::io::BufReader::new(file).split(b'\n') {
+        let Ok(line) = line else { break };
+        read += line.len() as u64 + 1;
+        if read > len {
+            read -= line.len() as u64 + 1;
+            break;
+        }
+        let line = String::from_utf8_lossy(&line);
+        if let Some(t) = ai_title_of(&line) {
+            last = Some(t);
+        }
+    }
+    seen.insert(transcript.to_owned(), (read, last.clone()));
+    last
+}
+
+fn ai_title_of(line: &str) -> Option<String> {
+    if !line.contains("\"ai-title\"") {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("ai-title") {
+        return None;
+    }
+    v.get("aiTitle").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).map(str::to_owned)
+}
+
 fn claude_ai_title(transcript: &str) -> Option<String> {
     use std::io::BufRead;
     let file = fs::File::open(transcript).ok()?;
@@ -1283,5 +1427,68 @@ mod tests {
         assert_eq!(run_rename(&["%1".into(), "--name".into(), "a b".into()]), 2);
         assert_eq!(run_rename(&["1".into(), "--name".into(), "YQ==".into()]), 2);
         assert_eq!(run_rename(&["%1".into(), "--title".into(), "YQ==".into()]), 2);
+    }
+
+    /// The heading every client draws comes from here, so the cases are
+    /// the titles measured on real panes (2026-12-04) and the phone's.
+    #[test]
+    fn a_title_names_the_conversation_or_nothing() {
+        let hosts = vec!["mini.example.net".to_string(), "mini".to_string()];
+        let t = |title: &str, programs: &[&str]| title_topic(title, programs, &hosts);
+        // Claude's own title, behind its mark or any spinner frame.
+        assert_eq!(t("✳ TUI 侧边栏会话标题", &["claude", "2.1.333"]).as_deref(), Some("TUI 侧边栏会话标题"));
+        assert_eq!(t("⠂ Reddit 帖子 19218", &["claude"]).as_deref(), Some("Reddit 帖子 19218"));
+        assert_eq!(t("✻Fix the rail", &["claude"]).as_deref(), Some("Fix the rail"));
+        assert_eq!(t("· Fix the rail", &["claude"]).as_deref(), Some("Fix the rail"));
+        assert_eq!(t("◇ Fix the rail", &["claude"]).as_deref(), Some("Fix the rail"));
+        // agy titles the pane with its conversation too.
+        assert_eq!(t("GrokBot-X-PostProcess", &["agy"]).as_deref(), Some("GrokBot-X-PostProcess"));
+        // Titles that name no work.
+        assert_eq!(t("✳ Claude Code", &["claude"]), None);
+        assert_eq!(t("Claude Code", &["claude"]), None);
+        assert_eq!(t("agy --dangerously-skip-permissions ", &["agy", "agy"]), None);
+        assert_eq!(t("/opt/bin/claude --resume", &["claude"]), None);
+        assert_eq!(t("node", &["codex", "node"]), None);
+        assert_eq!(t("mini", &["claude"]), None);
+        assert_eq!(t("mini.example.net", &["claude"]), None);
+        assert_eq!(t("someones-laptop.local", &["claude"]), None);
+        assert_eq!(t("user@host:~/Code/Attache", &["codex"]), None);
+        assert_eq!(t("", &["claude"]), None);
+        assert_eq!(t("✳ ", &["claude"]), None);
+        // Carried over from the TUI's own cases: a first word is not a mark.
+        assert_eq!(t("a b", &["claude"]).as_deref(), Some("a b"));
+        assert_eq!(t("Daily notes", &["claude"]).as_deref(), Some("Daily notes"));
+        // An @ in a real title is not a shell's title.
+        assert_eq!(t("Email a@b about it", &["claude"]).as_deref(), Some("Email a@b about it"));
+    }
+
+    #[test]
+    fn an_agent_has_a_name_for_people() {
+        assert_eq!(label("claude"), "Claude");
+        assert_eq!(label("agy"), "Antigravity");
+        assert_eq!(label("somethingnew"), "somethingnew");
+    }
+
+    /// A renamed pane's topic is what a reset would put back, read from the
+    /// transcript a piece at a time as it grows.
+    #[test]
+    fn the_ai_title_is_read_as_the_transcript_grows() {
+        let dir = std::env::temp_dir().join(format!("attache-aititle-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("t.jsonl");
+        let p = path.to_str().unwrap();
+        fs::write(&path, "{\"type\":\"user\"}\n{\"type\":\"ai-title\",\"aiTitle\":\"First\"}\n").unwrap();
+        assert_eq!(claude_ai_title_cached(p).as_deref(), Some("First"));
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        // Half a line: not read until it is whole.
+        f.write_all(b"{\"type\":\"ai-title\",\"aiTi").unwrap();
+        assert_eq!(claude_ai_title_cached(p).as_deref(), Some("First"));
+        f.write_all(b"tle\":\"Second\"}\n").unwrap();
+        assert_eq!(claude_ai_title_cached(p).as_deref(), Some("Second"));
+        // A shorter file under the same name is read from the start.
+        fs::write(&path, "{\"type\":\"ai-title\",\"aiTitle\":\"New\"}\n").unwrap();
+        assert_eq!(claude_ai_title_cached(p).as_deref(), Some("New"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

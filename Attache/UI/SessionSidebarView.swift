@@ -58,6 +58,8 @@ final class SessionSidebarView: NSView {
     var onNewWindow: ((String) -> Void)?
     var onSelectWindow: ((String, String) -> Void)?
     var onRenameWindow: ((String, String, String) -> Void)?
+    /// Gives a renamed window's title back to the program in its pane.
+    var onRestoreWindowTitle: ((String, String) -> Void)?
     /// A window dragged to a new position: the session it came from, its id,
     /// the session it was dropped in, and the id of the window it should land
     /// in front of — nil meaning "after everything already there".
@@ -265,7 +267,9 @@ final class SessionSidebarView: NSView {
         /// The session's id, and the name the field was seeded with — needed
         /// only to tell an edit that changed nothing from one that did.
         case session(id: String, was: String)
-        case window(session: String, id: String)
+        /// The same for a window: Return on its name unchanged must not
+        /// rename the pane, which would stop the agent ever retitling it.
+        case window(session: String, id: String, was: String)
     }
 
     /// What a window-level menu item acts on. A window id alone is not enough:
@@ -1036,6 +1040,15 @@ final class SessionSidebarView: NSView {
         rename.target = self
         rename.representedObject = target
         menu.addItem(rename)
+        if entry(session)?.decorations[id]?.isRenamed == true {
+            let restore = NSMenuItem(
+                title: "Restore Title", action: #selector(restoreTitleFromMenu(_:)), keyEquivalent: ""
+            )
+            restore.target = self
+            restore.representedObject = target
+            restore.toolTip = "Let the program in the window name it again"
+            menu.addItem(restore)
+        }
         let tags = NSMenuItem(title: "Tags", action: nil, keyEquivalent: "")
         // The window's tags as dots after the word, so what it carries is
         // seen without opening the submenu.
@@ -1210,6 +1223,11 @@ final class SessionSidebarView: NSView {
               let window = entry(target.session)?
                   .windows.first(where: { $0.id == target.id }) else { return }
         beginRenameWindow(window, in: target.session)
+    }
+
+    @objc private func restoreTitleFromMenu(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? WindowTarget else { return }
+        onRestoreWindowTitle?(target.session, target.id)
     }
 
     @objc private func hideFromMenu(_ sender: NSMenuItem) {
@@ -1586,7 +1604,8 @@ final class SessionSidebarView: NSView {
             else { return nil }
             return view
         }).first else { return }
-        beginEditing(over: row, text: window.name, target: .window(session: session, id: window.id))
+        let name = entry(session)?.decorations[window.id]?.name ?? window.name
+        beginEditing(over: row, text: name, target: .window(session: session, id: window.id, was: name))
     }
 
     private func beginEditing(over row: SidebarEditableRow, text: String, target: EditTarget) {
@@ -1662,7 +1681,7 @@ final class SessionSidebarView: NSView {
         if commit, !new.isEmpty {
             switch target {
             case .session(let id, let was) where new != was: onRename?(id, new)
-            case .window(let session, let id): onRenameWindow?(session, id, new)
+            case .window(let session, let id, let was) where new != was: onRenameWindow?(session, id, new)
             default: break
             }
         }

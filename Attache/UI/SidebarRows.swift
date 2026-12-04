@@ -580,7 +580,7 @@ final class SidebarWindowRow: NSView, SidebarEditableRow {
         indexLabel.alignment = .right
         addSubview(indexLabel)
 
-        label.stringValue = window.name
+        label.stringValue = decoration.name ?? window.name
         label.font = .systemFont(ofSize: 12, weight: isActive ? .semibold : .regular)
         label.lineBreakMode = .byTruncatingTail
         label.isSelectable = false
@@ -639,7 +639,7 @@ final class SidebarWindowRow: NSView, SidebarEditableRow {
     /// of the two. A row with an agent in it has no use for "unseen output".
     private func applyStatus(window: TmuxWindow) {
         shownCache = computeShown()
-        var tips = ["\(window.index): \(window.name)"]
+        var tips = ["\(window.index): \(decoration.name ?? window.name)"]
 
         // Switched on `shown`, so every case that has an agent takes the same
         // branch. **An agent's dot is drawn whether or not the row is

@@ -292,6 +292,12 @@ final class TmuxSessionConnection {
     /// option asked at session scope fires on `set-option -g`, with `-` for
     /// the window (`%subscription-changed rev $0 - - - : 123`).
     private static let tagRevisionSubscription = "attache-tags-rev"
+    /// Every pane's title and whether a person gave it (`attache-cli rename`
+    /// marks those panes `@attache_renamed`): a renamed title is the window's
+    /// name on every client. Pane scope, so this one connection hears a rename
+    /// made anywhere — the phone, the TUI — in its session's panes; tmux
+    /// itself sends no notification when a title changes.
+    private static let namesSubscription = "attache-names"
     private var subscribedToActivity = false
 
     /// The active pane's path for each window, keyed by window id. Not on
@@ -299,6 +305,13 @@ final class TmuxSessionConnection {
     /// arrives on a different channel, so keeping it separate stops the two
     /// from having to be refreshed together.
     private(set) var pathByWindow = [String: String]()
+    /// Each window's active pane and the program running in it, on the path
+    /// subscription: the pane a window with no agent is named after, and the
+    /// name when nobody gave one (`WindowName`).
+    private(set) var activePaneByWindow = [String: String]()
+    private(set) var commandByWindow = [String: String]()
+    /// The title of every pane a person renamed, keyed by pane id.
+    private(set) var renamedTitleByPane = [String: String]()
     /// When the user last looked at each window, from `@agent_seen`.
     ///
     /// Written by this app when a window is selected and read back through the
@@ -666,7 +679,11 @@ final class TmuxSessionConnection {
         // would not.
         client.send(
             "refresh-client -B '\(Self.pathSubscription):@*:"
-                + "#{pane_current_path}\u{01}#{@agent_seen}\u{01}#{\(FilesPin.windowOption)}'"
+                + "#{pane_current_path}\u{01}#{@agent_seen}\u{01}#{\(FilesPin.windowOption)}"
+                + "\u{01}#{pane_id}\u{01}#{pane_current_command}'"
+        )
+        client.send(
+            "refresh-client -B '\(Self.namesSubscription):%*:#{@attache_renamed}\u{01}#{pane_title}'"
         )
         client.send(
             "refresh-client -B '\(Self.agentSubscription):%*:\(AgentDetector.paneFormat)'"
@@ -1210,6 +1227,27 @@ final class TmuxSessionConnection {
             } else {
                 client.send(cmd)
             }
+        }
+    }
+
+    /// A pane's names-subscription value, from the subscription or read
+    /// straight back after a rename.
+    private func noteRenamedTitle(pane: String, value: String) {
+        let title = WindowName.renamedTitle(fromSubscriptionValue: value)
+        guard renamedTitleByPane[pane] != title else { return }
+        renamedTitleByPane[pane] = title
+        notifyModelChanged()
+    }
+
+    /// Asked straight back after this app renamed a pane, rather than left to
+    /// the subscription, which tmux checks once a second — the reason
+    /// `setTags` reads its option back. Still tmux's value, read after tmux
+    /// applied the change.
+    func rereadName(pane: String) {
+        guard TmuxIDs.isPane(pane) else { return }
+        client.run("display-message -p -t \(pane) '#{@attache_renamed}\u{01}#{pane_title}'") { [weak self] lines, failed in
+            guard let self, !failed else { return }
+            noteRenamedTitle(pane: pane, value: lines.first ?? "")
         }
     }
 
@@ -1878,6 +1916,10 @@ final class TmuxSessionConnection {
                 let seenChanged = seenByWindow[window] != seen
                 seenByWindow[window] = seen
                 let pinChanged = noteFilesPin(window: window, value: parts.count > 2 ? parts[2] : "")
+                let pane = parts.count > 3 ? parts[3] : ""
+                let command = parts.count > 4 ? parts[4] : ""
+                let paneChanged = activePaneByWindow.updateValue(pane, forKey: window) != pane
+                let commandChanged = commandByWindow.updateValue(command, forKey: window) != command
                 // An empty path is what a window whose pane has already died
                 // reports. Dropping the entry rather than storing "" keeps
                 // "we have never been told" and "it is nothing" the same
@@ -1885,7 +1927,11 @@ final class TmuxSessionConnection {
                 let changed = value.isEmpty
                     ? pathByWindow.removeValue(forKey: window) != nil
                     : pathByWindow.updateValue(value, forKey: window) != value
-                if changed || seenChanged || pinChanged { notifyModelChanged() }
+                if changed || seenChanged || pinChanged || paneChanged || commandChanged { notifyModelChanged() }
+
+            case Self.namesSubscription:
+                guard let pane else { return }
+                noteRenamedTitle(pane: pane, value: value)
 
             case Self.tagsSubscription:
                 guard let window else { return }

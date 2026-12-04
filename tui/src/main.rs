@@ -117,7 +117,9 @@ pub enum Action {
 #[derive(Clone, Debug)]
 pub enum Purpose {
     /// A window is named by its pane's title, so renaming one names the pane.
-    RenamePane { pane: String },
+    /// `was` is the name the field was seeded with: Return on it unchanged
+    /// must not rename the pane, which would stop the agent retitling it.
+    RenamePane { pane: String, was: String },
     RenameSession { session: String },
     NewTag { window: Option<String> },
     RenameTag { tag: String },

@@ -364,5 +364,40 @@ do {
     }
 }
 
+// MARK: - A window's name
+
+// The rule every client follows (cli/README.md, "A window's name"): the
+// person's name, else the agent's topic, else its label, else the program.
+do {
+    let titled = AgentRow(object(#"{"pane":"%5","window":"@2","kind":"claude","title":"✳ Fix the rail","topic":"Fix the rail","label":"Claude"}"#))!
+    let untitled = AgentRow(object(#"{"pane":"%6","window":"@3","kind":"claude","title":"✳ Claude Code","topic":null,"label":"Claude"}"#))!
+    let older = AgentRow(object(#"{"pane":"%7","window":"@4","kind":"agy","title":"agy"}"#))!
+    check(WindowName.heading(renamedTitle: "部署脚本", agent: titled, command: "2.1.333", windowName: "w") == "部署脚本",
+          "a name a person gave wins over everything")
+    check(WindowName.heading(renamedTitle: nil, agent: titled, command: "2.1.333", windowName: "w") == "Fix the rail",
+          "then what the agent calls the conversation")
+    check(WindowName.heading(renamedTitle: nil, agent: untitled, command: "2.1.333", windowName: "w") == "Claude",
+          "then the agent's name, never the version Claude names its process after")
+    check(WindowName.heading(renamedTitle: nil, agent: older, command: "agy", windowName: "w") == "agy",
+          "an attache-cli from before label gives the kind")
+    check(WindowName.heading(renamedTitle: "", agent: nil, command: "zsh", windowName: "w") == "zsh",
+          "a shell window is the program running, not its own title")
+    check(WindowName.heading(renamedTitle: nil, agent: nil, command: nil, windowName: "w") == "w",
+          "and the tmux name only until tmux has said anything else")
+    check(WindowName.renameArguments(pane: "%5", name: "我的 #{pane_id}")
+              == ["rename", "%5", "--name", Data("我的 #{pane_id}".utf8).base64EncodedString()],
+          "a name goes base64-encoded, so ssh and tmux see no characters of it")
+    check(WindowName.renameArguments(pane: "%5", name: "") == ["rename", "%5", "--name", "="],
+          "a restore is a word ssh keeps, not an empty one it drops")
+    check(WindowName.renameArguments(pane: "@5", name: "x") == nil, "only a pane is renamed")
+    check(WindowName.refusal([#"{"renamed":true,"pane":"%5","name":"x"}"#]) == nil, "renamed")
+    check(WindowName.refusal([#"{"renamed":false,"pane":"%5","why":"no such pane"}"#]) == "no such pane", "refused, with why")
+    check(WindowName.refusal(nil) != nil && WindowName.refusal(["usage"]) != nil, "no answer is a failure")
+    check(WindowName.renamedTitle(fromSubscriptionValue: "1\u{01}a \u{01} b") == "a \u{01} b",
+          "a renamed title is read whole, separator and all")
+    check(WindowName.renamedTitle(fromSubscriptionValue: "\u{01}✳ Fix the rail") == nil, "an agent's title is not a name")
+    check(WindowName.renamedTitle(fromSubscriptionValue: "") == nil, "nor is nothing")
+}
+
 print(failures == 0 ? "\(cases) cases, all pass" : "\(failures) of \(cases) cases fail")
 exit(failures == 0 ? 0 : 1)

@@ -173,7 +173,7 @@ enum Source {
     Claude,
     /// agy's presence folder.
     Agy,
-    /// The state folder `seen` touches.
+    /// The state folder `seen` and `rename` touch.
     Seen,
     /// A pane's tty.
     Tty(String),
@@ -531,6 +531,11 @@ impl<'a> Watch<'a> {
             }
             Source::Claude | Source::Agy | Source::Seen => {
                 self.agents_due.ask(now, soon, Duration::ZERO);
+                if matches!(source, Source::Seen) {
+                    // `rename` writes there too, and a title is in the pane
+                    // list, not in anything this has open.
+                    self.panes_due.ask(now, soon, Duration::ZERO);
+                }
                 if self.only.is_some() {
                     self.screen_due.ask(now, soon, SCREEN_GAP);
                 }

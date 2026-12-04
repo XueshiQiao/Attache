@@ -254,6 +254,33 @@ final class MainViewController: NSSplitViewController {
         SessionKey(composite: id).flatMap { key in hosts.first { $0.id == key.host } }
     }
 
+    /// Renaming a window names the pane it is named after, through
+    /// attache-cli — the rule every client follows, so the phone and the TUI
+    /// show the new name too. An empty name gives the title back.
+    private func renamePane(ofWindow windowID: String, inSession session: String, to name: String) {
+        guard let host = host(ofComposite: session), let connection = connection(id: session) else { return }
+        let pane = watchedAgents(on: host).agent(inWindow: windowID)?.pane
+            ?? connection.activePaneByWindow[windowID]
+        guard let pane, let argv = WindowName.renameArguments(pane: pane, name: name) else {
+            showStatus("Can't rename this window", detail: "tmux has not said which pane it shows yet")
+            return
+        }
+        let link = AttacheCliLink(transport: host.transport)
+        AttacheCliInstaller.shared.ensure(link) { [weak self, weak connection] outcome in
+            guard case .ready = outcome else {
+                self?.showStatus("Can't rename this window", detail: "attache-cli is not installed on that host")
+                return
+            }
+            link.run(argv) { lines in
+                if let why = WindowName.refusal(lines) {
+                    self?.showStatus("Can't rename this window", detail: why)
+                    return
+                }
+                connection?.rereadName(pane: pane)
+            }
+        }
+    }
+
     /// The one door from a composite id to a live connection. Splitting and
     /// routing happens here and nowhere else, so a bare `$N` can never be
     /// asked of the wrong machine's server.
@@ -527,7 +554,10 @@ final class MainViewController: NSSplitViewController {
             inSession(session) { $0.selectWindow(id: id) }
         }
         sidebar.onRenameWindow = { [weak self] session, id, name in
-            self?.inSession(session) { $0.renameWindow(id: id, to: name) }
+            self?.renamePane(ofWindow: id, inSession: session, to: name)
+        }
+        sidebar.onRestoreWindowTitle = { [weak self] session, id in
+            self?.renamePane(ofWindow: id, inSession: session, to: "")
         }
         sidebar.onMoveWindow = { [weak self] from, id, to, anchor in
             guard let self else { return }
@@ -1807,6 +1837,20 @@ final class MainViewController: NSSplitViewController {
                 for window in connection.windows where !hidden.contains(window.id) {
                     var decoration = WindowDecoration()
                     decoration.path = connection.pathByWindow[window.id]
+                    // Named whatever the agent column says: the name is the
+                    // same on every client, and the phone does not have that
+                    // setting.
+                    let named = agents?.agent(inWindow: window.id)
+                    let pane = named?.pane ?? connection.activePaneByWindow[window.id]
+                    let renamed = pane.flatMap { connection.renamedTitleByPane[$0] }
+                    decoration.namePane = pane
+                    decoration.isRenamed = renamed != nil
+                    decoration.name = WindowName.heading(
+                        renamedTitle: renamed,
+                        agent: named,
+                        command: connection.commandByWindow[window.id],
+                        windowName: window.name
+                    )
                     if let tagStore, let ids = connection.tagsByWindow[window.id] {
                         decoration.tags = tagStore.resolve(ids)
                     }
@@ -1849,7 +1893,7 @@ final class MainViewController: NSSplitViewController {
                         decoration.isNotARepository = service.isKnownNotARepository(path: path)
                         decoration.fetchIsLive = service.fetchIsLive(forPath: path)
                     }
-                    if !decoration.isEmpty || decoration.path != nil {
+                    if !decoration.isEmpty || decoration.path != nil || decoration.name != nil {
                         decorations[window.id] = decoration
                     }
                 }

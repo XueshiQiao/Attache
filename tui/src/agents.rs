@@ -81,6 +81,11 @@ pub struct AgentRow {
     pub title: String,
     /// The program tmux sees in the pane (`pane_current_command`).
     pub command: String,
+    /// What the agent calls the conversation, as attache-cli read it from
+    /// the title (0.3.31); None when it has said nothing yet.
+    pub topic: Option<String>,
+    /// attache-cli's name for the agent (0.3.31), when it gave one.
+    pub cli_label: Option<String>,
 }
 
 impl AgentRow {
@@ -103,6 +108,8 @@ impl AgentRow {
             cwd: opt_text(o, "cwd"),
             title: text(o, "title"),
             command: text(o, "command"),
+            topic: opt_text(o, "topic"),
+            cli_label: opt_text(o, "label"),
         })
     }
 
@@ -112,6 +119,10 @@ impl AgentRow {
     }
 
     pub fn label(&self) -> &str {
+        if let Some(label) = &self.cli_label {
+            return label;
+        }
+        // An attache-cli from before 0.3.31 names no agent.
         match self.kind.as_str() {
             "claude" => "Claude",
             "agy" => "Antigravity",

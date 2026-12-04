@@ -249,8 +249,9 @@ impl App {
                     return;
                 }
                 let pane = self.heading_pane(&w);
-                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenamePane { pane });
-                d.fields.push(Field::new("Name", self.heading(&w)));
+                let was = self.heading(&w);
+                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenamePane { pane, was: was.clone() });
+                d.fields.push(Field::new("Name", was));
                 d.message = vec!["Every client shows this name, and nothing running in the window can change it until you restore its title.".into()];
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
@@ -413,8 +414,8 @@ impl App {
                 dialog.error = Some("A name cannot be empty.".into());
                 self.overlay = Some(Overlay::Dialog(dialog));
             }
-            Purpose::RenamePane { pane } => {
-                if tmux::is_id(&pane, '%') {
+            Purpose::RenamePane { pane, was } => {
+                if tmux::is_id(&pane, '%') && name != was {
                     self.cli_run(vec!["rename", &pane, "--name", &host::b64(&name)], Request::Rename);
                 }
             }

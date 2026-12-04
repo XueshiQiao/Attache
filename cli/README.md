@@ -63,7 +63,30 @@ are only ever added within one protocol.
 `command`, `path`, `title`, `kind` (`claude`, `agy`, `codex`, `grok`,
 `gemini`), `state` (`working`, `needs_you`, `done`, `idle`, `unknown`),
 `since`, `conversation`, `transcript`, `cwd`, `model`, `name` (the pane's
-title when the person renamed it with `rename`, else null).
+title when the person renamed it with `rename`, else null), `topic` (0.3.31:
+what the agent calls the conversation, cleaned — Claude's `✳` or spinner
+taken off; null for a title that names no work, such as `Claude Code`, the
+host's name, a shell's `user@host:folder` or the agent's own command line;
+on a renamed pane, what a reset would put back), `label` (0.3.31: the
+agent's name for people, `Claude`, `Antigravity`, …).
+
+### A window's name
+
+Every client names a window the same way, so the phone, the Mac app and
+the TUI show the same words for it (the owner's rule, 2026-12-04). The
+pane it is named after is the agent's pane, else the window's active pane:
+
+1. the pane's title, when tmux says the person renamed it
+   (`#{@attache_renamed}` is `1` — read from tmux, not from `agents`, so a
+   rename or a reset shows at once);
+2. else, with an agent in the window, its `topic`, else its `label`;
+3. else the program running in the pane (`#{pane_current_command}`).
+
+The tmux window name is not used, and neither is anything a client works
+out of a title itself: what a title means is decided here. Renaming a
+window is `rename` on that same pane, and every client offers to give the
+title back once it is renamed. A client learns of a rename made elsewhere
+by subscribing to the global option `@attache_names_rev`.
 
 `agents --watch`: `{"t":"agents","agents":[…]}` (the rows above) and, with
 `--pane`, `{"t":"screen",…}` (what `screen` prints), each sent at once and

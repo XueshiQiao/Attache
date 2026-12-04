@@ -708,24 +708,18 @@ impl App {
         self.window_agent(&window.id).map_or_else(|| window.pane.clone(), |a| a.pane.clone())
     }
 
-    /// The window's heading, and the window's tmux name is not part of it
-    /// (the owner's rule, 2026-12-04): one source, the pane's title, which a
-    /// person sets with `attache-cli rename` from any client. A title the
-    /// person gave wins; then the conversation's own title, which Claude
-    /// writes there; then the agent's name; then the program running. A
-    /// shell's own title (`user@host:folder`) is never used — five shell
-    /// windows in one folder read the same, word for word.
+    /// The window's heading, by the rule every client follows
+    /// (`cli/README.md`, "A window's name"; the owner's, 2026-12-04): the
+    /// pane's title when tmux says a person renamed it, else the agent's
+    /// `topic`, else its `label`, else the program running. Nothing here
+    /// reads meaning into a title — attache-cli does, so the phone and the
+    /// Mac app draw the same words. The tmux window name is not used.
     pub fn heading(&self, window: &Window) -> String {
-        let agent = self.window_agent(&window.id);
-        let title = self.pane_titles.get(&self.heading_pane(window));
-        if let Some(t) = title.filter(|t| t.renamed && !t.title.is_empty()) {
+        if let Some(t) = self.pane_titles.get(&self.heading_pane(window)).filter(|t| t.renamed && !t.title.is_empty()) {
             return t.title.clone();
         }
-        if let Some(a) = agent {
-            // tmux's copy is read again after every rename; attache-cli's
-            // stands in until it has been read once.
-            let written = title.map_or(a.title.as_str(), |t| t.title.as_str());
-            return topic(written, &[&a.kind, &a.command]).unwrap_or_else(|| a.label().to_string());
+        if let Some(a) = self.window_agent(&window.id) {
+            return a.topic.clone().unwrap_or_else(|| a.label().to_string());
         }
         if window.command.is_empty() { window.name.clone() } else { window.command.clone() }
     }
@@ -1143,39 +1137,6 @@ pub fn repo_of(path: &str) -> Option<Repo> {
     }
 }
 
-/// What a pane title says the conversation is about, or None when it says
-/// nothing. Claude Code writes `✳ <title>` — a spinner in the ✳'s place
-/// while it works — and `Claude Code` until it has a title of its own; a
-/// pane nobody titled carries tmux's default, the host name; and a shell
-/// that titles the pane after the command it ran leaves the agent's own
-/// command line there (`agy --dangerously-skip-permissions`), which names
-/// the program, not the conversation — `programs` are the words that do.
-fn topic(title: &str, programs: &[&str]) -> Option<String> {
-    let title = title.trim();
-    let mut chars = title.chars();
-    let rest = match (chars.next(), chars.next()) {
-        (Some(mark), Some(' ')) if !mark.is_alphanumeric() => chars.as_str().trim(),
-        _ => title,
-    };
-    let rest: String = rest.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let first = rest.split_whitespace().next().unwrap_or("");
-    let program = first.rsplit('/').next().unwrap_or(first);
-    let names_program = programs.iter().any(|p| !p.is_empty() && *p == program);
-    (!rest.is_empty() && rest != "Claude Code" && !names_program && !is_host_name(&rest)).then_some(rest)
-}
-
-fn is_host_name(text: &str) -> bool {
-    let mut name = [0u8; 256];
-    // SAFETY: the buffer is writable for its whole length, which is passed.
-    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
-        return false;
-    }
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let full = String::from_utf8_lossy(&name[..end]);
-    let short = full.split('.').next().unwrap_or("");
-    text == full || (!short.is_empty() && text == short)
-}
-
 /// Two letters for a repository's picture: the first of each of its first
 /// two words (`attache-android`, `AttacheAndroid` → `AA`), or the first two
 /// of a single word (`attache` → `At`). A wide first character — a CJK
@@ -1340,21 +1301,6 @@ fn truncate_end(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pane_title_is_read_for_its_topic() {
-        let p = ["claude", "2.1.335"];
-        assert_eq!(topic("✳ 左侧菜单 UX 优化", &p).as_deref(), Some("左侧菜单 UX 优化"));
-        assert_eq!(topic("⠂ Fix rail flicker", &p).as_deref(), Some("Fix rail flicker"));
-        assert_eq!(topic("✳ Claude Code", &p), None);
-        assert_eq!(topic("", &p), None);
-        assert_eq!(topic("Daily notes", &p).as_deref(), Some("Daily notes"));
-        // A first word is not a status mark.
-        assert_eq!(topic("a b", &p).as_deref(), Some("a b"));
-        // The agent's own command line, as a shell titled the pane.
-        assert_eq!(topic("agy --dangerously-skip-permissions ", &["agy", "agy"]), None);
-        assert_eq!(topic("/opt/bin/claude --resume", &p), None);
-    }
 
     #[test]
     fn initials_take_the_first_two_words() {

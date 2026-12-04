@@ -46,6 +46,12 @@ struct WindowDecoration: Equatable {
     /// The tags the window carries (its `@attache_tags`), resolved against
     /// the host's list, in that list's order.
     var tags: [WindowTag] = []
+    /// The window's name by the rule every client follows (`WindowName`),
+    /// and the pane it is named after — the one Rename renames.
+    var name: String?
+    var namePane: String?
+    /// A person named that pane, so Restore Title has something to undo.
+    var isRenamed = false
 
     var isEmpty: Bool {
         git == nil && agent == nil && stats == nil && cache == nil && !isNotARepository
