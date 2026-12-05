@@ -113,8 +113,25 @@ ssh = "mini"                      # an ~/.ssh/config alias, or user@host
 ```
 
 `[[host]]` takes the Mac app's field names, so a block can be copied between
-the two files. Remote hosts are being built; [../docs/tui-remote.md](../docs/tui-remote.md)
-is the design and says how far it has got.
+the two files. Its other fields: `tmux_path` (else tmux is looked for on the
+host), `tmux_socket` (a `-L` name, or a path for `-S`), `git_tool_command`
+(run on that host, through its login shell) and `ssh_config` (`ssh -F`).
+
+## Another machine
+
+```sh
+target/release/attache-tui --host mini     # a [[host]] of attache-tui.toml
+```
+
+shows that host's tmux instead of this machine's, over ssh. The connection
+is made first, in the terminal, so ssh asks what it needs to the ordinary
+way; every later process rides that one connection (an ssh master under
+`~/.cache/attache-tui/ssh/`), which a restart keeps and a quit ends. The host
+needs tmux and attache-cli (`~/.local/bin/attache-cli`; for now the Mac app
+or the phone installs it). Usage is still this machine's. Several hosts in
+one rail come next — [../docs/tui-remote.md](../docs/tui-remote.md) is the
+design and says how far it has got; `Tools/TuiRemoteCheck/run.sh` is its
+check.
 
 ## Usage
 

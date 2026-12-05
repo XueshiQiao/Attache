@@ -1250,7 +1250,13 @@ impl App {
     /// one being hidden right now), and keep the Git tool on the current
     /// window's folder.
     pub fn after_lists_changed(&mut self) {
-        self.repos = self.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect();
+        // Read from this machine's disk, so only for this machine's windows:
+        // the same path on another host could name a different repository.
+        self.repos = if self.tmux.is_remote() {
+            Default::default()
+        } else {
+            self.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect()
+        };
         let existing: std::collections::HashSet<String> = self.windows.iter().map(|w| w.id.clone()).collect();
         self.hidden.retain(|id| existing.contains(id));
         let current = self.current_window().map(|w| w.id.clone());

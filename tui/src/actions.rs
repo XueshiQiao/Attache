@@ -72,7 +72,7 @@ impl App {
         items.push(MenuItem::separator());
         // Finder opens on the machine attache runs on; over ssh that is not
         // the screen the person is looking at.
-        if std::env::var_os("SSH_CONNECTION").is_none() {
+        if std::env::var_os("SSH_CONNECTION").is_none() && !self.tmux.is_remote() {
             items.push(MenuItem::action("Open in Finder", Action::OpenPath { window: window.into() }));
         }
         items.push(MenuItem::action("Copy Path", Action::CopyPath { window: window.into() }));
@@ -519,7 +519,7 @@ impl App {
     /// the file is theirs to edit by hand, with nothing to say it changed.
     pub fn reload_projects(&mut self) {
         self.cli_run(vec!["projects"], Request::Projects);
-        self.cli_run(vec!["icons"], Request::Icons);
+        self.reload_icons();
     }
 
     pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
@@ -557,11 +557,19 @@ impl App {
                 // whatever was there: the letters stand in.
                 if lines.last().is_some_and(|l| l.contains("\"icons\"")) {
                     self.icons = host::parse_icons(&lines);
+                    // A remote host's pictures come in the answer (`icons
+                    // --data`); this machine's are read from their files.
                     let wanted = self
                         .icons
                         .iter()
-                        .filter_map(|i| match &i.kind {
-                            host::IconKind::Image(path) => Some((crate::rail::icon_key(path), crate::chat::images::Source::File(path.clone()))),
+                        .filter_map(|i| match (&i.kind, &i.data) {
+                            (host::IconKind::Image(path), Some(data)) => Some((
+                                crate::rail::icon_key(path),
+                                crate::chat::images::Source::Data(format!("data:;base64,{data}")),
+                            )),
+                            (host::IconKind::Image(path), None) if !self.tmux.is_remote() => {
+                                Some((crate::rail::icon_key(path), crate::chat::images::Source::File(path.clone())))
+                            }
                             _ => None,
                         })
                         .collect();

@@ -613,7 +613,11 @@ impl App {
 
     /// The folder to ask in for the current window.
     fn github_root(&self) -> Option<String> {
-        let path = self.current_window().map(|w| w.path.clone()).filter(|p| std::path::Path::new(p).is_dir())?;
+        let path = self.current_window().map(|w| w.path.clone()).filter(|p| self.is_folder(p))?;
+        // On a remote host attache-cli finds the repository there itself.
+        if self.tmux.is_remote() {
+            return Some(path);
+        }
         Some(repo_root(&path).unwrap_or(path))
     }
 

@@ -9,6 +9,8 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::AppEvent;
@@ -37,6 +39,9 @@ pub enum ControlEvent {
 
 pub struct Control {
     child: Child,
+    /// The far side's tmux, as it announced itself before the protocol
+    /// (`remote::Announce::Line`); 0 on this machine.
+    remote_pid: Arc<AtomicU32>,
     stdin: ChildStdin,
     pending: VecDeque<Tag>,
     pub generation: u64,
@@ -51,8 +56,7 @@ impl Control {
         events: Sender<AppEvent>,
     ) -> std::io::Result<Control> {
         let mut child = tmux
-            .command()
-            .args(["-C", "attach-session", "-f", "no-output,ignore-size", "-t", session])
+            .control_command(session)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -62,13 +66,19 @@ impl Control {
         // The reader goes in only after the spawn succeeded: a launch that
         // fails produces no EOF, so a reader installed before it would wait
         // forever (AGENTS.md, "a reader installed before run()").
-        std::thread::spawn(move || read_loop(stdout, generation, decode_octal, events));
-        Ok(Control { child, stdin, pending: VecDeque::new(), generation })
+        let remote_pid = Arc::new(AtomicU32::new(0));
+        let found = remote_pid.clone();
+        std::thread::spawn(move || read_loop(stdout, generation, decode_octal, events, found));
+        Ok(Control { child, stdin, remote_pid, pending: VecDeque::new(), generation })
     }
 
-    /// The tmux process's pid, which is the client's `#{client_pid}`.
+    /// The client's `#{client_pid}`: the tmux process, here or on the far
+    /// side.
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        match self.remote_pid.load(Ordering::Acquire) {
+            0 => self.child.id(),
+            remote => remote,
+        }
     }
 
     pub fn send(&mut self, command: &str, tag: Tag) {
@@ -104,6 +114,7 @@ fn read_loop(
     generation: u64,
     decode_octal: bool,
     events: Sender<AppEvent>,
+    remote_pid: Arc<AtomicU32>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut raw = Vec::new();
@@ -143,6 +154,10 @@ fn read_loop(
             // every later command its predecessor's answer (AGENTS.md).
             let ours = rest.split(' ').nth(2) == Some("1");
             block = Some(ours);
+            continue;
+        }
+        if let Some(pid) = line.strip_prefix(crate::remote::PID_LINE) {
+            remote_pid.store(pid.trim().parse().unwrap_or(0), Ordering::Release);
             continue;
         }
         if line.starts_with('%') {

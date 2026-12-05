@@ -131,6 +131,12 @@ impl Images {
             if self.states.contains_key(&key) {
                 continue;
             }
+            // A file a reply names is on the agent's host; on a remote one
+            // it is not this machine's to read.
+            if matches!(source, Source::File(_)) && cli.is_some_and(|c| c.ssh.is_some()) {
+                self.states.insert(key, State::Failed("the picture is on the remote host".into()));
+                continue;
+            }
             if matches!(source, Source::Mermaid { .. }) && cli.is_none() {
                 self.states.insert(key, State::Failed("attache-cli is not installed".into()));
                 continue;

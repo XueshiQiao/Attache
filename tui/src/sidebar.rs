@@ -125,6 +125,9 @@ impl App {
     /// any, is hung up first (dropping it closes its pty).
     fn start_side(&mut self) {
         self.side.term = None;
+        if self.tmux.is_remote() {
+            return self.start_remote_side();
+        }
         let (name, args) = git_tool_command();
         let found = if name.contains('/') { Some(PathBuf::from(&name)).filter(|p| p.is_file()) } else { find_on_path(&name) };
         let Some(program) = found else {
@@ -153,6 +156,49 @@ impl App {
         }
     }
 
+    /// The Git tool on a remote host: its command run there by the login
+    /// shell, in the window's folder, on a pty over ssh. The command is the person's own text from
+    /// their settings, so it goes to that host's shell as written; the
+    /// folder is tmux's and is quoted.
+    fn start_remote_side(&mut self) {
+        let Some(ssh) = self.tmux.ssh.clone() else { return };
+        let command = self
+            .remote_host
+            .as_ref()
+            .and_then(|h| h.git_tool_command.clone())
+            .or_else(|| crate::settings::load().git_tool_command)
+            .unwrap_or_else(|| "lazygit".into());
+        let Some(path) = self.current_window().map(|w| w.path.clone()).filter(|p| p.starts_with('/')) else {
+            self.side.message = Some("This window has no folder.".into());
+            return;
+        };
+        let Some(body) = self.layout().side_body() else { return };
+        let generation = self.take_generation();
+        // Through the host's login shell: a command ssh runs directly gets
+        // a PATH without what the person's profile adds — measured
+        // 2026-12-05, `command -v lazygit` found nothing that way and
+        // Homebrew's lazygit through `$SHELL -lc`.
+        let script = format!("cd {} && exec {command}", crate::remote::quote(&path));
+        let script = format!("exec \"$SHELL\" -lc {}", crate::remote::quote(&script));
+        match Embedded::spawn_program(
+            crate::remote::SSH.into(),
+            ssh.argv(&script, true),
+            None,
+            body.width.max(1),
+            body.height.max(1),
+            self.cell_px,
+            generation,
+            self.events.clone(),
+        ) {
+            Ok(term) => {
+                self.side.term = Some(term);
+                self.side.path = Some(path);
+                self.side.message = None;
+            }
+            Err(e) => self.side.message = Some(format!("could not start ssh: {e}")),
+        }
+    }
+
     /// Keep the tool on the current window's folder: a different folder
     /// starts it again there. Only on a fresh list from tmux, never on a
     /// timer.
@@ -166,7 +212,7 @@ impl App {
         if self.side.term.is_none() {
             return;
         }
-        let path = self.current_window().map(|w| w.path.clone()).filter(|p| std::path::Path::new(p).is_dir());
+        let path = self.current_window().map(|w| w.path.clone()).filter(|p| self.is_folder(p));
         if path.is_some() && path != self.side.path {
             self.start_side();
         }

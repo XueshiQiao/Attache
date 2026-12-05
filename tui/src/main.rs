@@ -19,6 +19,7 @@ mod model;
 mod outer;
 mod overlay;
 mod rail;
+mod remote;
 mod restart;
 mod settings;
 mod sidebar;
@@ -211,6 +212,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct App {
     tmux: Tmux,
+    /// The `[[host]]` this program shows, when it is not this machine.
+    remote_host: Option<settings::HostConfig>,
     events: Sender<AppEvent>,
     outer: outer::Outer,
     embedded: Embedded,
@@ -308,9 +311,14 @@ fn main() {
     let carried = restart::take_carried();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut server = Vec::new();
+    let mut host = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--host" if i + 1 < args.len() => {
+                host = Some(args[i + 1].clone());
+                i += 2;
+            }
             "-L" | "-S" if i + 1 < args.len() => {
                 server = vec![args[i].clone(), args[i + 1].clone()];
                 i += 2;
@@ -320,7 +328,11 @@ fn main() {
                 return;
             }
             "-h" | "--help" => {
-                println!("usage: attache-tui [-L socket-name | -S socket-path]\n\n{}", rail::KEYS_HELP);
+                println!(
+                    "usage: attache-tui [-L socket-name | -S socket-path | --host name]\n\n\
+                     --host name   a [[host]] of ~/.config/attache-tui.toml, over ssh\n\n{}",
+                    rail::KEYS_HELP
+                );
                 return;
             }
             other => {
@@ -329,7 +341,11 @@ fn main() {
             }
         }
     }
-    match run(server, carried) {
+    if host.is_some() && !server.is_empty() {
+        eprintln!("attache-tui: --host takes its tmux server from its [[host]] block, not from -L or -S");
+        std::process::exit(2);
+    }
+    match run(server, host, carried) {
         Ok(Exit::Quit(Some(message))) => println!("{message}"),
         Ok(Exit::Quit(None)) => {}
         Ok(Exit::Restart(carried)) => {
@@ -344,10 +360,38 @@ fn main() {
     }
 }
 
-fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, String> {
-    let socket = (server.first().map(String::as_str) == Some("-L")).then(|| server[1].clone());
-    let server_args = server.clone();
-    let tmux = Tmux::locate(server)?;
+/// tmux on the host `--host` names, over ssh: the master connection made
+/// first, in this terminal before it is taken over, so ssh can ask what it
+/// needs to (an unknown host key, a password) the way it always does.
+fn remote_tmux(name: &str, settings: &settings::Settings) -> Result<Tmux, String> {
+    let host = settings.hosts.iter().find(|h| h.name == name).ok_or_else(|| {
+        let known: Vec<&str> = settings.hosts.iter().map(|h| h.name.as_str()).collect();
+        let problems = settings.problems.iter().map(|p| format!("\n  ~/.config/attache-tui.toml {p}")).collect::<String>();
+        format!("no [[host]] named {name:?} in ~/.config/attache-tui.toml (there: {known:?}){problems}")
+    })?;
+    let ssh = remote::Ssh::for_host(host);
+    if !ssh.master_alive() {
+        eprintln!("attache-tui: connecting to {} …", host.name);
+        let status = std::process::Command::new(remote::SSH)
+            .args(ssh.master_argv()?)
+            .status()
+            .map_err(|e| format!("could not start ssh: {e}"))?;
+        if !status.success() || !ssh.master_alive() {
+            return Err(format!("could not connect to {} over ssh", host.name));
+        }
+    }
+    let bin = remote::find_tmux(&ssh, host.tmux_path.as_deref())?;
+    Ok(Tmux { bin: bin.into(), server: host.tmux_server.clone(), ssh: Some(ssh) })
+}
+
+fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carried>) -> Result<Exit, String> {
+    let settings = settings::load();
+    let tmux = match &host {
+        Some(name) => remote_tmux(name, &settings)?,
+        None => Tmux::locate(server)?,
+    };
+    let socket = (tmux.server.first().map(String::as_str) == Some("-L")).then(|| tmux.server[1].clone());
+    let server_args = tmux.server.clone();
     preflight(&tmux)?;
     let server_version = tmux.server_version();
     let (major, minor) = tmux::version_tuple(server_version.as_deref().unwrap_or(""));
@@ -374,8 +418,12 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         // start again and brought six Claudes and three Antigravitys up in
         // it. A test server is made by whoever runs the test, with
         // `-f /dev/null` (AGENTS.md); this program never makes one.
-        None if !server_args.is_empty() => {
-            return Err("that tmux server has no session; start one first (a test server with -f /dev/null)".into());
+        None if !server_args.is_empty() || tmux.is_remote() => {
+            return Err(if tmux.is_remote() {
+                "tmux on that host has no session; start one there first".into()
+            } else {
+                "that tmux server has no session; start one first (a test server with -f /dev/null)".into()
+            });
         }
         None => {
             tmux.run(&["new-session", "-d"])?;
@@ -437,19 +485,28 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         // terminal's own answer to `CSI 16 t` then says how big a cell is.
         .or(outer.cell_px)
         .unwrap_or((0, 0));
-    let cli = host::locate_cli().map(|path| host::Cli { path, socket });
+    // Usage is the account's, not a host's: always read on this machine.
+    let usage_cli = host::locate_cli().map(|path| host::Cli { path, socket: None, ssh: None });
+    let cli = match &tmux.ssh {
+        None => host::locate_cli().map(|path| host::Cli { path, socket, ssh: None }),
+        Some(ssh) => ssh
+            .script(&format!("[ -x {} ]", remote::quote(host::REMOTE_PATH)))
+            .ok()
+            .map(|_| host::Cli { path: host::REMOTE_PATH.into(), socket, ssh: Some(ssh.clone()) }),
+    };
     let side_width = (size.0 * 2 / 5).max(40);
     let content = compute_layout(size, true, 30, false, side_width).content;
     if outer.answered_colours {
         let bg = outer.background;
         overlay::set_ground(if outer.truecolor { Color::Rgb(bg.r, bg.g, bg.b) } else { Color::Indexed(embed::nearest_256(bg)) });
     }
-    let settings = settings::load();
     let embedded = Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone())
         .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
+    let remote_host = host.as_ref().and_then(|name| settings.hosts.iter().find(|h| &h.name == name).cloned());
     let mut app = App {
         tmux,
+        remote_host,
         events: tx.clone(),
         outer,
         embedded,
@@ -510,13 +567,15 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         tooltip_shown: false,
         tip_was: false,
     };
-    if let Some(cli) = app.cli.clone() {
+    if let Some(cli) = usage_cli {
         app.usage_child = cli.watch_usage(app.events.clone());
         let events = app.events.clone();
         app.refresher.start(&events);
+    }
+    if let Some(cli) = app.cli.clone() {
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
-        cli.run(vec!["icons".into()], host::Request::Icons, app.events.clone());
+        app.reload_icons();
         app.start_agents();
     }
     app.load_badges();
@@ -558,6 +617,15 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         terminal::EnableLineWrap
     );
     ratatui::restore();
+    // The master ends with a quit; a restart keeps it, so the new process
+    // does not authenticate again. Its clients are killed first.
+    if carry.is_none() {
+        if let Some(ssh) = app.tmux.ssh.clone() {
+            drop(app.control.take());
+            app.chat = chat::Chat::default();
+            ssh.master_exit();
+        }
+    }
     // `app` is dropped on the way out, and with it every child: the `tmux
     // attach` pty is hung up, the control client and the attache-cli streams
     // are killed — all before `main` can exec the new binary.
@@ -569,6 +637,13 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
 
 /// The refusals, each of which would otherwise fail later and quietly.
 fn preflight(tmux: &Tmux) -> Result<(), String> {
+    if tmux.is_remote() {
+        unsafe {
+            std::env::remove_var("TMUX");
+            std::env::remove_var("TMUX_PANE");
+        }
+        return version_check(tmux);
+    }
     // Inside a pane of the very server it would show, attache would attach
     // to itself and draw an endless tunnel. Inside a different server it
     // works, so that is allowed — but it is not how this is meant to run.
@@ -588,6 +663,10 @@ fn preflight(tmux: &Tmux) -> Result<(), String> {
             std::env::remove_var("TMUX_PANE");
         }
     }
+    version_check(tmux)
+}
+
+fn version_check(tmux: &Tmux) -> Result<(), String> {
     // A client of one version talking to a server of another can hang
     // silently or make the server exit (measured, AGENTS.md); tmux's own word
     // is to restart it after upgrading.
@@ -984,6 +1063,25 @@ impl App {
         overlay::Highlight(Some((c(self.outer.background), c(self.outer.foreground))))
     }
 
+    /// Whether a window's folder can be worked in: on this machine, one
+    /// that exists; on a remote host, any absolute path tmux gave (its disk
+    /// is not this one's to look at).
+    pub fn is_folder(&self, path: &str) -> bool {
+        if self.tmux.is_remote() { path.starts_with('/') } else { std::path::Path::new(path).is_dir() }
+    }
+
+    /// The project icons, with the pictures' bytes when they are on another
+    /// machine.
+    pub fn reload_icons(&mut self) {
+        let mut args = vec!["icons".to_string()];
+        if self.tmux.is_remote() {
+            args.push("--data".into());
+        }
+        if let Some(cli) = self.cli.clone() {
+            cli.run(args, host::Request::Icons, self.events.clone());
+        }
+    }
+
     pub fn command(&mut self, command: String) {
         if let Some(control) = self.control.as_mut() {
             control.send(&command, Tag::Ignore);
@@ -993,7 +1091,8 @@ impl App {
     // MARK: what is current
 
     pub fn own_client(&self) -> Option<&Client> {
-        self.clients.iter().find(|c| c.pid == self.embedded.pid)
+        let pid = self.embedded.client_pid();
+        self.clients.iter().find(|c| c.pid == pid)
     }
 
     pub fn current_session(&self) -> Option<String> {

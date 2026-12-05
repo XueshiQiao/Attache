@@ -1303,7 +1303,7 @@ impl App {
             // `open` would show it to nobody, so it is copied instead.
             Target::OpenFile(path) => {
                 let path = super::text::reveal(&path, &self.chat.values);
-                if std::env::var_os("SSH_CONNECTION").is_some() {
+                if std::env::var_os("SSH_CONNECTION").is_some() || self.tmux.is_remote() {
                     self.copy_to_clipboard(&path);
                     self.status = Some(("Path copied".into(), false));
                 } else if let Some(found) = existing_path(&path) {

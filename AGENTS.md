@@ -864,6 +864,21 @@ swiftc -O -o /tmp/pipereadcheck Attache/Tmux/PipeRead.swift \
 /tmp/pipereadcheck
 ```
 
+**`attache-tui --host` has one, and it runs the TUI over real ssh.**
+`Tools/TuiRemoteCheck/run.sh` starts a loopback sshd with its own keys, a
+scratch ssh config named by the `[[host]]` block, a scratch HOME for the TUI
+and two `-L` tmux servers — the "remote" one and one whose pane the TUI runs
+in, read with `capture-pane`. It holds that the rail fills (the case `tmux
+-u` exists for: without it the far side writes the field separators as `_`),
+that the TUI finds its own client by the pid the far side announced, that a
+restart keeps the ssh master and a quit leaves no client and no ssh process.
+Build the TUI first; run it after touching `tui/src/remote.rs`, `tmux.rs`,
+`control.rs` or `embed.rs`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiRemoteCheck/run.sh
+```
+
 **Screenshots need an awake display, and there is no way to wake one from
 here.** `screencapture` answers `could not create image from display` and the
 inspector's `/shot` composites the window to plain white — both of which read

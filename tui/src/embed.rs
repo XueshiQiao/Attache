@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -75,7 +75,11 @@ pub struct Embedded {
     pub wake_pending: Arc<AtomicBool>,
     /// The `tmux attach` process, which is also `#{client_pid}` of the client
     /// it becomes: how this program finds its own client in `list-clients`.
+    /// Over ssh this is ssh's pid, and `remote_pid` is the one tmux knows.
     pub pid: u32,
+    /// The far side's `tmux attach`, as it announced itself on the pty
+    /// (`remote::Announce::Osc`); 0 until then, and always 0 on this machine.
+    remote_pid: Arc<AtomicU32>,
     pub generation: u64,
     pub cols: u16,
     pub lines: u16,
@@ -92,8 +96,7 @@ impl Embedded {
         generation: u64,
         events: Sender<AppEvent>,
     ) -> std::io::Result<Embedded> {
-        let program = tmux.bin.to_string_lossy().into_owned();
-        let args = tmux.args(&["attach-session", "-t", session]);
+        let (program, args) = tmux.attach_argv(session);
         Self::spawn_program(program, args, None, cols, lines, cell, generation, events)
     }
 
@@ -116,6 +119,7 @@ impl Embedded {
         // What the emulator actually is. tmux picks its output from this.
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
+        let over_ssh = program == crate::remote::SSH;
         let shell = tty::Shell::new(program, args);
         let options = tty::Options { shell: Some(shell), working_directory: cwd, drain_on_exit: false, env };
         let pty = tty::new(&options, window_size(cols, lines, cell), 0)?;
@@ -131,8 +135,10 @@ impl Embedded {
         // Our own read loop rather than alacritty's EventLoop, because the
         // bytes have to pass through `Clustering` on the way to the emulator.
         let (t, w) = (term.clone(), wake_pending.clone());
-        std::thread::spawn(move || read_loop(reader, t, w, proxy));
-        Ok(Embedded { term, pty, writer, wake_pending, pid, generation, cols, lines })
+        let remote_pid = Arc::new(AtomicU32::new(0));
+        let scan = over_ssh.then(|| PidScan { found: remote_pid.clone(), seen: Vec::new() });
+        std::thread::spawn(move || read_loop(reader, t, w, proxy, scan));
+        Ok(Embedded { term, pty, writer, wake_pending, pid, remote_pid, generation, cols, lines })
     }
 
     /// The pty is non-blocking (alacritty sets it so), so a full buffer is
@@ -166,6 +172,15 @@ impl Embedded {
         *self.term.lock().mode()
     }
 
+    /// The pid tmux reports for this terminal's client: the far side's when
+    /// it said one, else the local child's.
+    pub fn client_pid(&self) -> u32 {
+        match self.remote_pid.load(Ordering::Acquire) {
+            0 => self.pid,
+            remote => remote,
+        }
+    }
+
 }
 
 fn wait(fd: i32, events: i16, timeout_ms: i32) -> bool {
@@ -177,7 +192,37 @@ fn wait(fd: i32, events: i16, timeout_ms: i32) -> bool {
 /// emulator through the clustering layer. Blocks in `poll`; the only timeout
 /// is a synchronized update (DEC mode 2026) left open, which the parser holds
 /// back until its deadline.
-fn read_loop(mut reader: File, term: Arc<FairMutex<Term<Proxy>>>, wake: Arc<AtomicBool>, proxy: Proxy) {
+/// Looks through the start of an ssh pty's output for the far side's pid
+/// (`remote::PID_OSC`, then digits, then BEL). The bytes are not changed:
+/// the emulator ignores an OSC it does not know.
+struct PidScan {
+    found: Arc<AtomicU32>,
+    seen: Vec<u8>,
+}
+
+impl PidScan {
+    /// Whether to keep looking after this chunk.
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        self.seen.extend_from_slice(bytes);
+        let marker = crate::remote::PID_OSC;
+        if let Some(at) = self.seen.windows(marker.len()).position(|w| w == marker) {
+            let rest = &self.seen[at + marker.len()..];
+            match rest.iter().position(|&b| b == 0x07) {
+                Some(end) => {
+                    let pid = std::str::from_utf8(&rest[..end]).ok().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0);
+                    self.found.store(pid, Ordering::Release);
+                    return false;
+                }
+                None => return rest.len() < 16,
+            }
+        }
+        // A login banner or ssh's own warnings may come first; past this
+        // much, the far side said nothing and never will.
+        self.seen.len() < 16 * 1024
+    }
+}
+
+fn read_loop(mut reader: File, term: Arc<FairMutex<Term<Proxy>>>, wake: Arc<AtomicBool>, proxy: Proxy, mut scan: Option<PidScan>) {
     let mut parser: Processor<StdSyncHandler> = Processor::new();
     let mut clusters = ClusterState::default();
     let mut buf = vec![0u8; 64 * 1024];
@@ -199,6 +244,11 @@ fn read_loop(mut reader: File, term: Arc<FairMutex<Term<Proxy>>>, wake: Arc<Atom
             // EOF or EIO: the slave side closed, `tmux attach` is gone.
             Ok(0) => break,
             Ok(n) => {
+                if let Some(s) = scan.as_mut() {
+                    if !s.feed(&buf[..n]) {
+                        scan = None;
+                    }
+                }
                 let mut t = term.lock();
                 parser.advance(&mut Clustering { term: &mut t, state: &mut clusters }, &buf[..n]);
                 drop(t);

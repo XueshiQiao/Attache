@@ -7,13 +7,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use crate::remote::{self, Announce, Ssh};
+
 #[derive(Clone)]
 pub struct Tmux {
     /// Full path, resolved once: a bare name goes to `posix_spawnp`, which on
     /// macOS makes and discards a process for every PATH folder it misses.
+    /// On a remote host, the path on that host.
     pub bin: PathBuf,
     /// `["-L", name]`, `["-S", path]` or empty for the default server.
     pub server: Vec<String>,
+    /// The host it is on, reached over ssh; None for this machine.
+    pub ssh: Option<Ssh>,
 }
 
 impl Tmux {
@@ -23,31 +28,49 @@ impl Tmux {
             let candidate = dir.join("tmux");
             if let Ok(meta) = std::fs::metadata(&candidate) {
                 if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
-                    return Ok(Tmux { bin: candidate, server });
+                    return Ok(Tmux { bin: candidate, server, ssh: None });
                 }
             }
         }
         Err("tmux was not found in any PATH folder".into())
     }
 
-    /// The server arguments followed by `rest`.
-    pub fn args(&self, rest: &[&str]) -> Vec<String> {
-        let mut out = self.server.clone();
+    pub fn is_remote(&self) -> bool {
+        self.ssh.is_some()
+    }
+
+    /// The binary, the server arguments, then `rest`: the whole command as
+    /// words, for this machine or for the far side's shell.
+    fn words(&self, rest: &[&str]) -> Vec<String> {
+        // `-u`: without a UTF-8 locale tmux writes every byte it thinks
+        // unprintable as `_` — the `\x01` field separators, every Chinese
+        // character — and a command over ssh usually has no locale at all.
+        // Measured 2026-12-05 on 3.6a through a loopback sshd: `$0_alpha`
+        // without, `$0\x01alpha` with `-u` or a UTF-8 LANG. attache-cli does
+        // the same (cli/src/tmux.rs).
+        let mut out = vec![self.bin.to_string_lossy().into_owned(), "-u".into()];
+        out.extend(self.server.iter().cloned());
         out.extend(rest.iter().map(|s| s.to_string()));
         out
     }
 
-    pub fn command(&self) -> Command {
-        let mut command = Command::new(&self.bin);
-        command.args(&self.server);
-        command
+    /// tmux with the server arguments and `rest`, ready to spawn.
+    pub fn command(&self, rest: &[&str]) -> Command {
+        let words = self.words(rest);
+        match &self.ssh {
+            None => {
+                let mut command = Command::new(&words[0]);
+                command.args(&words[1..]);
+                command
+            }
+            Some(ssh) => ssh.command(&remote::line(&words)),
+        }
     }
 
     /// Run one command and return its stdout, or its stderr as the error.
     pub fn run(&self, rest: &[&str]) -> Result<String, String> {
         let out = self
-            .command()
-            .args(rest)
+            .command(rest)
             .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("could not start tmux: {e}"))?;
@@ -58,11 +81,39 @@ impl Tmux {
         }
     }
 
+    /// `tmux attach -t <session>` as a program and its arguments, for a pty.
+    /// Over ssh the far side first says its pid (`remote::Announce`).
+    pub fn attach_argv(&self, session: &str) -> (String, Vec<String>) {
+        let words = self.words(&["attach-session", "-t", session]);
+        match &self.ssh {
+            None => (words[0].clone(), words[1..].to_vec()),
+            Some(ssh) => (remote::SSH.into(), ssh.argv(&remote::announcing(&words, Announce::Osc), true)),
+        }
+    }
+
+    /// The control client's command. Over ssh the far side says its pid on
+    /// a line before the protocol starts.
+    pub fn control_command(&self, session: &str) -> Command {
+        let rest = ["-C", "attach-session", "-f", "no-output,ignore-size", "-t", session];
+        match &self.ssh {
+            None => self.command(&rest),
+            Some(ssh) => ssh.command(&remote::announcing(&self.words(&rest), Announce::Line)),
+        }
+    }
+
     /// The binary's own version, `tmux -V` without the `tmux ` in front.
     pub fn binary_version(&self) -> Option<String> {
-        let out = Command::new(&self.bin).arg("-V").stdin(Stdio::null()).output().ok()?;
+        let bin = self.bin.to_string_lossy().into_owned();
+        let mut command = match &self.ssh {
+            None => Command::new(&bin),
+            Some(ssh) => ssh.command(&remote::line(&[bin.as_str(), "-V"])),
+        };
+        if self.ssh.is_none() {
+            command.arg("-V");
+        }
+        let out = command.stdin(Stdio::null()).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
-        Some(text.trim().trim_start_matches("tmux ").to_string())
+        Some(text.trim().trim_start_matches("tmux ").to_string()).filter(|v| !v.is_empty())
     }
 
     /// The running server's version, or None when no server is running.

@@ -86,7 +86,7 @@ at quit (not at a restart):
 | `usage --watch` | one | none: usage belongs to the account, not the host |
 | the content half | `tmux attach -t $N` | `ssh -t host … tmux attach -t $N` |
 
-**Finding its own client** (*to measure*). The TUI tells its client from the
+**Finding its own client** (measured, see below). The TUI tells its client from the
 others by `#{client_pid}` equalling its `tmux attach` child's pid. Over ssh the
 local pid is ssh's. The plan: the remote command prints the shell's `$$` in a
 private escape sequence and then `exec`s `tmux attach`, which keeps that pid;
@@ -123,13 +123,50 @@ whatever Tailscale the machine has.
 
 ## Order of work
 
-1. The settings file, with the keys read from `attache.toml` moved to it.
-2. A host in every id the TUI keeps, still with this machine alone.
-3. The ssh layer — master, quoting — with its check.
-4. One remote host end to end: control client, the content half and its own
-   client, chat, tags, projects.
-5. Add Host…: the first connection, finding tmux, installing attache-cli.
-6. The rows of the disk table above.
+1. ~~The settings file, with the keys read from `attache.toml` moved to it.~~
+   Done 2026-12-05.
+2. ~~The ssh layer and one remote host end to end, as `attache-tui --host
+   <name>`.~~ Done 2026-12-05 — see "Where it stands". (Moved ahead of the
+   next step: it proves the transport before the larger change to the ids.)
+3. A host in every id the TUI keeps, and every host in one rail.
+4. Add Host…: the first connection in the content half, finding tmux,
+   installing attache-cli.
+5. The rows of the disk table above that are still open.
+
+## Where it stands
+
+`attache-tui --host <name>` shows one `[[host]]` instead of this machine:
+the master is made in the terminal before the TUI takes it over (so ssh asks
+its questions the ordinary way), then the rail, the content half, the chat
+pages, tags, projects, icons (`icons --data`), the Git tool and the PRs and
+Issues tabs all run over it. A restart keeps the master; a quit ends it.
+Usage is still read on this machine. The rail shows no repository or branch
+for a remote window yet (row 1 of the disk table), a picture a chat row
+links to says it is on the remote host, and a link to a file is copied.
+
+`Tools/TuiRemoteCheck/run.sh` runs it against a loopback sshd: the rail, a
+non-ASCII session name, both clients, the TUI's own client following
+`Ctrl-] n`, a restart keeping the master, and a quit leaving no client and
+no ssh process. Mutation, 2026-12-05: without `tmux -u`, 4 of its 10 cases
+fail.
+
+Measured on the way, each now commented where it applies:
+
+- **A remote tmux without a locale writes `_` for every byte it thinks
+  unprintable**, the `\x01` field separators included, so the rail came up
+  empty. ssh's `-F` skips `/etc/ssh/ssh_config` and its `SendEnv LANG`, and a
+  host's sshd need not accept it anyway. Every tmux command now carries `-u`,
+  as attache-cli's already did (`$0_alpha` without, `$0\x01alpha` with).
+- **ssh's own `%C` overflows a socket path** under a deep home folder ("too
+  long", 104 bytes with ssh's 17-byte suffix). The master's name is a
+  12-digit hash, in `/tmp/attache-tui-<uid>/` when even that does not fit,
+  and that folder is used only when it is this user's and closed to others.
+- **A command ssh runs directly does not see the login profile's PATH**:
+  `command -v lazygit` found nothing that way and Homebrew's through
+  `$SHELL -lc`. The Git tool runs through the login shell.
+- **Finding its own client works as planned**: the far side prints `$$` (an
+  OSC on the pty, a line before the control protocol) and `exec`s tmux,
+  which keeps the pid.
 
 Tests use a loopback sshd with its own keys and a scratch ssh config, and a
 `-L` tmux server started with `-f /dev/null`, as `Tools/FilesCheck/run.sh`

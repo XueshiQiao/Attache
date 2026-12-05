@@ -72,22 +72,46 @@ impl Drop for Stream {
 
 #[derive(Clone)]
 pub struct Cli {
+    /// On a remote host, relative to the home folder ssh starts commands
+    /// in (`REMOTE_PATH`).
     pub path: PathBuf,
     /// `ATTACHE_TMUX_SOCKET`: the `-L` name attache itself was given, so
     /// attache-cli talks to the same tmux server — a test server stays a
     /// test server all the way down.
     pub socket: Option<String>,
+    /// The host it is on; None for this machine.
+    pub ssh: Option<crate::remote::Ssh>,
 }
 
+/// Where the clients install attache-cli on a host, from the home folder.
+pub const REMOTE_PATH: &str = ".local/bin/attache-cli";
+
 impl Cli {
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.path);
-        if let Some(socket) = &self.socket {
-            command.env("ATTACHE_TMUX_SOCKET", socket);
-        }
-        for mark in AGENT_MARKS {
-            command.env_remove(mark);
-        }
+    fn command(&self, args: &[String]) -> Command {
+        let mut command = match &self.ssh {
+            None => {
+                let mut command = Command::new(&self.path);
+                if let Some(socket) = &self.socket {
+                    command.env("ATTACHE_TMUX_SOCKET", socket);
+                }
+                for mark in AGENT_MARKS {
+                    command.env_remove(mark);
+                }
+                command.args(args);
+                command
+            }
+            // sshd starts the command with a clean environment of its own,
+            // so there are no agent marks to take out on that side.
+            Some(ssh) => {
+                let mut words: Vec<String> = Vec::new();
+                if let Some(socket) = &self.socket {
+                    words.extend(["/usr/bin/env".into(), format!("ATTACHE_TMUX_SOCKET={socket}")]);
+                }
+                words.push(self.path.to_string_lossy().into_owned());
+                words.extend(args.iter().cloned());
+                ssh.command(&crate::remote::line(&words))
+            }
+        };
         command.stdin(Stdio::null());
         command
     }
@@ -95,14 +119,13 @@ impl Cli {
     /// One command run to its end on the calling thread — for a thread of
     /// its own, never the main one.
     pub fn output(&self, args: &[String]) -> Option<String> {
-        let out = self.command().args(args).stderr(Stdio::null()).output().ok()?;
+        let out = self.command(args).stderr(Stdio::null()).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     pub fn stream(&self, args: &[String], id: u64, events: Sender<AppEvent>) -> Option<Stream> {
         let mut child = self
-            .command()
-            .args(args)
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -135,8 +158,7 @@ impl Cli {
     /// lines. Started only by something the person did, or by tmux saying a
     /// list changed — never on a timer.
     pub fn run(&self, args: Vec<String>, request: Request, events: Sender<AppEvent>) {
-        let mut command = self.command();
-        command.args(&args);
+        let mut command = self.command(&args);
         std::thread::spawn(move || {
             let result = match command.stderr(Stdio::piped()).output() {
                 Ok(out) => {
@@ -169,8 +191,7 @@ impl Cli {
     /// is when the watch should end.
     pub fn watch_usage(&self, events: Sender<AppEvent>) -> Option<std::process::Child> {
         let mut child = self
-            .command()
-            .args(["usage", "--watch"])
+            .command(&["usage".to_string(), "--watch".to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -268,6 +289,9 @@ pub struct ProjectIcon {
     pub folder: String,
     pub kind: IconKind,
     pub colour: Option<(u8, u8, u8)>,
+    /// The picture's bytes, base64, when they were asked for (`icons
+    /// --data`, for a host whose disk is not this one).
+    pub data: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -307,7 +331,8 @@ pub fn parse_icons(lines: &[String]) -> Vec<ProjectIcon> {
                 colour?;
                 IconKind::Colour
             };
-            Some(ProjectIcon { folder, kind, colour })
+            let data = o.get("data").and_then(|v| v.as_str()).map(str::to_string).filter(|d| !d.is_empty());
+            Some(ProjectIcon { folder, kind, colour, data })
         })
         .collect()
 }
