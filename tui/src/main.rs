@@ -14,6 +14,7 @@ mod control;
 mod embed;
 mod github;
 mod host;
+mod hosts;
 mod input;
 mod model;
 mod outer;
@@ -56,13 +57,16 @@ pub enum AppEvent {
     Input(Event),
     Term(u64, TermEvent),
     Control(u64, ControlEvent),
-    Cli(host::Request, Result<Vec<String>, String>),
+    /// An attache-cli answer, with the name of the host it ran on.
+    Cli(String, host::Request, Result<Vec<String>, String>),
+    /// A remote host's connection made in the background, or why not.
+    HostReady(String, Result<remote::Ready, String>),
     Usage(String),
     /// The TUI's own asks of AIUsageKit (`aiusage.rs`).
     AiUsage(aiusage::Event),
     /// A line from a long-lived attache-cli child, or None when it ended.
     Stream(u64, Option<String>),
-    Later(chat::Later),
+    Later(String, chat::Later),
     /// A picture read and decoded, or why it could not be.
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
     /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
@@ -169,7 +173,7 @@ pub enum Drag {
     SideEdge,
     /// A press on a window row: a click if it ends on the same row, a
     /// reorder if it moved.
-    Window { session: String, window: String, start: usize, over: Option<usize>, moved: bool },
+    Window { host: String, session: String, window: String, start: usize, over: Option<usize>, moved: bool },
     Content,
     Side,
     /// A press on the chat page: a selection, until the release.
@@ -181,6 +185,8 @@ pub enum Drag {
 pub enum Row {
     Title,
     Blank,
+    /// A host's heading, when the rail lists more than one.
+    Host(String),
     Session(String),
     Window(String, String),
     /// A window's second or third line (1 or 2): what its conversation is
@@ -210,43 +216,134 @@ impl Layout {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub struct App {
-    tmux: Tmux,
-    /// The `[[host]]` this program shows, when it is not this machine.
-    remote_host: Option<settings::HostConfig>,
-    events: Sender<AppEvent>,
-    outer: outer::Outer,
-    embedded: Embedded,
-    control: Option<Control>,
-    control_generation: u64,
-    /// One counter for every embedded terminal, so an event names exactly
-    /// the terminal it came from.
-    next_generation: u64,
+/// Everything this program knows about one host — this machine or a
+/// `[[host]]` — and every connection it holds there. The rail lists every
+/// host; the one in front is the one the content half shows.
+pub struct HostState {
+    /// "local" for this machine, else the `[[host]]` block's name.
+    pub name: String,
+    /// The `[[host]]` block, for a remote host.
+    pub config: Option<settings::HostConfig>,
+    pub tmux: Tmux,
+    pub control: Option<Control>,
     /// The session `tmux attach` was started on, until `list-clients` says
     /// where it actually is.
-    first_session: Option<String>,
+    pub first_session: Option<String>,
     /// The session this program's client was last seen in. Kept apart from
     /// `clients` because a destroyed session's client has already left that
     /// list by the time `tmux attach` exits.
-    last_session: Option<String>,
-    decode_octal: bool,
-    report_colours: bool,
-    subscriptions: bool,
+    pub last_session: Option<String>,
+    pub decode_octal: bool,
+    pub report_colours: bool,
+    pub subscriptions: bool,
 
-    sessions: Vec<Session>,
-    windows: Vec<Window>,
-    pane_titles: HashMap<String, model::PaneTitle>,
-    clients: Vec<Client>,
-    reported_panes: HashSet<String>,
-    refresh_wanted: bool,
+    pub sessions: Vec<Session>,
+    pub windows: Vec<Window>,
+    pub pane_titles: HashMap<String, model::PaneTitle>,
+    pub clients: Vec<Client>,
+    pub reported_panes: HashSet<String>,
+    pub refresh_wanted: bool,
 
-    cli: Option<host::Cli>,
+    pub cli: Option<host::Cli>,
+    pub tags: Vec<host::Tag>,
+    pub projects: Vec<host::Project>,
+    /// The pictures the person chose for their projects' folders.
+    pub icons: Vec<host::ProjectIcon>,
+    /// Each window's repository — its folder's name and the branch — read
+    /// from the HEAD file when the lists are read again: a file read, no
+    /// `git` process.
+    pub repos: std::collections::HashMap<String, rail::Repo>,
+
+    /// Authored here and nowhere else — tmux has no opinion about either:
+    /// which sessions are folded and which windows are hidden from the rail.
+    pub collapsed: HashSet<String>,
+    pub hidden: HashSet<String>,
+    /// A window hidden while it was the active one, until tmux reports the
+    /// selection has moved off it — otherwise "tmux made a hidden window
+    /// active, so show it again" would undo the hide at once (AGENTS.md).
+    pub hiding_active: Option<String>,
+    /// The host's agents and the chat pages of its panes.
+    pub chat: chat::HostChat,
+    pub link: hosts::Link,
+    /// When the control client was started: one that ends at once is a
+    /// connection that does not work, and is not started again by itself.
+    pub control_started: Option<Instant>,
+}
+
+impl HostState {
+    pub fn new(name: String, config: Option<settings::HostConfig>, tmux: Tmux) -> HostState {
+        HostState {
+            name,
+            config,
+            tmux,
+            control: None,
+            first_session: None,
+            last_session: None,
+            decode_octal: false,
+            report_colours: false,
+            subscriptions: false,
+            sessions: Vec::new(),
+            windows: Vec::new(),
+            pane_titles: HashMap::new(),
+            clients: Vec::new(),
+            reported_panes: HashSet::new(),
+            refresh_wanted: false,
+            cli: None,
+            tags: Vec::new(),
+            projects: Vec::new(),
+            icons: Vec::new(),
+            repos: HashMap::new(),
+            collapsed: HashSet::new(),
+            hidden: HashSet::new(),
+            hiding_active: None,
+            chat: chat::HostChat::default(),
+            link: hosts::Link::Up,
+            control_started: None,
+        }
+    }
+
+    /// What the server's version allows, from `#{version}`.
+    pub fn set_version(&mut self, version: Option<&str>) {
+        let (major, minor) = tmux::version_tuple(version.unwrap_or(""));
+        self.decode_octal = (major, minor) < (3, 6);
+        // `refresh-client -r` is tmux ≥ 3.5; `refresh-client -B` ≥ 3.2.
+        self.report_colours = (major, minor) >= (3, 5);
+        self.subscriptions = (major, minor) >= (3, 2);
+    }
+}
+
+pub struct App {
+    /// The host in front, or — while `with_host` runs something for
+    /// another one — that one.
+    h: HostState,
+    /// Every other host (`hosts.rs`).
+    others: Vec<HostState>,
+    /// The hosts' names in rail order.
+    order: Vec<String>,
+    /// The name of the host in front.
+    front: String,
+    /// The host each rail row belongs to, row for row.
+    row_hosts: Vec<String>,
+    /// The rail's rows as drawn this frame, host by host, before the frame.
+    rail_rows: ratatui::buffer::Buffer,
+    /// The host a menu or dialog on screen was opened for, when it is not
+    /// the one in front.
+    overlay_host: Option<String>,
+    /// A window of another host was selected: brought to the front once the
+    /// event that selected it is done.
+    pending_front: Option<(String, String, Option<String>)>,
+    /// The host a restart was on, brought back to the front once its
+    /// connection is made.
+    restore_front: Option<String>,
+    events: Sender<AppEvent>,
+    outer: outer::Outer,
+    embedded: Embedded,
+    /// One counter for every embedded terminal and control client, so an
+    /// event names exactly the one it came from.
+    next_generation: u64,
+
     usage_child: Option<std::process::Child>,
     refresher: aiusage::Refresher,
-    tags: Vec<host::Tag>,
-    projects: Vec<host::Project>,
-    /// The pictures the person chose for their projects' folders.
-    icons: Vec<host::ProjectIcon>,
     /// Where the rail put its pictures this frame, gathered while drawing
     /// (which borrows the app immutably) and placed after it.
     rail_pictures: std::cell::RefCell<Vec<chat::images::Placement>>,
@@ -255,14 +352,7 @@ pub struct App {
     usage: host::Usage,
 
     /// Authored here and nowhere else — tmux has no opinion about any of
-    /// them: which sessions are folded, which windows are hidden from the
-    /// rail, the widths, which tool is up and which half has the keyboard.
-    collapsed: HashSet<String>,
-    hidden: HashSet<String>,
-    /// A window hidden while it was the active one, until tmux reports the
-    /// selection has moved off it — otherwise "tmux made a hidden window
-    /// active, so show it again" would undo the hide at once (AGENTS.md).
-    hiding_active: Option<String>,
+    /// them: the widths, which tool is up and which half has the keyboard.
     show_rail: bool,
     rail_width: u16,
     side_open: bool,
@@ -278,10 +368,6 @@ pub struct App {
     /// startup.
     rail_git: bool,
     rail_agent_text: bool,
-    /// Each window's repository — its folder's name and the branch — read
-    /// from the HEAD file when the lists are read again: a file read, no
-    /// `git` process.
-    repos: std::collections::HashMap<String, rail::Repo>,
     /// A wake is on its way to move the rail's "2m" on (`AppEvent::RailTick`).
     rail_tick_armed: bool,
 
@@ -388,26 +474,18 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
     let settings = settings::load();
     let tmux = match &host {
         Some(name) => remote_tmux(name, &settings)?,
-        None => Tmux::locate(server)?,
+        // `-L`/`-S` on the command line, else the settings' tmux_socket.
+        None if server.is_empty() => Tmux::locate(settings.local_server.clone())?,
+        None => Tmux::locate(server.clone())?,
     };
     let socket = (tmux.server.first().map(String::as_str) == Some("-L")).then(|| tmux.server[1].clone());
     let server_args = tmux.server.clone();
     preflight(&tmux)?;
     let server_version = tmux.server_version();
-    let (major, minor) = tmux::version_tuple(server_version.as_deref().unwrap_or(""));
 
     // The session to open first: the one attached most recently. A server
     // with none gets one, which is what `tmux` on its own would do.
-    let listed = tmux.run(&["list-sessions", "-F", "#{session_last_attached} #{session_id}"]).unwrap_or_default();
-    let latest = listed
-        .lines()
-        .filter_map(|l| {
-            let (last, id) = l.split_once(' ')?;
-            Some((last.parse::<u64>().unwrap_or(0), id.to_string()))
-        })
-        .max_by_key(|(last, _)| *last)
-        .map(|(_, id)| id);
-    let first = match latest {
+    let first = match latest_session(&tmux) {
         Some(id) => id,
         // A named server (`-L`, `-S`) with no session is not given one.
         // `new-session` would start it, loading ~/.tmux.conf — whose
@@ -486,14 +564,20 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         .or(outer.cell_px)
         .unwrap_or((0, 0));
     // Usage is the account's, not a host's: always read on this machine.
-    let usage_cli = host::locate_cli().map(|path| host::Cli { path, socket: None, ssh: None });
+    let front_name = host.clone().unwrap_or_else(|| "local".into());
+    let usage_cli = host::locate_cli().map(|path| host::Cli { path, socket: None, ssh: None, host: "local".into() });
     let cli = match &tmux.ssh {
-        None => host::locate_cli().map(|path| host::Cli { path, socket, ssh: None }),
-        Some(ssh) => ssh
-            .script(&format!("[ -x {} ]", remote::quote(host::REMOTE_PATH)))
-            .ok()
-            .map(|_| host::Cli { path: host::REMOTE_PATH.into(), socket, ssh: Some(ssh.clone()) }),
+        None => host::locate_cli().map(|path| host::Cli { path, socket, ssh: None, host: front_name.clone() }),
+        Some(ssh) => ssh.script(&format!("[ -x {} ]", remote::quote(host::REMOTE_PATH))).ok().map(|_| host::Cli {
+            path: host::REMOTE_PATH.into(),
+            socket,
+            ssh: Some(ssh.clone()),
+            host: front_name.clone(),
+        }),
     };
+    // A test server (`-L`, `-S`) is shown alone: the hosts of the settings
+    // file are real machines.
+    let others = if server.is_empty() || host.is_some() { hosts::other_hosts(&front_name, &settings) } else { Vec::new() };
     let side_width = (size.0 * 2 / 5).max(40);
     let content = compute_layout(size, true, 30, false, side_width).content;
     if outer.answered_colours {
@@ -504,39 +588,34 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
     let remote_host = host.as_ref().and_then(|name| settings.hosts.iter().find(|h| &h.name == name).cloned());
+    let mut order = vec![front_name.clone()];
+    order.extend(others.iter().map(|h| h.name.clone()));
+    // This machine first, then the [[host]] blocks as written.
+    order.sort_by_key(|n| if n == "local" { 0 } else { 1 + settings.hosts.iter().position(|h| &h.name == n).unwrap_or(0) });
+    let mut front = HostState::new(front_name.clone(), remote_host, tmux);
+    front.set_version(server_version.as_deref());
+    front.first_session = Some(first.clone());
+    front.last_session = Some(first);
+    front.cli = cli;
     let mut app = App {
-        tmux,
-        remote_host,
+        h: front,
+        others,
+        order,
+        front: front_name,
+        row_hosts: Vec::new(),
+        rail_rows: ratatui::buffer::Buffer::empty(Rect::default()),
+        overlay_host: None,
+        pending_front: None,
+        restore_front: None,
         events: tx.clone(),
         outer,
         embedded,
-        control: None,
-        control_generation: 0,
         next_generation: 1,
-        first_session: Some(first.clone()),
-        last_session: Some(first),
-        decode_octal: (major, minor) < (3, 6),
-        // `refresh-client -r` is tmux ≥ 3.5; `refresh-client -B` ≥ 3.2.
-        report_colours: (major, minor) >= (3, 5),
-        subscriptions: (major, minor) >= (3, 2),
-        sessions: Vec::new(),
-        windows: Vec::new(),
-        pane_titles: HashMap::new(),
-        clients: Vec::new(),
-        reported_panes: HashSet::new(),
-        refresh_wanted: false,
-        cli,
         usage_child: None,
         refresher: aiusage::Refresher::new(),
-        tags: Vec::new(),
-        projects: Vec::new(),
-        icons: Vec::new(),
         rail_pictures: Default::default(),
         icon_colours: Default::default(),
         usage: host::Usage::default(),
-        collapsed: HashSet::new(),
-        hidden: HashSet::new(),
-        hiding_active: None,
         show_rail: true,
         rail_width: 34,
         side_open: false,
@@ -548,7 +627,6 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         rail_scroll: 0,
         rail_git: settings.rail_git,
         rail_agent_text: settings.rail_agent_text,
-        repos: std::collections::HashMap::new(),
         rail_tick_armed: false,
         overlay: None,
         drag: Drag::None,
@@ -572,32 +650,68 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         let events = app.events.clone();
         app.refresher.start(&events);
     }
-    if let Some(cli) = app.cli.clone() {
+    if let Some(cli) = app.h.cli.clone() {
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
         app.reload_icons();
         app.start_agents();
     }
+    let front_now = app.front.clone();
+    for name in app.host_names().into_iter().filter(|n| *n != front_now) {
+        let remote = app.host_ref(&name).is_some_and(|h| h.config.is_some());
+        if remote {
+            app.connect_in_background(&name);
+        } else {
+            app.with_host(&name, |a| a.start_reading());
+        }
+    }
     app.load_badges();
 
-    if let Some(c) = carried {
-        app.hidden = c.hidden;
-        app.collapsed = c.collapsed;
-        app.chat.terminal = c.terminal;
+    if let Some(mut c) = carried {
+        for name in app.host_names() {
+            // "" is a build from before hosts: its sets were the front's.
+            let mine = |map: &mut HashMap<String, HashSet<String>>| {
+                map.remove(&name).or_else(|| (name == front_now).then(|| map.remove("")).flatten()).unwrap_or_default()
+            };
+            let (hidden, collapsed, terminal) = (mine(&mut c.hidden), mine(&mut c.collapsed), mine(&mut c.terminal));
+            app.with_host(&name, |a| {
+                a.h.hidden = hidden;
+                a.h.collapsed = collapsed;
+                a.h.chat.terminal = terminal;
+            });
+        }
         app.show_rail = c.show_rail.unwrap_or(app.show_rail);
         app.rail_width = c.rail_width.unwrap_or(app.rail_width);
+        // Back to the host the person was on: at once for this machine,
+        // once its connection is made for another.
+        if let Some(front) = c.front.filter(|f| *f != app.front) {
+            let ready = app.host_ref(&front).filter(|h| h.link == hosts::Link::Up).and_then(|h| h.first_session.clone());
+            match ready {
+                Some(session) => app.switch_front(&front, &session, None),
+                None => app.restore_front = Some(front),
+            }
+        }
     }
 
     let result = app.event_loop(&mut screen, rx);
-    let carry = app.restart.then(|| restart::Carried {
-        hidden: std::mem::take(&mut app.hidden),
-        collapsed: std::mem::take(&mut app.collapsed),
-        terminal: std::mem::take(&mut app.chat.terminal),
-        show_rail: Some(app.show_rail),
-        rail_width: Some(app.rail_width),
+    let carry = app.restart.then(|| {
+        let mut c = restart::Carried {
+            front: Some(app.front.clone()),
+            show_rail: Some(app.show_rail),
+            rail_width: Some(app.rail_width),
+            ..Default::default()
+        };
+        for name in app.host_names() {
+            app.with_host(&name, |a| {
+                c.hidden.insert(name.clone(), std::mem::take(&mut a.h.hidden));
+                c.collapsed.insert(name.clone(), std::mem::take(&mut a.h.collapsed));
+                c.terminal.insert(name.clone(), std::mem::take(&mut a.h.chat.terminal));
+            });
+        }
+        c
     });
 
-    drop(app.control.take());
+    drop(app.h.control.take());
     app.side.term = None;
     let mut out = Vec::new();
     app.chat.images.clear(&mut out);
@@ -620,9 +734,15 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
     // The master ends with a quit; a restart keeps it, so the new process
     // does not authenticate again. Its clients are killed first.
     if carry.is_none() {
-        if let Some(ssh) = app.tmux.ssh.clone() {
-            drop(app.control.take());
-            app.chat = chat::Chat::default();
+        let mut masters: Vec<remote::Ssh> = app.h.tmux.ssh.iter().cloned().collect();
+        masters.extend(app.others.iter().filter_map(|h| h.tmux.ssh.clone()));
+        drop(app.h.control.take());
+        app.h.chat = chat::HostChat::default();
+        for h in app.others.iter_mut() {
+            drop(h.control.take());
+            h.chat = chat::HostChat::default();
+        }
+        for ssh in masters {
             ssh.master_exit();
         }
     }
@@ -666,7 +786,21 @@ fn preflight(tmux: &Tmux) -> Result<(), String> {
     version_check(tmux)
 }
 
-fn version_check(tmux: &Tmux) -> Result<(), String> {
+/// The session attached most recently, if the server has any.
+pub fn latest_session(tmux: &Tmux) -> Option<String> {
+    let listed = tmux.run(&["list-sessions", "-F", "#{session_last_attached} #{session_id}"]).unwrap_or_default();
+    listed
+        .lines()
+        .filter_map(|l| {
+            let (last, id) = l.split_once(' ')?;
+            Some((last.parse::<u64>().unwrap_or(0), id.to_string()))
+        })
+        .max_by_key(|(last, _)| *last)
+        .map(|(_, id)| id)
+        .filter(|id| tmux::is_id(id, '$'))
+}
+
+pub fn version_check(tmux: &Tmux) -> Result<(), String> {
     // A client of one version talking to a server of another can hang
     // silently or make the server exit (measured, AGENTS.md); tmux's own word
     // is to restart it after upgrading.
@@ -720,8 +854,7 @@ impl App {
             if let Some(reason) = self.quit.take() {
                 return Ok(Some(reason).filter(|r| !r.is_empty()));
             }
-            self.flush_refresh();
-            self.sync_chat();
+            self.flush_all();
             self.draw(screen);
             // A running turn's clock moves each second. Only while one is
             // drawn, and one wake at a time: a thread that sleeps a second
@@ -751,7 +884,7 @@ impl App {
             }
             let pictures = std::mem::take(&mut self.chat.want_images);
             if !pictures.is_empty() {
-                let cli = self.cli.clone();
+                let cli = self.h.cli.clone();
                 self.chat.images.want(pictures, cli.as_ref(), &self.events);
             }
         }
@@ -769,11 +902,16 @@ impl App {
                 }
             }
             AppEvent::Control(generation, event) => {
-                if Some(generation) == self.control.as_ref().map(|c| c.generation) {
-                    self.on_control(event);
+                if let Some(name) = self.host_names().into_iter().find(|n| {
+                    self.host_ref(n).and_then(|h| h.control.as_ref()).is_some_and(|c| c.generation == generation)
+                }) {
+                    self.with_host(&name, |app| app.on_control(event));
                 }
             }
-            AppEvent::Cli(request, result) => self.on_cli(request, result),
+            AppEvent::Cli(host, request, result) => {
+                self.with_host(&host, |app| app.on_cli(request, result));
+            }
+            AppEvent::HostReady(name, result) => self.host_ready(&name, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
             AppEvent::Tick => self.chat.tick_armed = false,
             AppEvent::RailTick => self.rail_tick_armed = false,
@@ -781,8 +919,16 @@ impl App {
                 let events = self.events.clone();
                 self.refresher.on_event(event, &events);
             }
-            AppEvent::Stream(id, line) => self.on_stream(id, line),
-            AppEvent::Later(what) => self.on_later(what),
+            AppEvent::Stream(id, line) => {
+                if let Some(name) =
+                    self.host_names().into_iter().find(|n| self.host_ref(n).is_some_and(|h| h.chat.streams.contains_key(&id)))
+                {
+                    self.with_host(&name, |app| app.on_stream(id, line));
+                }
+            }
+            AppEvent::Later(host, what) => {
+                self.with_host(&host, |app| app.on_later(what));
+            }
             AppEvent::Image(key, result) => {
                 let icon = key.starts_with(rail::ICON_PREFIX) && result.is_ok();
                 self.chat.images.arrived(key.clone(), result);
@@ -817,7 +963,7 @@ impl App {
                 // terminal is the first client: tmux answers a pane's
                 // background-colour question from the first client, and a
                 // control client counts as black (AGENTS.md).
-                if which == Focus::Tmux && self.control.is_none() && self.first_session.is_some() {
+                if which == Focus::Tmux && self.h.control.is_none() && self.h.first_session.is_some() {
                     self.start_control();
                 }
             }
@@ -872,9 +1018,9 @@ impl App {
         if self.quit.is_some() {
             return;
         }
-        let current = self.current_session().or_else(|| self.last_session.clone());
+        let current = self.current_session().or_else(|| self.h.last_session.clone());
         let alive: Vec<String> = self
-            .tmux
+            .h.tmux
             .run(&["list-sessions", "-F", "#{session_id}"])
             .unwrap_or_default()
             .lines()
@@ -885,17 +1031,24 @@ impl App {
             Some(next) if session_gone && tmux::is_id(next, '$') => {
                 let content = self.layout().content;
                 let generation = self.take_generation();
-                match Embedded::spawn(&self.tmux, next, content.width, content.height, self.cell_px, generation, self.events.clone()) {
+                match Embedded::spawn(&self.h.tmux, next, content.width, content.height, self.cell_px, generation, self.events.clone()) {
                     Ok(embedded) => {
                         self.embedded = embedded;
-                        self.last_session = Some(next.clone());
+                        self.h.last_session = Some(next.clone());
                         self.cursor_style = None;
-                        self.refresh_wanted = true;
+                        self.h.refresh_wanted = true;
                     }
                     Err(e) => self.quit = Some(format!("could not reattach: {e}")),
                 }
             }
-            _ if alive.is_empty() => self.quit = Some("[the tmux server has no sessions left]".into()),
+            _ if alive.is_empty() => {
+                if self.h.config.is_some() {
+                    self.h.link = hosts::Link::Down("the connection ended".into());
+                }
+                if !self.front_elsewhere() {
+                    self.quit = Some("[the tmux server has no sessions left]".into());
+                }
+            }
             _ => self.quit = Some("[detached]".into()),
         }
     }
@@ -922,13 +1075,14 @@ impl App {
     fn start_control(&mut self) {
         let session = self
             .current_session()
-            .or_else(|| self.first_session.clone())
-            .or_else(|| self.sessions.first().map(|s| s.id.clone()));
+            .or_else(|| self.h.first_session.clone())
+            .or_else(|| self.h.sessions.first().map(|s| s.id.clone()));
         let Some(session) = session.filter(|s| tmux::is_id(s, '$')) else { return };
-        self.control_generation += 1;
-        match Control::start(&self.tmux, &session, self.control_generation, self.decode_octal, self.events.clone()) {
+        let generation = self.take_generation();
+        match Control::start(&self.h.tmux, &session, generation, self.h.decode_octal, self.events.clone()) {
             Ok(mut control) => {
-                if self.subscriptions {
+                self.h.control_started = Some(Instant::now());
+                if self.h.subscriptions {
                     // attache-cli sets these whenever the tag list, or some
                     // window's tags, change — from this machine or the phone.
                     // A global option's subscription fires from any session.
@@ -939,9 +1093,9 @@ impl App {
                     // Its notification reads the lists again, below.
                     control.send("refresh-client -B 'attache_names_rev::#{@attache_names_rev}'", Tag::Ignore);
                 }
-                self.control = Some(control);
-                self.reported_panes.clear();
-                self.refresh_wanted = true;
+                self.h.control = Some(control);
+                self.h.reported_panes.clear();
+                self.h.refresh_wanted = true;
             }
             Err(e) => self.status = Some((format!("no control client: {e}"), true)),
         }
@@ -950,7 +1104,7 @@ impl App {
     fn on_control(&mut self, event: ControlEvent) {
         match event {
             ControlEvent::Reply { ok, lines } => {
-                let Some(control) = self.control.as_mut() else { return };
+                let Some(control) = self.h.control.as_mut() else { return };
                 let tag = control.take_tag();
                 if !ok {
                     if matches!(tag, Tag::Ignore | Tag::NewSession) {
@@ -959,13 +1113,13 @@ impl App {
                     return;
                 }
                 match tag {
-                    Tag::Sessions => self.sessions = model::parse_sessions(&lines),
-                    Tag::Windows => self.windows = model::parse_windows(&lines),
-                    Tag::Titles => self.pane_titles = model::parse_titles(&lines),
+                    Tag::Sessions => self.h.sessions = model::parse_sessions(&lines),
+                    Tag::Windows => self.h.windows = model::parse_windows(&lines),
+                    Tag::Titles => self.h.pane_titles = model::parse_titles(&lines),
                     Tag::Clients => {
-                        self.clients = model::parse_clients(&lines);
+                        self.h.clients = model::parse_clients(&lines);
                         if let Some(session) = self.current_session() {
-                            self.last_session = Some(session);
+                            self.h.last_session = Some(session);
                         }
                         // The last of the three lists has landed.
                         self.after_lists_changed();
@@ -988,14 +1142,22 @@ impl App {
                 // Anything that can change a list is answered by reading the
                 // lists again — through this client, so it costs no process.
                 if !matches!(kind, "%output" | "%extended-output" | "%pause" | "%continue" | "%exit") {
-                    self.refresh_wanted = true;
+                    self.h.refresh_wanted = true;
                 }
             }
             ControlEvent::Exit => {
                 // Its session was destroyed, most likely; attach a new one.
-                self.control = None;
-                self.first_session = None;
-                self.start_control();
+                // One that ended at once is a connection that does not
+                // work — starting it again would start a process after
+                // process — so that host is marked down until asked again.
+                let settled = hosts::settled(self.h.control_started);
+                self.h.control = None;
+                self.h.first_session = None;
+                if settled {
+                    self.start_control();
+                } else {
+                    self.h.link = hosts::Link::Down("the tmux control client ended at once".into());
+                }
             }
         }
     }
@@ -1003,19 +1165,19 @@ impl App {
     /// Read the lists again, unless a read is already on its way — in which
     /// case the change will be in it or will ask again once it lands.
     fn flush_refresh(&mut self) {
-        if !self.refresh_wanted {
+        if !self.h.refresh_wanted {
             return;
         }
-        let Some(control) = self.control.as_mut() else { return };
+        let Some(control) = self.h.control.as_mut() else { return };
         if control.in_flight(Tag::Windows) {
             return;
         }
-        self.refresh_wanted = false;
+        self.h.refresh_wanted = false;
         control.send(&format!("list-sessions -F '{}'", model::SESSIONS_FORMAT), Tag::Sessions);
         control.send(&format!("list-windows -a -F '{}'", model::WINDOWS_FORMAT), Tag::Windows);
         control.send(&format!("list-panes -a -F '{}'", model::TITLES_FORMAT), Tag::Titles);
         control.send(&format!("list-clients -F '{}'", model::CLIENTS_FORMAT), Tag::Clients);
-        if self.report_colours {
+        if self.h.report_colours {
             control.send("list-panes -s -F '#{pane_id}'", Tag::Panes);
         }
     }
@@ -1027,12 +1189,12 @@ impl App {
         if !self.outer.answered_colours {
             return;
         }
-        let Some(control) = self.control.as_mut() else { return };
+        let Some(control) = self.h.control.as_mut() else { return };
         let hex = |c: alacritty_terminal::vte::ansi::Rgb| {
             format!("rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}", c.r, c.g, c.b)
         };
         for pane in lines.iter().map(|l| l.trim()) {
-            if !tmux::is_id(pane, '%') || !self.reported_panes.insert(pane.to_string()) {
+            if !tmux::is_id(pane, '%') || !self.h.reported_panes.insert(pane.to_string()) {
                 continue;
             }
             for (code, rgb) in [(10, self.outer.foreground), (11, self.outer.background)] {
@@ -1067,23 +1229,23 @@ impl App {
     /// that exists; on a remote host, any absolute path tmux gave (its disk
     /// is not this one's to look at).
     pub fn is_folder(&self, path: &str) -> bool {
-        if self.tmux.is_remote() { path.starts_with('/') } else { std::path::Path::new(path).is_dir() }
+        if self.h.tmux.is_remote() { path.starts_with('/') } else { std::path::Path::new(path).is_dir() }
     }
 
     /// The project icons, with the pictures' bytes when they are on another
     /// machine.
     pub fn reload_icons(&mut self) {
         let mut args = vec!["icons".to_string()];
-        if self.tmux.is_remote() {
+        if self.h.tmux.is_remote() {
             args.push("--data".into());
         }
-        if let Some(cli) = self.cli.clone() {
+        if let Some(cli) = self.h.cli.clone() {
             cli.run(args, host::Request::Icons, self.events.clone());
         }
     }
 
     pub fn command(&mut self, command: String) {
-        if let Some(control) = self.control.as_mut() {
+        if let Some(control) = self.h.control.as_mut() {
             control.send(&command, Tag::Ignore);
         }
     }
@@ -1091,8 +1253,13 @@ impl App {
     // MARK: what is current
 
     pub fn own_client(&self) -> Option<&Client> {
+        // This program's client is on the host in front only; a pid on
+        // another machine can equal it by chance.
+        if !self.in_front() {
+            return None;
+        }
         let pid = self.embedded.client_pid();
-        self.clients.iter().find(|c| c.pid == pid)
+        self.h.clients.iter().find(|c| c.pid == pid)
     }
 
     pub fn current_session(&self) -> Option<String> {
@@ -1101,18 +1268,18 @@ impl App {
 
     pub fn current_window(&self) -> Option<&Window> {
         let session = self.current_session()?;
-        self.windows.iter().find(|w| w.session == session && w.active)
+        self.h.windows.iter().find(|w| w.session == session && w.active)
     }
 
     pub fn window(&self, id: &str) -> Option<&Window> {
-        self.windows.iter().find(|w| w.id == id)
+        self.h.windows.iter().find(|w| w.id == id)
     }
 
     /// Visible windows in rail order: the rail's session order, then index.
     pub fn window_order(&self) -> Vec<&Window> {
         let mut out = Vec::new();
-        for session in &self.sessions {
-            out.extend(self.windows.iter().filter(|w| w.session == session.id && !self.hidden.contains(&w.id)));
+        for session in &self.h.sessions {
+            out.extend(self.h.windows.iter().filter(|w| w.session == session.id && !self.h.hidden.contains(&w.id)));
         }
         out
     }
@@ -1182,20 +1349,25 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return;
         }
+        let host = self.overlay_host();
         match self.overlay.take() {
             Some(Overlay::Dialog(mut dialog)) => {
                 match dialog.on_key(&key) {
                     DialogOutcome::Cancel => {}
-                    DialogOutcome::Submit => self.submit_dialog(dialog),
+                    DialogOutcome::Submit => {
+                        self.with_host(&host, |app| app.submit_dialog(dialog));
+                    }
                     DialogOutcome::Nothing => self.overlay = Some(Overlay::Dialog(dialog)),
                 }
                 return;
             }
             Some(Overlay::Menu(mut menu, target, press)) => {
-                let items = self.menu_items(&target);
+                let items = self.with_host(&host, |app| app.menu_items(&target)).unwrap_or_default();
                 match menu.on_key(&items, &key) {
                     Outcome::Close => {}
-                    Outcome::Run(action) => self.run_action(action),
+                    Outcome::Run(action) => {
+                        self.with_host(&host, |app| app.run_action(action));
+                    }
                     Outcome::Nothing => self.overlay = Some(Overlay::Menu(menu, target, press)),
                 }
                 return;
@@ -1296,7 +1468,12 @@ impl App {
             KeyCode::Char('m') => {
                 // The current window's menu, from the keyboard, at its row.
                 if let Some((session, window)) = current {
-                    let row = self.rows.iter().position(|r| *r == Row::Window(session.clone(), window.clone()));
+                    let front = self.front.clone();
+                    let row = self
+                        .rows
+                        .iter()
+                        .zip(&self.row_hosts)
+                        .position(|(r, h)| *r == Row::Window(session.clone(), window.clone()) && *h == front);
                     let y = row.map(|r| (r as u16).saturating_sub(self.rail_scroll)).unwrap_or(2);
                     let mut menu = Menu::new(Position { x: 4, y });
                     let target = MenuFor::Window { session, window };
@@ -1335,12 +1512,16 @@ impl App {
             }
             return;
         }
+        let host = self.overlay_host();
         match self.overlay.take() {
             Some(Overlay::Dialog(mut dialog)) => {
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                     match dialog.on_click(screen, at) {
                         DialogOutcome::Cancel => return,
-                        DialogOutcome::Submit => return self.submit_dialog(dialog),
+                        DialogOutcome::Submit => {
+                            self.with_host(&host, |app| app.submit_dialog(dialog));
+                            return;
+                        }
                         DialogOutcome::Nothing => {}
                     }
                 }
@@ -1348,13 +1529,16 @@ impl App {
                 return;
             }
             Some(Overlay::Menu(mut menu, target, press)) => {
-                let items = self.menu_items(&target);
+                let items = self.with_host(&host, |app| app.menu_items(&target)).unwrap_or_default();
                 match mouse.kind {
                     MouseEventKind::Moved | MouseEventKind::Drag(_) => menu.on_move(&items, screen, at),
                     MouseEventKind::Down(_) if !menu.contains(&items, screen, at) => return,
                     MouseEventKind::Up(_) if press == Some(at) => {}
                     MouseEventKind::Up(_) => match menu.on_click(&items, screen, at) {
-                        Outcome::Run(action) => return self.run_action(action),
+                        Outcome::Run(action) => {
+                            self.with_host(&host, |app| app.run_action(action));
+                            return;
+                        }
                         Outcome::Close => return,
                         Outcome::Nothing => {}
                     },
@@ -1534,8 +1718,23 @@ impl App {
 
     fn draw_frame(&mut self, screen: &mut Screen) {
         self.tooltip_shown = false;
-        self.rows = self.build_rows().into_iter().map(|(r, _)| r).collect();
+        self.build_all_rows();
+        let menu_host = self.overlay_host();
+        let menu_items = match self.overlay.take() {
+            Some(Overlay::Menu(menu, target, press)) => {
+                let items = self.with_host(&menu_host, |app| app.menu_items(&target)).unwrap_or_default();
+                self.overlay = Some(Overlay::Menu(menu, target, press));
+                items
+            }
+            other => {
+                self.overlay = other;
+                Vec::new()
+            }
+        };
         let layout = self.layout();
+        if let Some(rail) = layout.rail {
+            self.render_rail_rows(rail);
+        }
         let mut cursor: Option<Position> = None;
         let mut frame_result = None;
         let _ = screen.draw(|frame: &mut Frame| {
@@ -1560,7 +1759,7 @@ impl App {
                 }
                 cursor = self.draw_side(buf, side, layout.side_body().unwrap());
             }
-            if let Some(pane) = self.chat_pane().filter(|p| self.chat.pages.contains_key(p)) {
+            if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
                 let at = self.draw_chat(buf, layout.content, &pane);
                 if self.focus == Focus::Tmux {
                     cursor = at;
@@ -1577,9 +1776,8 @@ impl App {
             }
             let screen_rect = area;
             match &self.overlay {
-                Some(Overlay::Menu(menu, target, _)) => {
-                    let items = self.menu_items(target);
-                    menu.draw(&items, buf, screen_rect, self.highlight());
+                Some(Overlay::Menu(menu, _, _)) => {
+                    menu.draw(&menu_items, buf, screen_rect, self.highlight());
                     cursor = None;
                 }
                 Some(Overlay::Dialog(dialog)) => cursor = dialog.draw(buf, screen_rect),

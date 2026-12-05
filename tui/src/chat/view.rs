@@ -952,10 +952,11 @@ impl App {
         let cwd = self.current_window().map(|w| w.path.clone());
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
+        let here = &mut self.h.chat;
         chat.hits.clear();
         let mut hits = Vec::new();
-        let Some(page) = chat.pages.get_mut(pane) else { return None };
-        let mut g = Ctx::new(&chat.values, paint);
+        let Some(page) = here.pages.get_mut(pane) else { return None };
+        let mut g = Ctx::new(&here.values, paint);
         g.images = Some(&chat.images);
         g.cwd = page.agent.as_ref().and_then(|a| a.cwd.clone()).or(cwd);
         g.cell = if cell.0 > 0 && cell.1 > 0 { cell } else { (8, 16) };
@@ -1268,7 +1269,7 @@ impl App {
     fn act(&mut self, pane: &str, target: Target) {
         match target {
             Target::Fold(key) | Target::Row(key) => {
-                if let Some(page) = self.chat.pages.get_mut(pane) {
+                if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     if !page.open.remove(&key) {
                         page.open.insert(key);
                     }
@@ -1278,7 +1279,7 @@ impl App {
             // model saw as `⟦ip:…⟧`); what is opened or copied is the real
             // value, as the page shows it.
             Target::Link(url) => {
-                let url = super::text::reveal(&url, &self.chat.values);
+                let url = super::text::reveal(&url, &self.h.chat.values);
                 let local = std::env::var_os("SSH_CONNECTION").is_none();
                 let web = url.to_ascii_lowercase().starts_with("https://") || url.to_ascii_lowercase().starts_with("http://");
                 if local && web {
@@ -1302,8 +1303,8 @@ impl App {
             // is a path here. Over ssh the person's screen is elsewhere and
             // `open` would show it to nobody, so it is copied instead.
             Target::OpenFile(path) => {
-                let path = super::text::reveal(&path, &self.chat.values);
-                if std::env::var_os("SSH_CONNECTION").is_some() || self.tmux.is_remote() {
+                let path = super::text::reveal(&path, &self.h.chat.values);
+                if std::env::var_os("SSH_CONNECTION").is_some() || self.h.tmux.is_remote() {
                     self.copy_to_clipboard(&path);
                     self.status = Some(("Path copied".into(), false));
                 } else if let Some(found) = existing_path(&path) {
@@ -1320,7 +1321,7 @@ impl App {
                 }
             }
             Target::Guard(token) => {
-                if let Some(value) = self.chat.values.get(&token).cloned() {
+                if let Some(value) = self.h.chat.values.get(&token).cloned() {
                     self.copy_to_clipboard(&value);
                     self.status = Some(("Copied the real value".into(), false));
                 }
@@ -1344,7 +1345,7 @@ impl App {
         let at = Position { x: mouse.column, y: mouse.row };
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                if let Some(page) = self.chat.pages.get_mut(pane) {
+                if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     page.scroll += 3;
                     let at_top = page.scroll + 3 >= page.last_height.saturating_sub(area.height as usize / 2);
                     if at_top && page.earlier {
@@ -1353,21 +1354,21 @@ impl App {
                 }
             }
             MouseEventKind::ScrollDown => {
-                if let Some(page) = self.chat.pages.get_mut(pane) {
+                if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     page.scroll = page.scroll.saturating_sub(3);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(page) = self.chat.pages.get_mut(pane) {
+                if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     page.notice = None;
                 }
                 if let Some(target) = self.chat_hit(at) {
-                    if let Some(page) = self.chat.pages.get_mut(pane) {
+                    if let Some(page) = self.h.chat.pages.get_mut(pane) {
                         page.selection = None;
                     }
                     return self.act(pane, target);
                 }
-                let Some(page) = self.chat.pages.get_mut(pane) else { return };
+                let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
                 let Some(pos) = page_position(page, at, false) else {
                     page.selection = None;
                     return;
@@ -1406,7 +1407,7 @@ impl App {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some(page) = self.chat.pages.get_mut(pane) else { return };
+                let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
                 if !page.selecting {
                     return;
                 }
@@ -1424,7 +1425,7 @@ impl App {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some(page) = self.chat.pages.get_mut(pane) else { return };
+                let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
                 if !page.selecting {
                     return;
                 }
@@ -1437,7 +1438,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Right) => {
                 let Some(w) = self.current_window() else { return };
                 let (session, window) = (w.session.clone(), w.id.clone());
-                let (selected, message) = match self.chat.pages.get(pane) {
+                let (selected, message) = match self.h.chat.pages.get(pane) {
                     Some(page) => {
                         let message = page_position(page, at, false)
                             .and_then(|(line, _)| page.origins.get(line).copied().flatten())
@@ -1457,7 +1458,7 @@ impl App {
     /// Copies the selection to the clipboard (OSC 52, which reaches the
     /// machine the terminal is on, over ssh too) and says how much.
     pub fn copy_selection(&mut self, pane: &str) {
-        let Some(page) = self.chat.pages.get(pane) else { return };
+        let Some(page) = self.h.chat.pages.get(pane) else { return };
         let Some(sel) = page.selection else { return };
         let text = selected_text(&page.rendered, sel);
         if text.is_empty() {
@@ -1471,7 +1472,7 @@ impl App {
     /// A key while the page has the keyboard. Every key that could reach
     /// the agent names the screen it is for; the rest edit the draft.
     pub fn chat_key(&mut self, pane: &str, key: &KeyEvent) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         page.notice = None;
         if key.code != KeyCode::Esc {
             page.esc_armed = false;
@@ -1558,7 +1559,7 @@ impl App {
     }
 
     pub fn chat_paste(&mut self, pane: &str, text: &str) {
-        if let Some(page) = self.chat.pages.get_mut(pane) {
+        if let Some(page) = self.h.chat.pages.get_mut(pane) {
             page.composer.insert(text);
         }
     }

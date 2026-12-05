@@ -199,6 +199,53 @@ impl Ssh {
     }
 }
 
+/// A remote host, reached and read far enough to show in the rail.
+pub struct Ready {
+    /// tmux there, by its full path.
+    pub bin: String,
+    pub version: Option<String>,
+    /// The session attached most recently, if the server has one.
+    pub first: Option<String>,
+    /// Whether attache-cli is installed there.
+    pub cli: bool,
+}
+
+/// Connects to a host without asking anyone anything — for the hosts not in
+/// front, on a thread of their own. A master that is up is used as it is;
+/// otherwise ssh makes one in batch mode, so a host that wants a password or
+/// an answer about its key fails with ssh's own words instead of waiting.
+pub fn connect(config: &HostConfig) -> Result<Ready, String> {
+    let ssh = Ssh::for_host(config);
+    if !ssh.master_alive() {
+        let mut argv = ssh.master_argv()?;
+        let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+        argv.splice(at..at, ["-o".to_string(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=10".into()]);
+        // With -f the master that stays behind sends its standard error to
+        // /dev/null, so reading this one's to the end does not wait on it.
+        let out = Command::new(SSH)
+            .args(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("could not start ssh: {e}"))?;
+        if !out.status.success() || !ssh.master_alive() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let last = said.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("ssh could not connect");
+            return Err(last.to_string());
+        }
+    }
+    let bin = find_tmux(&ssh, config.tmux_path.as_deref())?;
+    let tmux = crate::tmux::Tmux { bin: bin.clone().into(), server: config.tmux_server.clone(), ssh: Some(ssh.clone()) };
+    crate::version_check(&tmux).map_err(|e| e.lines().next().unwrap_or("").to_string())?;
+    Ok(Ready {
+        version: tmux.server_version(),
+        first: crate::latest_session(&tmux),
+        cli: ssh.script(&format!("[ -x {} ]", quote(crate::host::REMOTE_PATH))).is_ok(),
+        bin,
+    })
+}
+
 /// tmux on the host: the block's `tmux_path`, else the first that is there
 /// of what the login shell's PATH finds and where package managers put it —
 /// a non-interactive ssh shell's PATH often lacks Homebrew.

@@ -128,7 +128,8 @@ whatever Tailscale the machine has.
 2. ~~The ssh layer and one remote host end to end, as `attache-tui --host
    <name>`.~~ Done 2026-12-05 — see "Where it stands". (Moved ahead of the
    next step: it proves the transport before the larger change to the ids.)
-3. A host in every id the TUI keeps, and every host in one rail.
+3. ~~A host in every id the TUI keeps, and every host in one rail.~~ Done
+   2026-12-05.
 4. Add Host…: the first connection in the content half, finding tmux,
    installing attache-cli.
 5. The rows of the disk table above that are still open.
@@ -144,11 +145,41 @@ Usage is still read on this machine. The rail shows no repository or branch
 for a remote window yet (row 1 of the disk table), a picture a chat row
 links to says it is on the remote host, and a link to a file is copied.
 
+**Every host is in one rail.** This machine (its server is the settings'
+top-level `tmux_socket`, the Mac app's key, or the default one) and every
+`[[host]]`, each under a heading once there is more than one. The host in
+front is the one the content half attaches to; every other keeps its own
+control client and `agents --watch`, so its rail rows follow tmux the same
+way. Clicking another host's window, or `Ctrl-] n`/`p`/`s`/`S` walking past
+a host's last window, brings that host to the front. The hosts not in front
+connect on threads of their own with ssh in batch mode, so one that wants a
+password or an answer about its key says so under its heading in ssh's own
+words instead of waiting; clicking the heading tries again. A restart comes
+back to the host that was in front, with each host's hidden windows,
+folded sessions and terminal windows. `-L`/`-S` on the command line still
+shows that one server alone: a test server never brings the real hosts in.
+
+How it is built (`tui/src/hosts.rs`): the code that reads tmux and
+attache-cli works on `self.h`, one `HostState`. The host in front sits there
+and the others wait in `others`; `with_host` swaps one in for as long as one
+of its events is handled, its rows are drawn or a menu opened for it runs.
+`select` on a host not in front records the choice and the main loop brings
+that host to the front once the event is done. Every per-host id lives in
+its `HostState`, chat pages included, because `@3` on two hosts is two
+windows.
+
 `Tools/TuiRemoteCheck/run.sh` runs it against a loopback sshd: the rail, a
 non-ASCII session name, both clients, the TUI's own client following
-`Ctrl-] n`, a restart keeping the master, and a quit leaving no client and
-no ssh process. Mutation, 2026-12-05: without `tmux -u`, 4 of its 10 cases
-fail.
+`Ctrl-] n`, a restart keeping the master, this machine and an unreachable
+host beside the remote one, `Ctrl-] n`/`p` crossing hosts, a window made on
+a host not in front reaching the rail, and a quit leaving no client and no
+ssh process — 16 cases. Mutation, 2026-12-05: without `tmux -u`, 4 of the
+first 10 fail; refreshing only the host in front fails 4.
+
+Still open: a host that needs a password or a host-key answer has to be
+reached once with `attache-tui --host <name>` (step 4 brings that question
+into the TUI); a remote window shows no repository or branch (step 5); the
+heading has no menu yet.
 
 Measured on the way, each now commented where it applies:
 

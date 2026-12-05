@@ -864,16 +864,19 @@ swiftc -O -o /tmp/pipereadcheck Attache/Tmux/PipeRead.swift \
 /tmp/pipereadcheck
 ```
 
-**`attache-tui --host` has one, and it runs the TUI over real ssh.**
+**The TUI's remote hosts have one, and it runs the TUI over real ssh.**
 `Tools/TuiRemoteCheck/run.sh` starts a loopback sshd with its own keys, a
-scratch ssh config named by the `[[host]]` block, a scratch HOME for the TUI
-and two `-L` tmux servers — the "remote" one and one whose pane the TUI runs
-in, read with `capture-pane`. It holds that the rail fills (the case `tmux
--u` exists for: without it the far side writes the field separators as `_`),
-that the TUI finds its own client by the pid the far side announced, that a
-restart keeps the ssh master and a quit leaves no client and no ssh process.
-Build the TUI first; run it after touching `tui/src/remote.rs`, `tmux.rs`,
-`control.rs` or `embed.rs`:
+scratch ssh config named by the `[[host]]` blocks, a scratch HOME for the TUI
+and three `-L` tmux servers — the "remote" one, the one the settings'
+`tmux_socket` makes "this machine", and one whose pane the TUI runs in, read
+with `capture-pane` — plus a host nothing answers for. It holds that the
+rail fills (the case `tmux -u` exists for: without it the far side writes
+the field separators as `_`), that the TUI finds its own client by the pid
+the far side announced, that every host is listed and the unreachable one
+says ssh's words, that `Ctrl-] n`/`p` cross hosts, that a host not in front
+still follows tmux, that a restart keeps the ssh master and a quit leaves no
+client and no ssh process. Build the TUI first; run it after touching
+`tui/src/remote.rs`, `hosts.rs`, `tmux.rs`, `control.rs` or `embed.rs`:
 
 ```sh
 (cd tui && cargo build --release) && Tools/TuiRemoteCheck/run.sh

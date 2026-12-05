@@ -81,6 +81,8 @@ pub struct Cli {
     pub socket: Option<String>,
     /// The host it is on; None for this machine.
     pub ssh: Option<crate::remote::Ssh>,
+    /// That host's name in the rail, which every answer is sent back with.
+    pub host: String,
 }
 
 /// Where the clients install attache-cli on a host, from the home folder.
@@ -159,6 +161,7 @@ impl Cli {
     /// list changed — never on a timer.
     pub fn run(&self, args: Vec<String>, request: Request, events: Sender<AppEvent>) {
         let mut command = self.command(&args);
+        let host = self.host.clone();
         std::thread::spawn(move || {
             let result = match command.stderr(Stdio::piped()).output() {
                 Ok(out) => {
@@ -172,7 +175,7 @@ impl Cli {
                 }
                 Err(e) => Err(format!("could not start attache-cli: {e}")),
             };
-            let _ = events.send(AppEvent::Cli(request, result));
+            let _ = events.send(AppEvent::Cli(host, request, result));
         });
     }
 

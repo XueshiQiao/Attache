@@ -10,7 +10,7 @@
 //! It is read and removed before any thread or child exists, so nothing this
 //! program starts inherits it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
@@ -91,24 +91,48 @@ pub fn install(events: Sender<AppEvent>) -> Option<Marker> {
     mark()
 }
 
-/// This program's own state, the part tmux holds no copy of.
+/// This program's own state, the part tmux holds no copy of. The sets are
+/// per host, since every id in them is one host's; the host in front is
+/// carried too, so a restart comes back to the host the person was on.
 #[derive(Default, Debug, PartialEq)]
 pub struct Carried {
-    pub hidden: HashSet<String>,
-    pub collapsed: HashSet<String>,
-    pub terminal: HashSet<String>,
+    pub hidden: HashMap<String, HashSet<String>>,
+    pub collapsed: HashMap<String, HashSet<String>>,
+    pub terminal: HashMap<String, HashSet<String>>,
+    pub front: Option<String>,
     pub show_rail: Option<bool>,
     pub rail_width: Option<u16>,
 }
 
+/// A host's name as one word of the carried text: its bytes in hex, so a
+/// name with a space in it stays one word.
+fn hex(name: &str) -> String {
+    name.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(word: &str) -> Option<String> {
+    if word.len() % 2 != 0 {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..word.len()).step_by(2).map(|i| u8::from_str_radix(word.get(i..i + 2)?, 16).ok()).collect();
+    String::from_utf8(bytes?).ok().filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+}
+
 impl Carried {
     pub fn encode(&self) -> String {
-        let ids = |set: &HashSet<String>| {
-            let mut v: Vec<&str> = set.iter().map(String::as_str).collect();
-            v.sort();
-            v.join(" ")
-        };
-        let mut out = format!("hidden {}\ncollapsed {}\nterminal {}\n", ids(&self.hidden), ids(&self.collapsed), ids(&self.terminal));
+        let mut out = String::new();
+        for (key, map) in [("hidden", &self.hidden), ("collapsed", &self.collapsed), ("terminal", &self.terminal)] {
+            let mut hosts: Vec<&String> = map.keys().collect();
+            hosts.sort();
+            for host in hosts {
+                let mut v: Vec<&str> = map[host].iter().map(String::as_str).collect();
+                v.sort();
+                out += &format!("{key} {} {}\n", hex(host), v.join(" "));
+            }
+        }
+        if let Some(front) = &self.front {
+            out += &format!("front {}\n", hex(front));
+        }
         if let Some(show) = self.show_rail {
             out += &format!("show_rail {show}\n");
         }
@@ -119,7 +143,9 @@ impl Carried {
     }
 
     /// Only tmux ids get through: the value is our own, but it arrives in
-    /// the environment, and every id is used to build a tmux command.
+    /// the environment, and every id is used to build a tmux command. A
+    /// line from a build before hosts (`hidden @3 @4`, no host) is the
+    /// front host's, filed under "".
     pub fn decode(text: &str) -> Carried {
         let mut c = Carried::default();
         let id = |s: &str| {
@@ -128,13 +154,35 @@ impl Carried {
         };
         for line in text.lines() {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
-            let set = || rest.split(' ').filter(|s| id(s)).map(str::to_string).collect::<HashSet<_>>();
             match key {
-                "hidden" => c.hidden = set(),
-                "collapsed" => c.collapsed = set(),
-                "terminal" => c.terminal = set(),
+                "front" => c.front = unhex(rest.trim()),
                 "show_rail" => c.show_rail = rest.parse().ok(),
                 "rail_width" => c.rail_width = rest.parse().ok(),
+                _ => {}
+            }
+            let mut words = rest.split(' ').filter(|w| !w.is_empty()).peekable();
+            let host = match words.peek() {
+                Some(w) if id(w) => String::new(),
+                Some(w) => match unhex(w) {
+                    Some(h) => {
+                        words.next();
+                        h
+                    }
+                    None => continue,
+                },
+                None => String::new(),
+            };
+            let set = || words.filter(|s| id(s)).map(str::to_string).collect::<HashSet<_>>();
+            match key {
+                "hidden" => {
+                    c.hidden.insert(host, set());
+                }
+                "collapsed" => {
+                    c.collapsed.insert(host, set());
+                }
+                "terminal" => {
+                    c.terminal.insert(host, set());
+                }
                 _ => {}
             }
         }
@@ -173,18 +221,32 @@ pub fn exec(carried: &Carried) -> String {
 mod tests {
     use super::*;
 
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn carried_state_round_trips_and_drops_anything_but_ids() {
         let c = Carried {
-            hidden: ["@3".to_string(), "@12".to_string()].into(),
-            collapsed: ["$2".to_string()].into(),
-            terminal: ["%40".to_string()].into(),
+            hidden: [("local".to_string(), set(&["@3", "@12"])), ("my mini".to_string(), set(&["@3"]))].into(),
+            collapsed: [("local".to_string(), set(&["$2"]))].into(),
+            terminal: [("mini".to_string(), set(&["@40"]))].into(),
+            front: Some("my mini".into()),
             show_rail: Some(false),
             rail_width: Some(36),
         };
         assert_eq!(Carried::decode(&c.encode()), c);
-        let hostile = Carried::decode("hidden @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");
-        assert_eq!(hostile.hidden, ["@1".to_string()].into());
+        let hostile = Carried::decode("hidden 6d696e69 @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");
+        assert_eq!(hostile.hidden, [("mini".to_string(), set(&["@1"]))].into());
         assert_eq!(hostile.rail_width, None);
+    }
+
+    /// What a build from before hosts hands the new one on a restart.
+    #[test]
+    fn the_old_form_is_the_front_host_s() {
+        let old = Carried::decode("hidden @3 @4\ncollapsed \nterminal @9\nshow_rail true\n");
+        assert_eq!(old.hidden, [(String::new(), set(&["@3", "@4"]))].into());
+        assert_eq!(old.terminal, [(String::new(), set(&["@9"]))].into());
+        assert_eq!(old.front, None);
     }
 }

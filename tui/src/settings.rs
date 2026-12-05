@@ -33,6 +33,10 @@ pub struct Settings {
     pub rail_git: bool,
     pub rail_agent_text: bool,
     pub git_tool_command: Option<String>,
+    /// This machine's tmux server: `-L name` or `-S path` from the top-level
+    /// `tmux_socket` (the Mac app's key of the same name), empty for the
+    /// default one.
+    pub local_server: Vec<String>,
     pub hosts: Vec<HostConfig>,
     /// What could not be used, each completing "attache-tui.toml …". Said
     /// out loud, never skipped quietly: a host that silently fails to
@@ -42,7 +46,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rail_git: true, rail_agent_text: true, git_tool_command: None, hosts: Vec::new(), problems: Vec::new() }
+        Settings {
+            rail_git: true,
+            rail_agent_text: true,
+            git_tool_command: None,
+            local_server: Vec::new(),
+            hosts: Vec::new(),
+            problems: Vec::new(),
+        }
     }
 }
 
@@ -83,6 +94,14 @@ pub fn parse(text: &str) -> Settings {
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    match table.get("tmux_socket").map(|v| v.as_str().map(str::trim)) {
+        None | Some(Some("")) => {}
+        Some(Some(s)) if s.contains('\'') || s.chars().any(char::is_control) => {
+            out.problems.push("has a tmux_socket with a quote or a control character in it".into())
+        }
+        Some(Some(s)) => out.local_server = server_args(s),
+        Some(None) => out.problems.push("has a tmux_socket that is not text".into()),
+    }
     match table.get("host") {
         None => {}
         Some(toml::Value::Array(blocks)) => {
@@ -132,11 +151,7 @@ fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
     refuse(&tmux_path, "tmux_path").map_err(within)?;
     let socket = text("tmux_socket")?;
     refuse(&socket, "tmux_socket").map_err(within)?;
-    let tmux_server = match socket.as_str() {
-        "" => Vec::new(),
-        s if s.contains('/') => vec!["-S".into(), s.into()],
-        s => vec!["-L".into(), s.into()],
-    };
+    let tmux_server = server_args(&socket);
     let git = text("git_tool_command")?;
     refuse(&git, "git_tool_command").map_err(within)?;
     let ssh_config = text("ssh_config")?;
@@ -150,6 +165,15 @@ fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
         git_tool_command: some(git),
         ssh_config: some(ssh_config),
     })
+}
+
+/// `tmux_socket` as tmux's arguments: a path for `-S`, a name for `-L`.
+fn server_args(socket: &str) -> Vec<String> {
+    match socket {
+        "" => Vec::new(),
+        s if s.contains('/') => vec!["-S".into(), s.into()],
+        s => vec!["-L".into(), s.into()],
+    }
 }
 
 /// What every field refuses. Each value ends up one shell away on the far

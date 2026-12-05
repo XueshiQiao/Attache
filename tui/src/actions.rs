@@ -53,26 +53,26 @@ impl App {
         tags.dots = w
             .tags
             .iter()
-            .filter_map(|t| self.tags.iter().find(|tag| &tag.id == t))
+            .filter_map(|t| self.h.tags.iter().find(|tag| &tag.id == t))
             .map(|t| host::tag_color(&t.color))
             .collect();
         let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() })];
         let pane = self.heading_pane(&w);
-        if self.pane_titles.get(&pane).is_some_and(|t| t.renamed) {
+        if self.h.pane_titles.get(&pane).is_some_and(|t| t.renamed) {
             items.push(MenuItem::action("Restore Title", Action::RestoreTitle { pane }));
         }
         items.push(tags);
         // The chat page and the terminal are two faces of one window with an
         // agent in it; this is the way between them besides Ctrl-] t.
         if self.window_agent(window).is_some_and(|a| a.is_followed()) {
-            let label = if self.chat.terminal.contains(window) { "Show Chat" } else { "Show Terminal" };
+            let label = if self.h.chat.terminal.contains(window) { "Show Chat" } else { "Show Terminal" };
             items.insert(0, MenuItem::action(label, Action::ToggleChat { window: window.into() }));
             items.insert(1, MenuItem::separator());
         }
         items.push(MenuItem::separator());
         // Finder opens on the machine attache runs on; over ssh that is not
         // the screen the person is looking at.
-        if std::env::var_os("SSH_CONNECTION").is_none() && !self.tmux.is_remote() {
+        if std::env::var_os("SSH_CONNECTION").is_none() && !self.h.tmux.is_remote() {
             items.push(MenuItem::action("Open in Finder", Action::OpenPath { window: window.into() }));
         }
         items.push(MenuItem::action("Copy Path", Action::CopyPath { window: window.into() }));
@@ -95,7 +95,7 @@ impl App {
         ));
         items.push(MenuItem::separator());
         items.push(MenuItem::action("Kill This tmux Window…", Action::Kill { window: window.into() }));
-        if self.cli.is_none() {
+        if self.h.cli.is_none() {
             for item in &mut items {
                 if matches!(item.action, Some(Action::SaveProject { .. })) {
                     item.enabled = false;
@@ -109,11 +109,11 @@ impl App {
     /// One row per tag, ticked where the window carries it; then making a
     /// tag, and each tag's own Rename, Color and Delete.
     fn tags_menu(&self, window: &str, carried: &[String]) -> Vec<MenuItem> {
-        if self.cli.is_none() {
+        if self.h.cli.is_none() {
             return vec![MenuItem::disabled("Tags need attache-cli")];
         }
         let mut items: Vec<MenuItem> = self
-            .tags
+            .h.tags
             .iter()
             .map(|tag| {
                 let mut item =
@@ -128,9 +128,9 @@ impl App {
         }
         items.push(MenuItem::separator());
         items.push(MenuItem::action("New Tag…", Action::NewTag { window: Some(window.into()) }));
-        if !self.tags.is_empty() {
+        if !self.h.tags.is_empty() {
             let edit = self
-                .tags
+                .h.tags
                 .iter()
                 .map(|tag| {
                     let colors = host::TAG_COLORS
@@ -165,13 +165,13 @@ impl App {
     /// `session`, with Edit and Remove. Making one is New Project… on the
     /// rail's own menu.
     fn projects_submenu(&self, session: &str) -> MenuItem {
-        if self.cli.is_none() {
+        if self.h.cli.is_none() {
             let mut open = MenuItem::disabled("Open Project");
             open.hint = Some("needs attache-cli".into());
             return open;
         }
         let mut projects: Vec<MenuItem> = self
-            .projects
+            .h.projects
             .iter()
             .map(|p| {
                 let open = Action::OpenProject { session: session.into(), project: p.id.clone() };
@@ -212,13 +212,13 @@ impl App {
             None => items.push(MenuItem::action("New Session…", Action::NewSession)),
         }
         let mut new_project = MenuItem::action("New Project…", Action::NewProject);
-        new_project.enabled = self.cli.is_some();
+        new_project.enabled = self.h.cli.is_some();
         items.push(new_project);
         items.push(MenuItem::separator());
         let mut hidden = MenuItem::action("Show Hidden Windows", Action::ShowHidden);
-        hidden.enabled = !self.hidden.is_empty();
-        if !self.hidden.is_empty() {
-            hidden.hint = Some(self.hidden.len().to_string());
+        hidden.enabled = !self.h.hidden.is_empty();
+        if !self.h.hidden.is_empty() {
+            hidden.hint = Some(self.h.hidden.len().to_string());
         }
         items.push(hidden);
         for (tool, name) in [(Tool::Git, "Git Tool"), (Tool::Prs, "Pull Requests"), (Tool::Issues, "Issues")] {
@@ -244,7 +244,7 @@ impl App {
         match action {
             Action::RenameWindow { window } => {
                 let Some(w) = self.window(&window).cloned() else { return };
-                if self.cli.is_none() {
+                if self.h.cli.is_none() {
                     self.status = Some(("Renaming needs attache-cli".into(), true));
                     return;
                 }
@@ -259,7 +259,7 @@ impl App {
             // An empty name is attache-cli's word for "give it back".
             Action::RestoreTitle { pane } => self.cli_run(vec!["rename", &pane, "--name", ""], Request::Rename),
             Action::RenameSession { session } => {
-                let Some(s) = self.sessions.iter().find(|s| s.id == session) else { return };
+                let Some(s) = self.h.sessions.iter().find(|s| s.id == session) else { return };
                 let mut d = Dialog::new("Rename session", Purpose::RenameSession { session: session.clone() });
                 d.fields.push(Field::new("Name", s.name.clone()));
                 d.confirm = "Rename".into();
@@ -283,21 +283,21 @@ impl App {
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
             Action::RenameTag { tag } => {
-                let Some(t) = self.tags.iter().find(|t| t.id == tag) else { return };
+                let Some(t) = self.h.tags.iter().find(|t| t.id == tag) else { return };
                 let mut d = Dialog::new("Rename tag", Purpose::RenameTag { tag: tag.clone() });
                 d.fields.push(Field::new("Name", t.name.clone()));
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
             Action::TagColor { tag, color } => {
-                let Some(t) = self.tags.iter().find(|t| t.id == tag).cloned() else { return };
+                let Some(t) = self.h.tags.iter().find(|t| t.id == tag).cloned() else { return };
                 self.cli_run(
                     vec!["tag", "save", "--id", &t.id, "--name", &host::b64(&t.name), "--color", &color],
                     Request::TagSave { put_on: None },
                 );
             }
             Action::DeleteTag { tag } => {
-                let Some(t) = self.tags.iter().find(|t| t.id == tag) else { return };
+                let Some(t) = self.h.tags.iter().find(|t| t.id == tag) else { return };
                 let mut d = Dialog::new(format!("Delete tag “{}”?", t.name), Purpose::DeleteTag { tag: tag.clone() });
                 d.message = vec!["It is taken off every window that carries it.".into()];
                 d.confirm = "Delete".into();
@@ -355,7 +355,7 @@ impl App {
                 }
             }
             Action::EditProject { project } => {
-                let Some(p) = self.projects.iter().find(|p| p.id == project).cloned() else { return };
+                let Some(p) = self.h.projects.iter().find(|p| p.id == project).cloned() else { return };
                 self.overlay = Some(Overlay::Dialog(project_form("Edit project", Some(p.id), &p.name, &p.path, &p.command)));
             }
             Action::PassRightClick { col, row } => {
@@ -381,8 +381,8 @@ impl App {
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
             Action::ShowHidden => {
-                self.hidden.clear();
-                self.hiding_active = None;
+                self.h.hidden.clear();
+                self.h.hiding_active = None;
             }
             Action::ShowTool(tool) => self.show_tool(tool),
             Action::ToggleChat { window } => self.toggle_chat(&window),
@@ -397,7 +397,7 @@ impl App {
                 self.overlay = Some(Overlay::Dialog(project_form("New project", None, "", &home, "")));
             }
             Action::RemoveProject { project } => {
-                let Some(p) = self.projects.iter().find(|p| p.id == project) else { return };
+                let Some(p) = self.h.projects.iter().find(|p| p.id == project) else { return };
                 let mut d = Dialog::new(format!("Remove project “{}”?", p.name), Purpose::RemoveProject { project: project.clone() });
                 d.message = vec!["Only the saved entry is forgotten. No window and no folder is touched.".into()];
                 d.confirm = "Remove".into();
@@ -437,7 +437,7 @@ impl App {
                     self.status = Some(("The window moved while you were being asked; nothing was done".into(), true));
                     return;
                 }
-                let emptying = self.windows.iter().filter(|w| w.session == from).count() == 1;
+                let emptying = self.h.windows.iter().filter(|w| w.session == from).count() == 1;
                 self.send_into_session(&from, &window, &to, anchor, emptying);
             }
             Purpose::NewTag { window } => {
@@ -453,7 +453,7 @@ impl App {
                 );
             }
             Purpose::RenameTag { tag } => {
-                let Some(t) = self.tags.iter().find(|t| t.id == tag).cloned() else { return };
+                let Some(t) = self.h.tags.iter().find(|t| t.id == tag).cloned() else { return };
                 if name.is_empty() {
                     dialog.error = Some("A tag needs a name.".into());
                     self.overlay = Some(Overlay::Dialog(dialog));
@@ -484,7 +484,7 @@ impl App {
                     "--command".into(),
                     host::b64(&command),
                 ]);
-                if let Some(cli) = self.cli.clone() {
+                if let Some(cli) = self.h.cli.clone() {
                     cli.run(args, Request::ProjectSave, self.events.clone());
                 }
             }
@@ -493,7 +493,7 @@ impl App {
                 // `Tag::NewSession` to switch to it. `-d` so the control
                 // client itself stays where it is.
                 let name = if name.is_empty() { String::new() } else { format!(" -s {}", quote(&name)) };
-                if let Some(control) = self.control.as_mut() {
+                if let Some(control) = self.h.control.as_mut() {
                     control.send(&format!("new-session -d{name} -P -F '#{{session_id}}'"), crate::control::Tag::NewSession);
                 }
             }
@@ -506,7 +506,7 @@ impl App {
     // MARK: attache-cli
 
     fn cli_run(&mut self, args: Vec<&str>, request: Request) {
-        if let Some(cli) = self.cli.clone() {
+        if let Some(cli) = self.h.cli.clone() {
             cli.run(args.into_iter().map(str::to_string).collect(), request, self.events.clone());
         }
     }
@@ -542,38 +542,38 @@ impl App {
         match request {
             Request::Tags => {
                 if let Some(tags) = host::parse_tags(&lines) {
-                    self.tags = tags;
+                    self.h.tags = tags;
                 }
             }
-            Request::Projects => self.projects = host::parse_projects(&lines),
+            Request::Projects => self.h.projects = host::parse_projects(&lines),
             // The subscription to `@attache_names_rev` reads the titles
             // again; this is for an attache-cli from before it set that.
             Request::Rename => match host::refusal(&lines, "renamed") {
                 Some(why) => fail(self, why),
-                None => self.refresh_wanted = true,
+                None => self.h.refresh_wanted = true,
             },
             Request::Icons => {
                 // A failed read (an old attache-cli without `icons`) leaves
                 // whatever was there: the letters stand in.
                 if lines.last().is_some_and(|l| l.contains("\"icons\"")) {
-                    self.icons = host::parse_icons(&lines);
+                    self.h.icons = host::parse_icons(&lines);
                     // A remote host's pictures come in the answer (`icons
                     // --data`); this machine's are read from their files.
                     let wanted = self
-                        .icons
+                        .h.icons
                         .iter()
                         .filter_map(|i| match (&i.kind, &i.data) {
                             (host::IconKind::Image(path), Some(data)) => Some((
-                                crate::rail::icon_key(path),
+                                crate::rail::icon_key(&self.h.name, path),
                                 crate::chat::images::Source::Data(format!("data:;base64,{data}")),
                             )),
-                            (host::IconKind::Image(path), None) if !self.tmux.is_remote() => {
-                                Some((crate::rail::icon_key(path), crate::chat::images::Source::File(path.clone())))
+                            (host::IconKind::Image(path), None) if !self.h.tmux.is_remote() => {
+                                Some((crate::rail::icon_key(&self.h.name, path), crate::chat::images::Source::File(path.clone())))
                             }
                             _ => None,
                         })
                         .collect();
-                    let cli = self.cli.clone();
+                    let cli = self.h.cli.clone();
                     self.chat.images.want(wanted, cli.as_ref(), &self.events);
                 }
             }
@@ -602,7 +602,7 @@ impl App {
                         .and_then(|o| o.get("window").and_then(|w| w.as_str()).map(str::to_string))
                         .filter(|w| tmux::is_id(w, '@'));
                     self.select(&session, window.as_deref());
-                    self.refresh_wanted = true;
+                    self.h.refresh_wanted = true;
                 }
             },
             Request::TagSave { put_on } => match host::refusal(&lines, "saved") {
@@ -627,7 +627,7 @@ impl App {
                 Some(why) => fail(self, why),
                 None => {
                     self.reload_tags();
-                    self.refresh_wanted = true;
+                    self.h.refresh_wanted = true;
                 }
             },
             Request::Input { .. }
@@ -642,6 +642,12 @@ impl App {
 
     pub fn select(&mut self, session: &str, window: Option<&str>) {
         if !tmux::is_id(session, '$') {
+            return;
+        }
+        // A window of a host not in front: that host comes to the front
+        // once the event at hand is done (`hosts.rs`).
+        if !self.in_front() {
+            self.pending_front = Some((self.h.name.clone(), session.to_string(), window.map(str::to_string)));
             return;
         }
         if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
@@ -672,7 +678,7 @@ impl App {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         self.command(format!("set-option -g @attache_window_tags_rev {now}"));
-        self.refresh_wanted = true;
+        self.h.refresh_wanted = true;
     }
 
     /// Hiding sends tmux nothing about hiding — at most a `select-window`
@@ -680,20 +686,20 @@ impl App {
     /// window is never hidden: there would be no row left to get it back by.
     fn hide(&mut self, session: &str, window: &str) {
         let visible: Vec<String> = self
-            .windows
+            .h.windows
             .iter()
-            .filter(|w| w.session == session && !self.hidden.contains(&w.id) && w.id != window)
+            .filter(|w| w.session == session && !self.h.hidden.contains(&w.id) && w.id != window)
             .map(|w| w.id.clone())
             .collect();
         if visible.is_empty() {
             self.status = Some(("The session's last visible window stays".into(), true));
             return;
         }
-        self.hidden.insert(window.to_string());
+        self.h.hidden.insert(window.to_string());
         if self.current_window().map(|w| w.id.as_str()) == Some(window) {
-            self.hiding_active = Some(window.to_string());
+            self.h.hiding_active = Some(window.to_string());
             // The next window along, or the one before when it was last.
-            let all: Vec<&str> = self.windows.iter().filter(|w| w.session == session).map(|w| w.id.as_str()).collect();
+            let all: Vec<&str> = self.h.windows.iter().filter(|w| w.session == session).map(|w| w.id.as_str()).collect();
             let at = all.iter().position(|w| *w == window).unwrap_or(0);
             let next = all[at + 1..]
                 .iter()
@@ -716,7 +722,7 @@ impl App {
         if !tmux::is_id(session, '$') || !tmux::is_id(window, '@') {
             return;
         }
-        let was_active = self.windows.iter().any(|w| w.session == session && w.id == window && w.active);
+        let was_active = self.h.windows.iter().any(|w| w.session == session && w.id == window && w.active);
         if !self.send_move(session, window, anchor) {
             return;
         }
@@ -724,7 +730,7 @@ impl App {
         if was_active {
             self.command(format!("select-window -t {window}"));
         }
-        self.refresh_wanted = true;
+        self.h.refresh_wanted = true;
     }
 
     /// Moves a window out of `from` and into `to`, the Mac app's
@@ -737,12 +743,12 @@ impl App {
             return;
         }
         let Some(w) = self.window(window).filter(|w| w.session == from) else { return };
-        let emptying = self.windows.iter().filter(|w| w.session == from).count() == 1;
+        let emptying = self.h.windows.iter().filter(|w| w.session == from).count() == 1;
         if !emptying {
             self.send_into_session(from, window, to, anchor, false);
             return;
         }
-        let name = |id: &str| self.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+        let name = |id: &str| self.h.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
         let mut d = Dialog::new(
             format!("Move window {}:{} into “{}”?", w.index, w.name, name(to)),
             Purpose::MoveWindowEmptying {
@@ -780,8 +786,8 @@ impl App {
         // session that ends, and the rail then stops following tmux — seen
         // once on 2026-11-30 not to come back by itself. Without `-c`,
         // `switch-client` moves the client that sent it, which is this one.
-        let control_pid = self.control.as_ref().map(|c| c.pid());
-        let control_in_from = self.clients.iter().any(|c| Some(c.pid) == control_pid && c.session == from);
+        let control_pid = self.h.control.as_ref().map(|c| c.pid());
+        let control_in_from = self.h.clients.iter().any(|c| Some(c.pid) == control_pid && c.session == from);
         if emptying && control_in_from {
             self.command(format!("switch-client -t {to}"));
         }
@@ -795,15 +801,15 @@ impl App {
         if following {
             self.select(to, Some(window));
         }
-        self.collapsed.remove(to);
-        self.refresh_wanted = true;
+        self.h.collapsed.remove(to);
+        self.h.refresh_wanted = true;
     }
 
     /// In front of `anchor` with `-b`, or onto a free index far past the end
     /// when there is no anchor (`move-window -b` cannot append; it clamps).
     /// The index is looked up now, from tmux's latest list.
     fn send_move(&mut self, session: &str, window: &str, anchor: Option<String>) -> bool {
-        let in_session: Vec<&crate::Window> = self.windows.iter().filter(|w| w.session == session).collect();
+        let in_session: Vec<&crate::Window> = self.h.windows.iter().filter(|w| w.session == session).collect();
         let command = match anchor.and_then(|a| in_session.iter().find(|w| w.id == a).map(|w| w.index)) {
             Some(index) => format!("move-window -b -d -s {window} -t {session}:{index}"),
             None => {

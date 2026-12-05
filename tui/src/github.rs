@@ -615,7 +615,7 @@ impl App {
     fn github_root(&self) -> Option<String> {
         let path = self.current_window().map(|w| w.path.clone()).filter(|p| self.is_folder(p))?;
         // On a remote host attache-cli finds the repository there itself.
-        if self.tmux.is_remote() {
+        if self.h.tmux.is_remote() {
             return Some(path);
         }
         Some(repo_root(&path).unwrap_or(path))
@@ -647,7 +647,7 @@ impl App {
     }
 
     fn github_cli(&self) -> Result<(host::Cli, String), String> {
-        let cli = self.cli.clone().ok_or_else(|| {
+        let cli = self.h.cli.clone().ok_or_else(|| {
             "attache-cli is not installed (~/.local/bin/attache-cli; the desktop app installs it).".to_string()
         })?;
         let root = self.github.root.clone().ok_or_else(|| "This window has no folder.".to_string())?;

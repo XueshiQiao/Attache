@@ -118,16 +118,38 @@ struct BarColors {
 
 impl App {
     /// The rail's rows, in order, with nothing scrolled away.
+    /// Every host's rows, and which host each belongs to. A heading per
+    /// host only when there is more than one, so a rail of this machine
+    /// alone looks as it always has.
+    pub fn build_all_rows(&mut self) {
+        let mut rows = vec![Row::Title, Row::Blank];
+        let mut hosts = vec![self.front.clone(), self.front.clone()];
+        let names = self.host_names();
+        let several = names.len() > 1;
+        for name in names {
+            let theirs = self.with_host(&name, |app| app.build_rows()).unwrap_or_default();
+            if several {
+                rows.push(Row::Host(name.clone()));
+                hosts.push(name.clone());
+            }
+            hosts.extend(std::iter::repeat_n(name, theirs.len()));
+            rows.extend(theirs.into_iter().map(|(r, _)| r));
+        }
+        self.rows = rows;
+        self.row_hosts = hosts;
+    }
+
+    /// `self.h`'s sessions and windows, without a heading.
     pub fn build_rows(&self) -> Vec<(Row, Line<'static>)> {
-        let mut rows = vec![(Row::Title, Line::default()), (Row::Blank, Line::default())];
-        for session in &self.sessions {
+        let mut rows = Vec::new();
+        for session in &self.h.sessions {
             rows.push((Row::Session(session.id.clone()), Line::default()));
-            if self.collapsed.contains(&session.id) {
+            if self.h.collapsed.contains(&session.id) {
                 continue;
             }
             let mut hidden = 0;
-            for window in self.windows.iter().filter(|w| w.session == session.id) {
-                if self.hidden.contains(&window.id) {
+            for window in self.h.windows.iter().filter(|w| w.session == session.id) {
+                if self.h.hidden.contains(&window.id) {
                     hidden += 1;
                 } else {
                     if !matches!(rows.last(), Some((Row::Gap, _))) {
@@ -152,25 +174,45 @@ impl App {
         rail.height.saturating_sub(1 + if usage > 0 { usage + 1 } else { 0 })
     }
 
+    /// The rail: its rows, drawn host by host before the frame
+    /// (`render_rail_rows`), then the usage block and the footer.
     pub fn draw_rail(&self, buf: &mut Buffer, rail: Rect) {
+        buf.merge(&self.rail_rows);
+        self.draw_rail_tail(buf, rail);
+    }
+
+    /// Each host's rows drawn with that host as `self.h`, so every lookup a
+    /// row makes — its window, agent, tags, icon — is in its own host.
+    pub fn render_rail_rows(&mut self, rail: Rect) {
+        let mut buf = Buffer::empty(rail);
+        for name in self.host_names() {
+            self.with_host(&name, |app| app.draw_rail_rows(&mut buf, rail));
+        }
+        self.rail_rows = buf;
+    }
+
+    fn draw_rail_rows(&self, buf: &mut Buffer, rail: Rect) {
         let hl = self.highlight();
         let current_session = self.current_session();
         let current_window = self.current_window().map(|w| w.id.clone());
         let list_h = self.list_height(rail);
         let drop = match &self.drag {
-            Drag::Window { session, window, over: Some(over), moved: true, .. } => {
+            Drag::Window { host, session, window, over: Some(over), moved: true, .. } if *host == self.h.name => {
                 self.drop_plan(session, window, *over).map(|p| p.line_row)
             }
             _ => None,
         };
         let dragged = match &self.drag {
-            Drag::Window { window, moved: true, .. } => Some(window.clone()),
+            Drag::Window { host, window, moved: true, .. } if *host == self.h.name => Some(window.clone()),
             _ => None,
         };
         for (i, row) in self.rows.iter().enumerate().skip(self.rail_scroll as usize) {
             let y = rail.y + (i as u16 - self.rail_scroll);
             if y >= rail.y + list_h {
                 break;
+            }
+            if self.row_hosts.get(i) != Some(&self.h.name) {
+                continue;
             }
             let right = rail.right();
             let mut x = rail.x;
@@ -188,6 +230,19 @@ impl App {
                     }
                 }
                 Row::Blank => {}
+                Row::Host(name) => {
+                    let label = if name == "local" { "This machine".to_string() } else { name.clone() };
+                    let bold = Style::new().add_modifier(Modifier::BOLD);
+                    put(buf, &mut x, y, right, " ", bold);
+                    put(buf, &mut x, y, right, &label, if self.in_front() { bold } else { bold.fg(DIM) });
+                    let (note, style) = match &self.h.link {
+                        crate::hosts::Link::Up if self.h.sessions.is_empty() => (" · no sessions".to_string(), Style::new().fg(DIM)),
+                        crate::hosts::Link::Up => (String::new(), Style::new()),
+                        crate::hosts::Link::Connecting => (" · connecting…".into(), Style::new().fg(DIM)),
+                        crate::hosts::Link::Down(why) => (format!(" · {why}"), Style::new().fg(Color::Indexed(167))),
+                    };
+                    put(buf, &mut x, y, right, &note, style);
+                }
                 Row::Gap => {
                     // The selection's card reaches into the gap above its
                     // entry and the gap below it.
@@ -217,8 +272,8 @@ impl App {
                     }
                 }
                 Row::Session(id) => {
-                    let Some(session) = self.sessions.iter().find(|s| &s.id == id) else { continue };
-                    let arrow = if self.collapsed.contains(id) { " ▸ " } else { " ▾ " };
+                    let Some(session) = self.h.sessions.iter().find(|s| &s.id == id) else { continue };
+                    let arrow = if self.h.collapsed.contains(id) { " ▸ " } else { " ▾ " };
                     put(buf, &mut x, y, right, arrow, Style::new().fg(DIM));
                     let mut style = Style::new().add_modifier(Modifier::BOLD | underline);
                     if current_session.as_deref() != Some(id.as_str()) {
@@ -288,6 +343,10 @@ impl App {
             }
         }
 
+    }
+
+    fn draw_rail_tail(&self, buf: &mut Buffer, rail: Rect) {
+        let list_h = self.list_height(rail);
         // The usage block, above the footer.
         let block = self.usage_block();
         if !block.is_empty() {
@@ -316,7 +375,7 @@ impl App {
     /// the provider it is about, for its tooltip. Empty when there is no
     /// attache-cli to ask.
     fn usage_block(&self) -> Vec<UsageLine> {
-        if self.cli.is_none() {
+        if self.usage_child.is_none() {
             return Vec::new();
         }
         let dim = Style::new().fg(DIM);
@@ -582,7 +641,19 @@ impl App {
 
     // MARK: mouse
 
+    /// A mouse event on the rail goes to the host of the row it is on — or,
+    /// while a window is being dragged, to the dragged window's host.
     pub fn rail_mouse(&mut self, mouse: MouseEvent, layout: &Layout) {
+        let Some(rail) = layout.rail else { return };
+        let row = (mouse.row.saturating_sub(rail.y) + self.rail_scroll) as usize;
+        let host = match &self.drag {
+            Drag::Window { host, .. } => host.clone(),
+            _ => self.row_hosts.get(row).cloned().unwrap_or_else(|| self.front.clone()),
+        };
+        self.with_host(&host, |app| app.rail_mouse_here(mouse, layout));
+    }
+
+    fn rail_mouse_here(&mut self, mouse: MouseEvent, layout: &Layout) {
         let Some(rail) = layout.rail else { return };
         let list_h = self.list_height(rail);
         let in_list = mouse.row < rail.y + list_h;
@@ -595,6 +666,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) if in_list => {
                 self.drag = match self.rows.get(row) {
                     Some(Row::Window(session, window)) => Drag::Window {
+                        host: self.h.name.clone(),
                         session: session.clone(),
                         window: window.clone(),
                         start: row,
@@ -622,7 +694,7 @@ impl App {
                 }
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if let Drag::Window { session, window, start, over, moved } = std::mem::replace(&mut self.drag, Drag::None) {
+                if let Drag::Window { session, window, start, over, moved, .. } = std::mem::replace(&mut self.drag, Drag::None) {
                     if moved {
                         if let Some(plan) = over.and_then(|o| self.drop_plan(&session, &window, o)) {
                             if plan.session == session {
@@ -679,8 +751,8 @@ impl App {
             }
             Row::Session(id) => {
                 if column < 3 {
-                    if !self.collapsed.remove(&id) {
-                        self.collapsed.insert(id);
+                    if !self.h.collapsed.remove(&id) {
+                        self.h.collapsed.insert(id);
                     }
                 } else if double {
                     self.run_action(Action::RenameSession { session: id });
@@ -697,11 +769,12 @@ impl App {
             }
             Row::Hidden(session, _) => {
                 let ids: Vec<String> =
-                    self.windows.iter().filter(|w| w.session == session).map(|w| w.id.clone()).collect();
+                    self.h.windows.iter().filter(|w| w.session == session).map(|w| w.id.clone()).collect();
                 for id in ids {
-                    self.hidden.remove(&id);
+                    self.h.hidden.remove(&id);
                 }
             }
+            Row::Host(name) => self.click_host(&name),
             Row::Blank | Row::Gap | Row::Detail(..) => {}
         }
     }
@@ -712,8 +785,12 @@ impl App {
     /// own: after the row dropped on, or first on that session's row — so
     /// every place in it can be reached. Anywhere else, nowhere.
     fn drop_plan(&self, session: &str, window: &str, over: usize) -> Option<DropPlan> {
+        // A window moves only among its own host's sessions.
+        if self.row_hosts.get(over) != Some(&self.h.name) {
+            return None;
+        }
         let visible_in = |s: &str| -> Vec<&str> {
-            self.windows.iter().filter(|w| w.session == s && !self.hidden.contains(&w.id)).map(|w| w.id.as_str()).collect()
+            self.h.windows.iter().filter(|w| w.session == s && !self.h.hidden.contains(&w.id)).map(|w| w.id.as_str()).collect()
         };
         let visible = visible_in(session);
         let from = visible.iter().position(|w| *w == window)?;
@@ -772,7 +849,7 @@ impl App {
     /// reads meaning into a title — attache-cli does, so the phone and the
     /// Mac app draw the same words. The tmux window name is not used.
     pub fn heading(&self, window: &Window) -> String {
-        if let Some(t) = self.pane_titles.get(&self.heading_pane(window)).filter(|t| t.renamed && !t.title.is_empty()) {
+        if let Some(t) = self.h.pane_titles.get(&self.heading_pane(window)).filter(|t| t.renamed && !t.title.is_empty()) {
             return t.title.clone();
         }
         if let Some(a) = self.window_agent(&window.id) {
@@ -818,7 +895,7 @@ impl App {
     /// Whether any entry on the rail says how long ago, so the clock has
     /// to move it on.
     pub fn rail_shows_ages(&self) -> bool {
-        self.show_rail && self.chat.agents.iter().any(|a| a.since > 0)
+        self.show_rail && self.h.chat.agents.iter().any(|a| a.since > 0)
     }
 
     /// The picture, four cells wide and two rows tall, with the agent's mark
@@ -869,19 +946,19 @@ impl App {
                 None
             }
         };
-        let repo = self.repos.get(&window.id);
+        let repo = self.h.repos.get(&window.id);
         let name = repo.map(|r| r.name.clone()).unwrap_or_else(|| folder_name(&window.path));
-        let icon = host::icon_for(&self.icons, &window.path);
+        let icon = host::icon_for(&self.h.icons, &window.path);
         let chosen = |icon: &host::ProjectIcon| icon.colour.map(|c| self.rgb(c));
         match icon.map(|i| (i, &i.kind)) {
             Some((icon, host::IconKind::Image(path))) => {
-                let key = icon_key(path);
+                let key = icon_key(&self.h.name, path);
                 // On the selected row, the copy already laid on the row's
                 // colour: the picture sits on blank cells of the terminal's
                 // own background, so a transparent corner would show that
                 // background as a square around a rounded icon.
                 // Not over a card picture, which shows through the corners.
-                let on_selected = on_selected_key(path);
+                let on_selected = on_selected_key(key.strip_prefix(ICON_PREFIX).unwrap_or(""));
                 let shown = if selected && !on_card && self.chat.images.ready(&on_selected).is_some() { on_selected } else { key.clone() };
                 match self.chat.images.ready(&key) {
                     Some(_) if self.outer.graphics != crate::outer::Graphics::Blocks => {
@@ -1072,9 +1149,9 @@ impl App {
         if !self.outer.answered_colours {
             return;
         }
-        let Some(path) = key.strip_prefix(ICON_PREFIX) else { return };
+        let Some(tail) = key.strip_prefix(ICON_PREFIX) else { return };
         let ground = self.outer.foreground;
-        let to = on_selected_key(std::path::Path::new(path));
+        let to = on_selected_key(tail);
         self.chat.images.derive(key, to, |image| flatten(image, (ground.r, ground.g, ground.b)));
     }
 
@@ -1146,7 +1223,7 @@ impl App {
                 if let Some(colour) = agent.filter(|_| !self.rail_agent_text).and_then(|a| phase_colour(a.phase)) {
                     tail.push((" ●".into(), hl.mark(style, colour)));
                 }
-                for tag in window.tags.iter().rev().filter_map(|t| self.tags.iter().find(|tag| &tag.id == t)) {
+                for tag in window.tags.iter().rev().filter_map(|t| self.h.tags.iter().find(|tag| &tag.id == t)) {
                     tail.push(("●".into(), hl.mark(style, host::tag_color(&tag.color))));
                 }
                 let tail_w: u16 = tail.iter().map(|(t, _)| t.width() as u16).sum();
@@ -1196,7 +1273,7 @@ impl App {
     /// branch left out when it is the main line; the folder's name outside
     /// a repository.
     fn place(&self, window: &Window) -> String {
-        match self.repos.get(&window.id) {
+        match self.h.repos.get(&window.id) {
             Some(repo) if repo.branch == "main" || repo.branch == "master" => repo.name.clone(),
             Some(repo) => format!("{} · {}", repo.name, repo.branch),
             None => {
@@ -1208,36 +1285,54 @@ impl App {
 
     // MARK: keyboard navigation
 
+    /// The next or previous window in rail order, across every host: past
+    /// the last window of one host comes the first of the next.
     pub fn step_window(&mut self, forward: bool) {
-        let order: Vec<(String, String)> =
-            self.window_order().iter().map(|w| (w.session.clone(), w.id.clone())).collect();
+        let mut order: Vec<(String, String, String)> = Vec::new();
+        for name in self.host_names() {
+            let theirs = self
+                .with_host(&name, |app| {
+                    app.window_order().iter().map(|w| (app.h.name.clone(), w.session.clone(), w.id.clone())).collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            order.extend(theirs);
+        }
+        let current = self.current_window().map(|w| (self.front.clone(), w.session.clone(), w.id.clone()));
+        self.step_to(order, current, forward);
+    }
+
+    /// The next or previous session in rail order, across every host.
+    pub fn step_session(&mut self, forward: bool) {
+        let mut order: Vec<(String, String, String)> = Vec::new();
+        for name in self.host_names() {
+            let theirs = self
+                .with_host(&name, |app| {
+                    app.h.sessions.iter().map(|s| (app.h.name.clone(), s.id.clone(), String::new())).collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            order.extend(theirs);
+        }
+        let current = self.current_session().map(|s| (self.front.clone(), s, String::new()));
+        self.step_to(order, current, forward);
+    }
+
+    fn step_to(&mut self, order: Vec<(String, String, String)>, current: Option<(String, String, String)>, forward: bool) {
         if order.is_empty() {
             return;
         }
-        let current = self.current_window().map(|w| (w.session.clone(), w.id.clone()));
         let at = current.and_then(|c| order.iter().position(|o| *o == c)).unwrap_or(0);
         let next = if forward { (at + 1) % order.len() } else { (at + order.len() - 1) % order.len() };
-        let (s, w) = order[next].clone();
-        self.select(&s, Some(&w));
-    }
-
-    pub fn step_session(&mut self, forward: bool) {
-        let ids: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let at = self.current_session().and_then(|c| ids.iter().position(|i| *i == c)).unwrap_or(0);
-        let next = if forward { (at + 1) % ids.len() } else { (at + ids.len() - 1) % ids.len() };
-        let id = ids[next].clone();
-        self.select(&id, None);
+        let (host, session, window) = order[next].clone();
+        let window = Some(window.as_str()).filter(|w| !w.is_empty());
+        self.switch_front(&host, &session, window);
     }
 
     pub fn nth_window(&mut self, n: usize) {
         let Some(session) = self.current_session() else { return };
         let target = self
-            .windows
+            .h.windows
             .iter()
-            .filter(|w| w.session == session && !self.hidden.contains(&w.id))
+            .filter(|w| w.session == session && !self.h.hidden.contains(&w.id))
             .nth(n)
             .map(|w| w.id.clone());
         if let Some(window) = target {
@@ -1252,23 +1347,27 @@ impl App {
     pub fn after_lists_changed(&mut self) {
         // Read from this machine's disk, so only for this machine's windows:
         // the same path on another host could name a different repository.
-        self.repos = if self.tmux.is_remote() {
+        self.h.repos = if self.h.tmux.is_remote() {
             Default::default()
         } else {
-            self.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect()
+            self.h.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect()
         };
-        let existing: std::collections::HashSet<String> = self.windows.iter().map(|w| w.id.clone()).collect();
-        self.hidden.retain(|id| existing.contains(id));
+        let existing: std::collections::HashSet<String> = self.h.windows.iter().map(|w| w.id.clone()).collect();
+        self.h.hidden.retain(|id| existing.contains(id));
         let current = self.current_window().map(|w| w.id.clone());
-        match (&current, &self.hiding_active) {
+        match (&current, &self.h.hiding_active) {
             (Some(c), Some(h)) if c == h => {}
             (Some(c), _) => {
-                self.hiding_active = None;
-                self.hidden.remove(c);
+                self.h.hiding_active = None;
+                self.h.hidden.remove(c);
             }
             _ => {}
         }
-        self.follow_window();
+        // The tool on the right follows the window in front, not a list
+        // another host just sent.
+        if self.in_front() {
+            self.follow_window();
+        }
     }
 }
 
@@ -1449,13 +1548,16 @@ fn colour_rgb(colour: Color) -> Option<(u8, u8, u8)> {
 pub const ICON_PREFIX: &str = "icon:";
 
 /// The key a project icon's image is known by among the pictures.
-pub fn icon_key(path: &std::path::Path) -> String {
-    format!("{ICON_PREFIX}{}", path.display())
+/// A host's picture for a folder: the host is in the key because two hosts
+/// can each have a picture at the same path.
+pub fn icon_key(host: &str, path: &std::path::Path) -> String {
+    format!("{ICON_PREFIX}{host}\u{1f}{}", path.display())
 }
 
 /// The key of its copy laid on the selected row's colour.
-fn on_selected_key(path: &std::path::Path) -> String {
-    format!("icon-on-selected:{}", path.display())
+/// `tail` is what follows `ICON_PREFIX` in the picture's own key.
+fn on_selected_key(tail: &str) -> String {
+    format!("icon-on-selected:{tail}")
 }
 
 /// Lay a picture on an opaque colour, so its transparent parts show that

@@ -60,7 +60,7 @@ pub enum Later {
     Unconfirmed { pane: String, id: u64 },
 }
 
-enum Owner {
+pub enum Owner {
     Host,
     Watch(String),
     Follow(String),
@@ -236,11 +236,14 @@ pub fn is_followable(path: &str) -> bool {
     path.starts_with('/') && path.ends_with(".jsonl") && path.len() <= 4096 && !path.chars().any(|c| c.is_control())
 }
 
-/// Every page, the host's agents and the guard's values.
+/// One host's agents, the pages of its panes and the guard's values there.
+/// Kept per host because every id in it is that host's: `%3` here and `%3`
+/// on another machine are two panes.
 #[derive(Default)]
-pub struct Chat {
+pub struct HostChat {
     pub agents: Vec<AgentRow>,
-    host: Option<Stream>,
+    /// The host's `agents --watch`.
+    watch: Option<Stream>,
     host_retry: Retry,
     pub pages: HashMap<String, Page>,
     /// Most recently shown last; the oldest go beyond `KEEP`.
@@ -253,7 +256,14 @@ pub struct Chat {
     /// kept.
     pub values: HashMap<String, String>,
     asked: HashMap<String, Instant>,
-    streams: HashMap<u64, Owner>,
+    /// The streams this host's pages and watch read, by id.
+    pub streams: HashMap<u64, Owner>,
+    seen: HashSet<(String, i64)>,
+}
+
+/// What is on the screen, whichever host it came from.
+#[derive(Default)]
+pub struct Chat {
     next_stream: u64,
     /// Where each clickable thing was drawn in the last frame.
     pub hits: Vec<(ratatui::layout::Rect, text::Target)>,
@@ -266,7 +276,6 @@ pub struct Chat {
     pub placements: Vec<images::Placement>,
     /// The page drawn in the last frame.
     pub shown: Option<String>,
-    seen: HashSet<(String, i64)>,
     /// The last frame drew a turn's running clock, which moves each
     /// second; and whether a one-second wake is already on its way.
     pub tick: bool,
@@ -279,19 +288,20 @@ const KEEP: usize = 6;
 
 impl App {
     fn stream(&mut self, args: Vec<String>, owner: Owner) -> Option<Stream> {
-        let cli = self.cli.clone()?;
+        let cli = self.h.cli.clone()?;
         self.chat.next_stream += 1;
         let id = self.chat.next_stream;
         let stream = cli.stream(&args, id, self.events.clone())?;
-        self.chat.streams.insert(id, owner);
+        self.h.chat.streams.insert(id, owner);
         Some(stream)
     }
 
     pub fn later(&self, after: Duration, what: Later) {
         let events = self.events.clone();
+        let host = self.h.name.clone();
         std::thread::spawn(move || {
             std::thread::sleep(after);
-            let _ = events.send(AppEvent::Later(what));
+            let _ = events.send(AppEvent::Later(host, what));
         });
     }
 
@@ -299,26 +309,26 @@ impl App {
     /// attache-cli reads the host when the kernel says something changed
     /// and sends the list only when it did.
     pub fn start_agents(&mut self) {
-        self.chat.host = self.stream(vec!["agents".into(), "--watch".into()], Owner::Host);
+        self.h.chat.watch = self.stream(vec!["agents".into(), "--watch".into()], Owner::Host);
     }
 
     pub fn on_later(&mut self, what: Later) {
         match what {
             Later::HostAgents => {
-                if self.chat.host.is_none() {
+                if self.h.chat.watch.is_none() {
                     self.start_agents();
                 }
             }
             Later::Watch { pane, generation } => {
                 let wanted = self.chat.shown.as_deref() == Some(pane.as_str());
-                if let Some(page) = self.chat.pages.get(&pane) {
+                if let Some(page) = self.h.chat.pages.get(&pane) {
                     if page.watch_generation == generation && page.watch.is_none() && wanted {
                         self.start_watch(&pane);
                     }
                 }
             }
             Later::Follow { pane, generation } => {
-                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                let Some(page) = self.h.chat.pages.get_mut(&pane) else { return };
                 if page.follow_generation != generation || page.follow.is_some() {
                     return;
                 }
@@ -330,7 +340,7 @@ impl App {
                 }
             }
             Later::Unconfirmed { pane, id } => {
-                if let Some(p) = self.chat.pages.get_mut(&pane).and_then(|page| page.pending.iter_mut().find(|p| p.id == id)) {
+                if let Some(p) = self.h.chat.pages.get_mut(&pane).and_then(|page| page.pending.iter_mut().find(|p| p.id == id)) {
                     p.unconfirmed = true;
                 }
             }
@@ -338,7 +348,7 @@ impl App {
     }
 
     pub fn on_stream(&mut self, id: u64, line: Option<String>) {
-        let Some(owner) = self.chat.streams.get(&id) else { return };
+        let Some(owner) = self.h.chat.streams.get(&id) else { return };
         let owner = match owner {
             Owner::Host => Owner::Host,
             Owner::Watch(p) => Owner::Watch(p.clone()),
@@ -346,27 +356,27 @@ impl App {
         };
         match (owner, line) {
             (Owner::Host, Some(line)) => {
-                if self.chat.host.as_ref().map(|s| s.id) != Some(id) {
+                if self.h.chat.watch.as_ref().map(|s| s.id) != Some(id) {
                     return;
                 }
                 let Some(o) = agents::object(&line) else { return };
                 if o.get("t").and_then(|t| t.as_str()) == Some("agents") {
-                    self.chat.host_retry.reset();
-                    self.chat.agents = agents::parse_agents(&o);
+                    self.h.chat.host_retry.reset();
+                    self.h.chat.agents = agents::parse_agents(&o);
                 }
             }
             (Owner::Host, None) => {
-                self.chat.streams.remove(&id);
-                if self.chat.host.as_ref().map(|s| s.id) == Some(id) {
-                    self.chat.host = None;
-                    let wait = self.chat.host_retry.next();
+                self.h.chat.streams.remove(&id);
+                if self.h.chat.watch.as_ref().map(|s| s.id) == Some(id) {
+                    self.h.chat.watch = None;
+                    let wait = self.h.chat.host_retry.next();
                     self.later(wait, Later::HostAgents);
                 }
             }
             (Owner::Watch(pane), Some(line)) => self.on_watch(&pane, id, &line),
             (Owner::Watch(pane), None) => {
-                self.chat.streams.remove(&id);
-                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                self.h.chat.streams.remove(&id);
+                let Some(page) = self.h.chat.pages.get_mut(&pane) else { return };
                 if page.watch.as_ref().map(|s| s.id) != Some(id) {
                     return;
                 }
@@ -376,8 +386,8 @@ impl App {
             }
             (Owner::Follow(pane), Some(line)) => self.on_follow(&pane, id, &line),
             (Owner::Follow(pane), None) => {
-                self.chat.streams.remove(&id);
-                let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+                self.h.chat.streams.remove(&id);
+                let Some(page) = self.h.chat.pages.get_mut(&pane) else { return };
                 if page.follow.as_ref().map(|s| s.id) != Some(id) {
                     return;
                 }
@@ -393,7 +403,7 @@ impl App {
     /// switched to its terminal.
     pub fn chat_pane(&self) -> Option<String> {
         let window = self.current_window()?;
-        if self.chat.terminal.contains(&window.id) {
+        if self.h.chat.terminal.contains(&window.id) {
             return None;
         }
         self.window_agent(&window.id).filter(|a| a.is_followed()).map(|a| a.pane.clone())
@@ -401,7 +411,7 @@ impl App {
 
     /// The agent that speaks for a window: the most urgent of its panes.
     pub fn window_agent(&self, window: &str) -> Option<&AgentRow> {
-        self.chat.agents.iter().find(|a| a.window == window)
+        self.h.chat.agents.iter().find(|a| a.window == window)
     }
 
     /// Bring the pages in line with what is in front: the page shown has
@@ -413,14 +423,14 @@ impl App {
         // finished becomes Idle (attache-cli keeps that).
         if let Some(window) = self.current_window().map(|w| w.id.clone()) {
             let done: Vec<Vec<String>> = self
-                .chat
+                .h.chat
                 .agents
                 .iter()
                 .filter(|a| a.window == window)
-                .filter(|a| self.chat.seen.insert((a.conversation.clone().unwrap_or_default(), a.since)))
+                .filter(|a| self.h.chat.seen.insert((a.conversation.clone().unwrap_or_default(), a.since)))
                 .filter_map(AgentRow::seen_args)
                 .collect();
-            if let Some(cli) = self.cli.clone() {
+            if let Some(cli) = self.h.cli.clone() {
                 for args in done {
                     cli.run(args, Request::Seen, self.events.clone());
                 }
@@ -428,30 +438,30 @@ impl App {
         }
 
         let shown = self.chat_pane();
-        let agents = self.chat.agents.clone();
-        for (pane, page) in self.chat.pages.iter_mut() {
+        let agents = self.h.chat.agents.clone();
+        for (pane, page) in self.h.chat.pages.iter_mut() {
             if let Some(found) = agents.iter().find(|a| &a.pane == pane) {
                 page.agent = Some(found.clone());
             }
         }
         if let Some(pane) = shown.clone() {
-            if !self.chat.pages.contains_key(&pane) {
+            if !self.h.chat.pages.contains_key(&pane) {
                 let agent = agents.iter().find(|a| a.pane == pane).cloned();
-                self.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
+                self.h.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
             }
-            self.chat.recent.retain(|p| p != &pane);
-            self.chat.recent.push(pane.clone());
-            if let Some(agent) = self.chat.pages[&pane].agent.clone() {
+            self.h.chat.recent.retain(|p| p != &pane);
+            self.h.chat.recent.push(pane.clone());
+            if let Some(agent) = self.h.chat.pages[&pane].agent.clone() {
                 if let Some(path) = agent.transcript.clone().filter(|_| agent.is_followed()) {
                     self.follow_transcript(&pane, &path, &agent.kind);
-                } else if self.chat.pages[&pane].transcript == Transcript::Loading && agent.transcript.is_none() {
-                    self.chat.pages.get_mut(&pane).unwrap().transcript = Transcript::Missing;
+                } else if self.h.chat.pages[&pane].transcript == Transcript::Loading && agent.transcript.is_none() {
+                    self.h.chat.pages.get_mut(&pane).unwrap().transcript = Transcript::Missing;
                 }
             }
         }
         if shown != self.chat.shown {
             if let Some(old) = self.chat.shown.take() {
-                if let Some(page) = self.chat.pages.get_mut(&old) {
+                if let Some(page) = self.h.chat.pages.get_mut(&old) {
                     page.watch_generation += 1;
                     page.watch = None;
                 }
@@ -463,33 +473,33 @@ impl App {
         }
         // Pages whose agent is gone from the host go too, and the oldest
         // beyond the few kept.
-        let alive: HashSet<&str> = self.chat.agents.iter().map(|a| a.pane.as_str()).collect();
+        let alive: HashSet<&str> = self.h.chat.agents.iter().map(|a| a.pane.as_str()).collect();
         let shown_ref = self.chat.shown.clone();
         let mut drop: Vec<String> =
-            self.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && Some(*p) != shown_ref.as_ref()).cloned().collect();
-        while self.chat.recent.len() > KEEP {
-            drop.push(self.chat.recent.remove(0));
+            self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && Some(*p) != shown_ref.as_ref()).cloned().collect();
+        while self.h.chat.recent.len() > KEEP {
+            drop.push(self.h.chat.recent.remove(0));
         }
         for pane in drop {
             if Some(&pane) == shown_ref.as_ref() {
                 continue;
             }
-            self.chat.pages.remove(&pane);
-            self.chat.recent.retain(|p| p != &pane);
+            self.h.chat.pages.remove(&pane);
+            self.h.chat.recent.retain(|p| p != &pane);
         }
     }
 
     fn start_watch(&mut self, pane: &str) {
         let args = vec!["agents".into(), "--watch".into(), "--pane".into(), pane.to_string()];
         let stream = self.stream(args, Owner::Watch(pane.to_string()));
-        if let Some(page) = self.chat.pages.get_mut(pane) {
+        if let Some(page) = self.h.chat.pages.get_mut(pane) {
             page.watch_generation += 1;
             page.watch = stream;
         }
     }
 
     fn on_watch(&mut self, pane: &str, id: u64, line: &str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         if page.watch.as_ref().map(|s| s.id) != Some(id) {
             return;
         }
@@ -512,7 +522,7 @@ impl App {
     }
 
     fn follow_transcript(&mut self, pane: &str, path: &str, kind: &str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         if !is_followable(path) || !(kind == "claude" || kind == "agy") {
             return;
         }
@@ -545,14 +555,14 @@ impl App {
     }
 
     fn start_follow(&mut self, pane: &str, path: &str, kind: &str) {
-        let before = self.chat.pages.get(pane).and_then(|p| p.before);
+        let before = self.h.chat.pages.get(pane).and_then(|p| p.before);
         let mut args = vec!["follow".to_string(), kind.to_string(), path.to_string()];
         if let Some(before) = before {
             args.push("--before".into());
             args.push(before.to_string());
         }
         let stream = self.stream(args, Owner::Follow(pane.to_string()));
-        if let Some(page) = self.chat.pages.get_mut(pane) {
+        if let Some(page) = self.h.chat.pages.get_mut(pane) {
             page.follow_generation += 1;
             page.fresh = true;
             page.follow = stream;
@@ -560,7 +570,7 @@ impl App {
     }
 
     fn on_follow(&mut self, pane: &str, id: u64, line: &str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         if page.follow.as_ref().map(|s| s.id) != Some(id) {
             return;
         }
@@ -627,7 +637,7 @@ impl App {
     /// Reads from further back: a new follow from before where this one
     /// started, which sends every row again with the earlier ones in front.
     pub fn load_earlier(&mut self, pane: &str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         let (Some(start), Some((path, kind))) = (page.history_start, page.followed.clone()) else { return };
         if page.loading_earlier || start <= 0 {
             return;
@@ -645,7 +655,7 @@ impl App {
     /// line in the agent's box, not a send — joining them with spaces turned
     /// a two-line `!` command into one command with an argument.
     pub fn send_message(&mut self, pane: &str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         let words = page.composer.text.replace("\r\n", "\n").trim().to_string();
         if words.is_empty() {
             return;
@@ -669,8 +679,8 @@ impl App {
     }
 
     fn cli_input(&mut self, args: Vec<String>, pane: &str, pending: Option<u64>) {
-        let Some(cli) = self.cli.clone() else {
-            if let Some(page) = self.chat.pages.get_mut(pane) {
+        let Some(cli) = self.h.cli.clone() else {
+            if let Some(page) = self.h.chat.pages.get_mut(pane) {
                 page.notice = Some(agents::refusal("unreachable"));
                 page.pending.retain(|p| Some(p.id) != pending);
             }
@@ -684,7 +694,7 @@ impl App {
             Ok(lines) => agents::input_result(&lines),
             Err(_) => Err(agents::refusal("unreachable")),
         };
-        let Some(page) = self.chat.pages.get_mut(&pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(&pane) else { return };
         match outcome {
             Ok(()) => {
                 if let Some(id) = pending {
@@ -710,7 +720,7 @@ impl App {
     /// working line is up: an Esc after the turn ended lands on the idle
     /// prompt, and two of those open the rewind menu.
     pub fn interrupt(&mut self, pane: &str) {
-        if self.chat.pages.get(pane).is_some_and(|p| p.can_stop()) {
+        if self.h.chat.pages.get(pane).is_some_and(|p| p.can_stop()) {
             self.press(pane, "Escape", Condition::Working);
         }
     }
@@ -719,7 +729,7 @@ impl App {
     /// follows: Claude selects on the digit. An answer with a risk needs a
     /// second press.
     pub fn answer(&mut self, pane: &str, number: u32) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         let Some(menu) = page.approval().cloned() else { return };
         let Some(option) = menu.options.iter().find(|o| o.number == number) else { return };
         if let Some(risk) = &option.risk {
@@ -737,7 +747,7 @@ impl App {
     /// cursor there, reads the screen again, and presses Enter only if the
     /// cursor arrived on that very question.
     pub fn choose(&mut self, pane: &str, row: Option<u32>) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         let Some(q) = page.question().cloned() else { return };
         let row = match row {
             Some(n) => match q.options.iter().find(|o| o.number == n) {
@@ -758,7 +768,7 @@ impl App {
     /// One of a panel's keys, while it is still open. Enter chooses whatever
     /// is selected, so it names the panel the person was looking at.
     pub fn panel_key(&mut self, pane: &str, key: &'static str) {
-        let Some(page) = self.chat.pages.get_mut(pane) else { return };
+        let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         if page.panel().is_none() {
             return;
         }
@@ -777,8 +787,8 @@ impl App {
     }
 
     pub fn toggle_chat(&mut self, window: &str) {
-        if !self.chat.terminal.remove(window) {
-            self.chat.terminal.insert(window.to_string());
+        if !self.h.chat.terminal.remove(window) {
+            self.h.chat.terminal.insert(window.to_string());
         }
         self.cursor_style = None;
     }
@@ -792,13 +802,13 @@ impl App {
         let now = Instant::now();
         let fresh: Vec<String> = wanted
             .into_iter()
-            .filter(|t| !self.chat.values.contains_key(t))
-            .filter(|t| self.chat.asked.get(t).is_none_or(|at| now.duration_since(*at) > Duration::from_secs(60)))
+            .filter(|t| !self.h.chat.values.contains_key(t))
+            .filter(|t| self.h.chat.asked.get(t).is_none_or(|at| now.duration_since(*at) > Duration::from_secs(60)))
             .collect();
-        let Some(cli) = self.cli.clone() else { return };
+        let Some(cli) = self.h.cli.clone() else { return };
         for chunk in fresh.chunks(64) {
             for t in chunk {
-                self.chat.asked.insert(t.clone(), now);
+                self.h.chat.asked.insert(t.clone(), now);
             }
             let mut args = vec!["guard".to_string(), "reveal".to_string()];
             args.extend(chunk.iter().cloned());
@@ -812,7 +822,7 @@ impl App {
         if let Some(values) = o.get("values").and_then(|v| v.as_object()) {
             for (k, v) in values {
                 if let (true, Some(v)) = (text::is_token(k), v.as_str()) {
-                    self.chat.values.insert(k.clone(), v.to_string());
+                    self.h.chat.values.insert(k.clone(), v.to_string());
                 }
             }
         }

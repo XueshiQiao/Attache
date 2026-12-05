@@ -125,7 +125,7 @@ impl App {
     /// any, is hung up first (dropping it closes its pty).
     fn start_side(&mut self) {
         self.side.term = None;
-        if self.tmux.is_remote() {
+        if self.h.tmux.is_remote() {
             return self.start_remote_side();
         }
         let (name, args) = git_tool_command();
@@ -161,9 +161,9 @@ impl App {
     /// their settings, so it goes to that host's shell as written; the
     /// folder is tmux's and is quoted.
     fn start_remote_side(&mut self) {
-        let Some(ssh) = self.tmux.ssh.clone() else { return };
+        let Some(ssh) = self.h.tmux.ssh.clone() else { return };
         let command = self
-            .remote_host
+            .h.config
             .as_ref()
             .and_then(|h| h.git_tool_command.clone())
             .or_else(|| crate::settings::load().git_tool_command)
