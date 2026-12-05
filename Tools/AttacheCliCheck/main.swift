@@ -128,6 +128,23 @@ MainActor.assumeIsolated {
     check(!sent.isConfirmed(by: earlier), "an earlier identical prompt does not confirm")
     check(sent.isConfirmed(by: earlier + [.user(key: "u2", text: "/context", queued: false)]), "a later one does")
 
+    // Typed `/new`, then a prompt: Claude wrote the command down as `/clear`
+    // in a new transcript, and the `/new` stayed under everything after it.
+    let new = PendingMessage(id: 1, text: "/new", sentAt: Date(), anchorKey: "old-a9")
+    let prompt = PendingMessage(id: 2, text: "look at this", sentAt: Date(), anchorKey: "c1")
+    let cleared: [ChatRow] = [.user(key: "c1", text: "/clear", queued: false)]
+    check(new.isConfirmed(by: cleared), "a command written down under another name is confirmed")
+    check(!new.isConfirmed(by: [.agent(key: "a1", text: "ok")]), "a reply does not confirm a command")
+    check(!prompt.isConfirmed(by: cleared + [.user(key: "u2", text: "/compact", queued: false)]),
+          "a plain message is still matched by its words only")
+    let lost = PendingMessage(id: 1, text: "worded one way", sentAt: Date(), anchorKey: "a1")
+    let second = PendingMessage(id: 2, text: "second", sentAt: Date(), anchorKey: "a1")
+    let third = PendingMessage(id: 3, text: "third", sentAt: Date(), anchorKey: "a1")
+    check(PendingMessage.unconfirmed([lost, second, third],
+                                     by: [.agent(key: "a1", text: "ok"), .user(key: "u2", text: "second", queued: false)])
+          .map(\.id) == [3],
+          "a message sent before one the transcript showed is dropped with it")
+
     check(AgentChatModel.isFollowable("/Users/j/.claude/projects/x/s.jsonl"), "a transcript path")
     check(!AgentChatModel.isFollowable("x.jsonl") && !AgentChatModel.isFollowable("/x/s.jsonl\n"),
           "relative paths and control characters never reach a command line")

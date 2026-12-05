@@ -228,8 +228,7 @@ impl Page {
         self.transcript = Transcript::Live;
         self.earlier = self.history_start.unwrap_or(0) > 0;
         // A sent message is confirmed once the agent has written it down.
-        let rows = &self.rows;
-        self.pending.retain(|p| !p.confirmed_by(rows));
+        self.pending = rows::unconfirmed(&self.pending, &self.rows);
     }
 }
 

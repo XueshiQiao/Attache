@@ -203,13 +203,31 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// A slash command is confirmed by any slash command after its anchor,
+    /// not only one with its own name: the agent writes a command down
+    /// under the name it knows it by, so `/new` arrives as `/clear` (Claude
+    /// Code, 2026-12-05), and waiting for the word typed left a `/new`
+    /// "not confirmed yet" under the whole new conversation.
     pub fn confirmed_by(&self, rows: &[Row]) -> bool {
         let start = self.anchor.as_ref().and_then(|a| rows.iter().position(|r| r.key() == a)).map(|i| i + 1).unwrap_or(0);
+        let command = self.text.starts_with('/');
         rows[start.min(rows.len())..].iter().any(|r| match r {
-            Row::User { text, .. } => self.text.is_empty() || text.trim().contains(&self.text),
+            Row::User { text, .. } => {
+                let said = text.trim();
+                self.text.is_empty() || said.contains(&self.text) || (command && said.starts_with('/'))
+            }
             _ => false,
         })
     }
+}
+
+/// The messages still waiting once `rows` arrived. One sent before a
+/// message the transcript has shown either arrived or never will (the
+/// agent took it under another wording, or as a command it does not write
+/// down), so it is dropped with it rather than left below the conversation.
+pub fn unconfirmed(pending: &[Pending], rows: &[Row]) -> Vec<Pending> {
+    let newest = pending.iter().filter(|p| p.confirmed_by(rows)).map(|p| p.id).max();
+    pending.iter().filter(|p| newest.is_none_or(|n| p.id > n) && !p.confirmed_by(rows)).cloned().collect()
 }
 
 /// A run of thinking and tool steps, folded into one line.
@@ -503,5 +521,33 @@ mod tests {
         assert!(matches!(e.last(), Some(Element::Pending(_))));
         let more = vec![user("u1"), agent("a1"), user("u2")];
         assert!(p.confirmed_by(&more));
+    }
+
+    fn said(k: &str, text: &str) -> Row {
+        Row::User { key: k.into(), text: text.into(), queued: false, at: None, previous_at: None, cache_expired: None, number: None, previous_turn: None }
+    }
+
+    // Typed `/new`, then a prompt: Claude wrote the command down as `/clear`
+    // in a new transcript, and the `/new` stayed under everything after it.
+    #[test]
+    fn a_command_written_down_under_another_name_is_confirmed() {
+        let new = Pending { id: 1, text: "/new".into(), unconfirmed: true, anchor: Some("old-a9".into()) };
+        let prompt = Pending { id: 2, text: "look at this".into(), unconfirmed: false, anchor: Some("c1".into()) };
+        assert!(new.confirmed_by(&[said("c1", "/clear")]));
+        assert!(!new.confirmed_by(&[agent("a1")]));
+        // A plain message is still matched by its words only.
+        assert!(!prompt.confirmed_by(&[said("c1", "/clear"), said("u2", "/compact")]));
+        let rows = vec![said("c1", "/clear"), said("u2", "look at this")];
+        assert!(unconfirmed(&[new.clone(), prompt.clone()], &rows).is_empty());
+    }
+
+    #[test]
+    fn a_message_sent_before_one_the_transcript_showed_is_dropped() {
+        let lost = Pending { id: 1, text: "worded one way".into(), unconfirmed: true, anchor: Some("a1".into()) };
+        let next = Pending { id: 2, text: "second".into(), unconfirmed: false, anchor: Some("a1".into()) };
+        let later = Pending { id: 3, text: "third".into(), unconfirmed: false, anchor: Some("a1".into()) };
+        let rows = vec![agent("a1"), said("u2", "second")];
+        let left = unconfirmed(&[lost, next, later.clone()], &rows);
+        assert_eq!(left, vec![later]);
     }
 }

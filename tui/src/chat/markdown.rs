@@ -46,7 +46,8 @@ struct Renderer<'g, 'v> {
     out: Vec<Line>,
     inline: Vec<Run>,
     styles: Vec<Style>,
-    link: Option<String>,
+    /// Inside `[label](dest)`: what a click on the label does.
+    link: Option<Target>,
     containers: Vec<Container>,
     code: Option<(String, String)>,
     table: Option<Table>,
@@ -113,9 +114,7 @@ impl Renderer<'_, '_> {
             return;
         }
         let mut run = Run::new(text, self.style());
-        if let Some(url) = &self.link {
-            run.target = Some(Target::Link(url.clone()));
-        }
+        run.target = self.link.clone();
         self.inline.push(run);
     }
 
@@ -178,9 +177,7 @@ impl Renderer<'_, '_> {
             Event::Code(t) => {
                 let style = self.style().fg(self.guard.paint.code()).bg(self.guard.paint.card());
                 let mut run = Run::new(t.to_string(), style);
-                if let Some(url) = &self.link {
-                    run.target = Some(Target::Link(url.clone()));
-                }
+                run.target = self.link.clone();
                 self.inline.push(run);
             }
             Event::Html(t) | Event::InlineHtml(t) => {
@@ -285,7 +282,7 @@ impl Renderer<'_, '_> {
             Tag::Strong => self.push_style(bold),
             Tag::Strikethrough => self.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT)),
             Tag::Link { dest_url, .. } => {
-                self.link = Some(dest_url.to_string());
+                self.link = Some(link_target(&dest_url, self.guard.cwd.as_deref()));
                 let color = self.guard.paint.accent();
                 self.push_style(|s| s.fg(color).add_modifier(Modifier::UNDERLINED));
             }
@@ -640,6 +637,58 @@ fn table_markdown(t: &Table, cols: usize) -> String {
     out.join("\n")
 }
 
+/// What a click on `[label](dest)` does. A web address opens in the
+/// browser; a file — `file://`, an absolute or `~/` path, or a name relative
+/// to the conversation's folder — opens like a path written as plain text,
+/// so `[review.html](file:///…/review.html)` opens the page instead of only
+/// copying its address. Anything else (`mailto:`, `#anchor`, a relative name
+/// with no folder to read it against) is copied.
+fn link_target(dest: &str, cwd: Option<&str>) -> Target {
+    let dest = dest.trim();
+    let lower = dest.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("file://") {
+        // `file:///p` and `file://localhost/p` are this machine; a file URL
+        // naming another host is not a path here.
+        let skip = if rest.starts_with('/') { 0 } else if rest.starts_with("localhost/") { "localhost".len() } else { return Target::Link(dest.to_string()) };
+        return Target::OpenFile(percent_decode(&dest["file://".len() + skip..]));
+    }
+    if dest.starts_with('/') || dest.starts_with("~/") {
+        return Target::OpenFile(percent_decode(dest));
+    }
+    let has_scheme = dest.split_once(':').is_some_and(|(s, _)| {
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && s.starts_with(|c: char| c.is_ascii_alphabetic())
+    }) && (dest.contains("://") || lower.starts_with("mailto:"));
+    match cwd {
+        Some(cwd) if !has_scheme && !dest.is_empty() && !dest.starts_with('#') => {
+            let rel = percent_decode(dest);
+            let rel = rel.strip_prefix("./").unwrap_or(&rel);
+            Target::OpenFile(format!("{}/{}", cwd.trim_end_matches('/'), rel))
+        }
+        _ => Target::Link(dest.to_string()),
+    }
+}
+
+/// `%20` and the like back to their bytes; a `%` not followed by two hex
+/// digits, or bytes that are not UTF-8 once decoded, are left as written.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +704,31 @@ mod tests {
             .iter()
             .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim_end().to_string())
             .collect()
+    }
+
+    #[test]
+    fn a_markdown_link_to_a_file_opens_it_and_a_web_address_stays_a_link() {
+        let open = |p: &str| Target::OpenFile(p.into());
+        let link = |u: &str| Target::Link(u.into());
+        let cwd = Some("/work/proj");
+        assert_eq!(link_target("file:///Users/tester/out/review.html", cwd), open("/Users/tester/out/review.html"));
+        assert_eq!(link_target("file://localhost/tmp/a%20b.png", cwd), open("/tmp/a b.png"));
+        assert_eq!(link_target("file://otherhost/tmp/a.png", cwd), link("file://otherhost/tmp/a.png"));
+        assert_eq!(link_target("/Users/tester/x.md", cwd), open("/Users/tester/x.md"));
+        assert_eq!(link_target("~/notes/x.md", cwd), open("~/notes/x.md"));
+        assert_eq!(link_target("out/review.html", cwd), open("/work/proj/out/review.html"));
+        assert_eq!(link_target("./src/main.rs:12", cwd), open("/work/proj/src/main.rs:12"));
+        assert_eq!(link_target("out/review.html", None), link("out/review.html"));
+        assert_eq!(link_target("https://example.com/a", cwd), link("https://example.com/a"));
+        assert_eq!(link_target("mailto:someone@example.com", cwd), link("mailto:someone@example.com"));
+        assert_eq!(link_target("#usage", cwd), link("#usage"));
+        assert_eq!(link_target("/tmp/100%", cwd), open("/tmp/100%"));
+        let values = HashMap::new();
+        let paint = Paint::new(Rgb { r: 220, g: 220, b: 220 }, Rgb { r: 20, g: 20, b: 20 }, true);
+        let mut g = Ctx::new(&values, paint);
+        let lines = render("open [review.html](file:///tmp/out/review.html) now", 80, Style::new(), &mut g);
+        let targets: Vec<_> = lines.iter().flat_map(|l| l.runs.iter()).filter_map(|r| r.target.clone()).collect();
+        assert_eq!(targets, vec![open("/tmp/out/review.html")]);
     }
 
     #[test]

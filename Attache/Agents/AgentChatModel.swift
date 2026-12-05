@@ -19,14 +19,31 @@ nonisolated struct PendingMessage: Equatable {
     /// on the phone, 2026-11-05).
     let anchorKey: String?
 
+    /// A slash command is confirmed by any slash command after its anchor,
+    /// not only one with its own name: the agent writes a command down under
+    /// the name it knows it by, so `/new` arrives as `/clear` (Claude Code,
+    /// 2026-12-05), and waiting for the word typed left a `/new` "not
+    /// confirmed yet" under the whole new conversation.
     func isConfirmed(by rows: [ChatRow]) -> Bool {
         let anchor = anchorKey.flatMap { key in rows.firstIndex { $0.key == key } } ?? -1
+        let command = text.hasPrefix("/")
         return rows.dropFirst(anchor + 1).contains { row in
             if case .user(_, let said, _) = row {
-                return text.isEmpty || said.trimmingCharacters(in: .whitespacesAndNewlines).contains(text)
+                let said = said.trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty || said.contains(text) || (command && said.hasPrefix("/"))
             }
             return false
         }
+    }
+
+    /// The messages still waiting once `rows` arrived. One sent before a
+    /// message the transcript has shown either arrived or never will (the
+    /// agent took it under another wording, or as a command it does not
+    /// write down), so it is dropped with it rather than left below the
+    /// conversation.
+    static func unconfirmed(_ pending: [PendingMessage], by rows: [ChatRow]) -> [PendingMessage] {
+        let newest = pending.filter { $0.isConfirmed(by: rows) }.map(\.id).max()
+        return pending.filter { p in (newest.map { p.id > $0 } ?? true) && !p.isConfirmed(by: rows) }
     }
 }
 
@@ -339,7 +356,7 @@ final class AgentChatModel {
         transcriptState = .live
         earlierNotLoaded = (historyStart ?? 0) > 0
         // A sent message is confirmed once the agent has written it down.
-        pending.removeAll { $0.isConfirmed(by: rows) }
+        pending = PendingMessage.unconfirmed(pending, by: rows)
         onChange?()
     }
 
