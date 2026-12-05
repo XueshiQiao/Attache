@@ -130,8 +130,11 @@ whatever Tailscale the machine has.
    next step: it proves the transport before the larger change to the ids.)
 3. ~~A host in every id the TUI keeps, and every host in one rail.~~ Done
    2026-12-05.
-4. Add Host…: the first connection in the content half, finding tmux,
-   installing attache-cli.
+4. Add Host…: the first connection in the content half. (Finding tmux and
+   ~~installing attache-cli~~ are done, the second on 2026-12-05: this
+   machine at start, the `--host` host before the TUI takes the terminal,
+   every other host on its connection thread — `tui/src/install.rs`, the
+   Mac app's rules.)
 5. The rows of the disk table above that are still open.
 
 ## Where it stands

@@ -90,7 +90,8 @@ always two lines, the picture's height.
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
 
 Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
-installed by the desktop app); without it those items are greyed out. The
+which the TUI installs at start from `cli/dist/` — see "Other machines");
+without it those items are greyed out. The
 Git tool runs
 `git_tool_command` from `~/.config/attache-tui.toml` when set, else
 lazygit — as this program's child, not a tmux window.
@@ -135,8 +136,11 @@ target/release/attache-tui --host mini     # start with mini in front
 
 which makes the connection in the terminal first, where ssh asks the
 ordinary way. Clicking a heading that says a host is down tries it again.
-A host needs tmux and attache-cli (`~/.local/bin/attache-cli`; for now the
-Mac app or the phone installs it). Usage is always this machine's. A top-level
+A host needs tmux; attache-cli (`~/.local/bin/attache-cli`) is put there
+when the TUI connects, from `cli/dist/` beside it (run `cli/build-all.sh`
+first), the way the Mac app and the phone do it: only over nothing or an
+older version, never a newer one. This machine's is made sure of the same
+way at start, so the TUI needs neither of the other clients. Usage is always this machine's. A top-level
 `tmux_socket` picks this machine's server; `-L`/`-S` on the command line
 shows that one server alone. [../docs/tui-remote.md](../docs/tui-remote.md)
 is the design and says how far it has got; `Tools/TuiRemoteCheck/run.sh` is

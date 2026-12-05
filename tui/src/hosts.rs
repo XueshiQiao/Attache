@@ -84,6 +84,13 @@ impl App {
         self.with_host(name, |app| match result {
             Err(why) => app.h.link = Link::Down(why),
             Ok(ready) => {
+                match &ready.installed {
+                    Ok(crate::install::Outcome::Installed { version, .. }) => {
+                        app.status = Some((format!("Installed attache-cli {version} on {}", app.h.name), false))
+                    }
+                    Err(why) if !ready.cli => app.status = Some((format!("attache-cli on {}: {why}", app.h.name), true)),
+                    _ => {}
+                }
                 app.h.tmux.bin = ready.bin.into();
                 app.h.set_version(ready.version.as_deref());
                 app.h.first_session = ready.first.clone();

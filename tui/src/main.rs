@@ -16,6 +16,7 @@ mod github;
 mod host;
 mod hosts;
 mod input;
+mod install;
 mod model;
 mod outer;
 mod overlay;
@@ -467,6 +468,11 @@ fn remote_tmux(name: &str, settings: &settings::Settings) -> Result<Tmux, String
         }
     }
     let bin = remote::find_tmux(&ssh, host.tmux_path.as_deref())?;
+    match install::ensure(Some(&ssh)) {
+        Ok(install::Outcome::Installed { version, .. }) => eprintln!("attache-tui: installed attache-cli {version} on {}", host.name),
+        Ok(install::Outcome::Current(_)) => {}
+        Err(why) => eprintln!("attache-tui: attache-cli on {}: {why}", host.name),
+    }
     Ok(Tmux { bin: bin.into(), server: host.tmux_server.clone(), ssh: Some(ssh) })
 }
 
@@ -481,6 +487,9 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
     let socket = (tmux.server.first().map(String::as_str) == Some("-L")).then(|| tmux.server[1].clone());
     let server_args = tmux.server.clone();
     preflight(&tmux)?;
+    // This machine's attache-cli, as the Mac app and the phone would make
+    // sure of it — so the TUI needs neither.
+    let installed_here = install::ensure(None);
     let server_version = tmux.server_version();
 
     // The session to open first: the one attached most recently. A server
@@ -639,7 +648,11 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         size,
         cell_px,
         // A block that could not be used is said, not skipped quietly.
-        status: settings.problems.first().map(|p| (format!("~/.config/attache-tui.toml {p}"), true)),
+        status: settings.problems.first().map(|p| (format!("~/.config/attache-tui.toml {p}"), true)).or(match &installed_here {
+            Ok(install::Outcome::Installed { version, .. }) => Some((format!("Installed attache-cli {version}"), false)),
+            Ok(install::Outcome::Current(_)) => None,
+            Err(why) => Some((format!("attache-cli: {why}"), true)),
+        }),
         quit: None,
         restart: false,
         tooltip_shown: false,

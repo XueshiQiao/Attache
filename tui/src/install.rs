@@ -1,0 +1,149 @@
+//! Putting attache-cli on a host — this machine or a remote one — the way
+//! the Mac app (`AttacheCliInstaller`) and the phone do it, rule for rule:
+//! ask what the host is and what it has in one go, install only over
+//! nothing or an older version (never over a newer one another client put
+//! there), into `~/.local/bin/attache-cli` through a temporary name, then
+//! run `attache-cli setup`.
+//!
+//! The builds are `cli/dist/`, made by `cli/build-all.sh`, found beside this
+//! program rather than compiled into it: the four are about 61 MB, mostly
+//! the Mermaid renderer (`docs/tui-remote.md`). Nothing is downloaded.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use crate::remote::{self, Ssh};
+
+/// Where the builds are: `attache-cli-dist/` beside this binary (an
+/// installed copy), else `cli/dist/` of the repository it was built in.
+pub fn dist() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    [dir.join("attache-cli-dist"), dir.join("../../../cli/dist")]
+        .into_iter()
+        .find(|d| d.join("version.txt").is_file())
+}
+
+pub fn bundled_version(dist: &std::path::Path) -> Option<String> {
+    let v = std::fs::read_to_string(dist.join("version.txt")).ok()?;
+    Some(v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The build's folder for what `uname -s` and `uname -m` said — the Mac
+/// app's `build(os:machine:)` and the phone's `buildFor`.
+pub fn build_for(os: &str, machine: &str) -> Option<&'static str> {
+    let arm = match machine.trim().to_ascii_lowercase().as_str() {
+        "arm64" | "aarch64" => true,
+        "x86_64" | "amd64" => false,
+        _ => return None,
+    };
+    match os.trim().to_ascii_lowercase().as_str() {
+        "darwin" => Some(if arm { "darwin-arm64" } else { "darwin-x86_64" }),
+        "linux" => Some(if arm { "linux-aarch64" } else { "linux-x86_64" }),
+        _ => None,
+    }
+}
+
+/// Whether `a` is older than `b`, comparing `x.y.z` numerically.
+pub fn is_older(a: &str, than: &str) -> bool {
+    let x: Vec<u64> = a.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect();
+    let y: Vec<u64> = than.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect();
+    for i in 0..x.len().max(y.len()) {
+        let (p, q) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
+        if p != q {
+            return p < q;
+        }
+    }
+    false
+}
+
+/// One `sh` script on the host — this machine when `ssh` is None — with
+/// `stdin` fed to it; its standard output, or why it failed.
+fn sh(ssh: Option<&Ssh>, script: &str, stdin: Option<&[u8]>) -> Result<String, String> {
+    let mut command = match ssh {
+        None => {
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(script);
+            c
+        }
+        Some(ssh) => ssh.command(&format!("exec /bin/sh -c {}", remote::quote(script))),
+    };
+    let mut child = command
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// What happened, for the footer or a heading.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// It was there and not older: nothing installed.
+    Current(String),
+    Installed { version: String, was: Option<String> },
+}
+
+/// Makes sure the host has an attache-cli at least as new as the bundled
+/// one, and runs its `setup`. Blocking: for a thread of its own, or before
+/// the TUI takes the terminal.
+pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
+    let dist = dist().ok_or("no attache-cli builds beside this program (run cli/build-all.sh)")?;
+    let bundled = bundled_version(&dist).ok_or("cli/dist/version.txt is empty")?;
+    let probe = r#"printf 'OS:%s\nARCH:%s\nHAVE:%s\n' "$(uname -s)" "$(uname -m)" "$("$HOME/.local/bin/attache-cli" version 2>/dev/null)""#;
+    let answer = sh(ssh, probe, None).map_err(|e| format!("could not ask the host what it has: {e}"))?;
+    let field = |name: &str| {
+        answer
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}:")))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let installed = crate::agents::object(&field("HAVE")).map(|o| crate::agents::text(&o, "version")).filter(|v| !v.is_empty());
+    let outcome = match &installed {
+        Some(v) if !is_older(v, &bundled) => Outcome::Current(v.clone()),
+        _ => {
+            let build = build_for(&field("OS"), &field("ARCH"))
+                .ok_or_else(|| format!("no attache-cli build for {} {}", field("OS"), field("ARCH")))?;
+            let binary = std::fs::read(dist.join(build).join("attache-cli"))
+                .map_err(|e| format!("cli/dist/{build}/attache-cli: {e}"))?;
+            let place = r#"d="$HOME/.local/bin"; t="$d/attache-cli.new.$$"; mkdir -p "$d" && cat > "$t" && chmod 755 "$t" && mv -f "$t" "$d/attache-cli" && "$d/attache-cli" version"#;
+            let said = sh(ssh, place, Some(&binary)).map_err(|e| format!("installing attache-cli {bundled} failed: {e}"))?;
+            if crate::agents::object(said.trim()).is_none_or(|o| !o.contains_key("protocol")) {
+                return Err(format!("installing attache-cli {bundled} failed"));
+            }
+            Outcome::Installed { version: bundled, was: installed }
+        }
+    };
+    // What every client does after making sure of it (the Mac app's
+    // `setup`): attache-cli's status line in Claude Code's settings.
+    let _ = sh(ssh, r#"exec "$HOME/.local/bin/attache-cli" setup"#, None);
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_and_versions_follow_the_other_clients() {
+        assert_eq!(build_for("Darwin", "arm64"), Some("darwin-arm64"));
+        assert_eq!(build_for("Linux", "aarch64"), Some("linux-aarch64"));
+        assert_eq!(build_for("Linux", "amd64"), Some("linux-x86_64"));
+        assert_eq!(build_for("FreeBSD", "amd64"), None);
+        assert!(is_older("0.3.9", "0.3.31"));
+        assert!(!is_older("0.3.31", "0.3.31"));
+        assert!(!is_older("0.4.0", "0.3.31"));
+        assert!(is_older("0.3", "0.3.1"));
+    }
+}

@@ -16,7 +16,12 @@
 #
 # The far side's commands run as this user with the real home folder, as
 # sshd starts them: attache-cli there is ~/.local/bin/attache-cli, pointed at
-# the throwaway server by ATTACHE_TMUX_SOCKET.
+# the throwaway server by ATTACHE_TMUX_SOCKET. Connecting makes sure of it as
+# every client does — installed only over nothing or an older version, then
+# `attache-cli setup` — so a cli/dist newer than the one installed is put
+# there, as the Mac app would at its next connection. This machine's side has
+# the scratch HOME, where it is installed from nothing; that is the case
+# checked.
 #
 #   Tools/TuiRemoteCheck/run.sh        (after cargo build --release in tui/)
 set -u
@@ -126,6 +131,8 @@ for _ in $(seq 1 30); do screen | grep -q "alpha" && break; sleep 0.5; done
 # The rail is read from a control client over ssh. Without `-u` the far
 # side's tmux writes the \x01 separators as `_` and the rail stays empty;
 # the Chinese session name is the other half of the same rule.
+[ -x "$RUN/home/.local/bin/attache-cli" ] && "$RUN/home/.local/bin/attache-cli" version | grep -q '"protocol"' \
+    && pass "attache-cli is installed on a machine that had none" || fail "attache-cli is installed on a machine that had none"
 screen | grep -q "▾ alpha" && pass "the rail lists the remote sessions" || fail "the rail lists the remote sessions"
 screen | grep -q "▾ 北京" && pass "a non-ASCII session name survives" || fail "a non-ASCII session name survives"
 

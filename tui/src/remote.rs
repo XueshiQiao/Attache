@@ -208,6 +208,8 @@ pub struct Ready {
     pub first: Option<String>,
     /// Whether attache-cli is installed there.
     pub cli: bool,
+    /// What making sure of attache-cli there came to.
+    pub installed: Result<crate::install::Outcome, String>,
 }
 
 /// Connects to a host without asking anyone anything — for the hosts not in
@@ -236,6 +238,9 @@ pub fn connect(config: &HostConfig) -> Result<Ready, String> {
         }
     }
     let bin = find_tmux(&ssh, config.tmux_path.as_deref())?;
+    // Not fatal: a host without it is shown without agents, tags and the
+    // rest, and says why.
+    let installed = crate::install::ensure(Some(&ssh));
     let tmux = crate::tmux::Tmux { bin: bin.clone().into(), server: config.tmux_server.clone(), ssh: Some(ssh.clone()) };
     crate::version_check(&tmux).map_err(|e| e.lines().next().unwrap_or("").to_string())?;
     Ok(Ready {
@@ -243,6 +248,7 @@ pub fn connect(config: &HostConfig) -> Result<Ready, String> {
         first: crate::latest_session(&tmux),
         cli: ssh.script(&format!("[ -x {} ]", quote(crate::host::REMOTE_PATH))).is_ok(),
         bin,
+        installed,
     })
 }
 
