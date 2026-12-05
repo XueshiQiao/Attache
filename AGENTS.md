@@ -677,6 +677,23 @@ swiftc -O -o /tmp/linktargetcheck Attache/UI/TerminalLinkTarget.swift \
 /tmp/linktargetcheck
 ```
 
+**`AutoLink` has one, and its table is the TUI's.** A chat page underlines
+web addresses and absolute paths an agent wrote as plain text or inline code,
+by the same rules in `Attache/UI/AutoLink.swift` and
+`tui/src/chat/autolink.rs`. The cases live once, in the Rust file's `CASES`,
+and this check reads them from there, so both clients are held to one table
+(`cargo test autolink` is the other half). Most cases are things that must
+*not* become links — `/compact`, `and/or`, `45 帧 / 1.50 秒` — because a
+false link is an underline in every reply that mentions it. Mutation,
+measured 2026-12-05: letting `/tmp` count as a path fails 3 cases; letting an
+address run over non-ASCII fails 2. Run from the repository root:
+
+```sh
+swiftc -O -o /tmp/autolinkcheck Attache/UI/AutoLink.swift \
+  Tools/AutoLinkCheck/main.swift
+/tmp/autolinkcheck
+```
+
 **`GhosttyTerminfo` has one, and what it decides is whether a pane comes up at
 all.** libghostty tells the child it is `xterm-ghostty` and points `TERMINFO`
 at whatever `GHOSTTY_RESOURCES_DIR` names — which is now this app's own

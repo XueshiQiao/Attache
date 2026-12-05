@@ -1274,9 +1274,13 @@ impl App {
                     }
                 }
             }
+            // A link or path may carry a guard placeholder (an address the
+            // model saw as `⟦ip:…⟧`); what is opened or copied is the real
+            // value, as the page shows it.
             Target::Link(url) => {
+                let url = super::text::reveal(&url, &self.chat.values);
                 let local = std::env::var_os("SSH_CONNECTION").is_none();
-                let web = url.starts_with("https://") || url.starts_with("http://");
+                let web = url.to_ascii_lowercase().starts_with("https://") || url.to_ascii_lowercase().starts_with("http://");
                 if local && web {
                     let _ = std::process::Command::new("/usr/bin/open")
                         .arg(&url)
@@ -1294,19 +1298,25 @@ impl App {
                 self.copy_to_clipboard(&text);
                 self.status = Some(("Copied".into(), false));
             }
+            // The TUI runs on the host the agent is on, so a path in a reply
+            // is a path here. Over ssh the person's screen is elsewhere and
+            // `open` would show it to nobody, so it is copied instead.
             Target::OpenFile(path) => {
-                if std::env::var_os("SSH_CONNECTION").is_none() {
+                let path = super::text::reveal(&path, &self.chat.values);
+                if std::env::var_os("SSH_CONNECTION").is_some() {
+                    self.copy_to_clipboard(&path);
+                    self.status = Some(("Path copied".into(), false));
+                } else if let Some(found) = existing_path(&path) {
                     let _ = std::process::Command::new("/usr/bin/open")
                         .arg("--")
-                        .arg(&path)
+                        .arg(&found)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn()
                         .map(|mut c| std::thread::spawn(move || c.wait()));
                 } else {
-                    self.copy_to_clipboard(&path);
-                    self.status = Some(("Path copied".into(), false));
+                    self.status = Some((format!("{path} does not exist on this machine"), true));
                 }
             }
             Target::Guard(token) => {
@@ -1565,6 +1575,31 @@ impl App {
             _ => Vec::new(),
         }
     }
+}
+
+/// The file or folder `raw` names on this machine: `~/` is the home folder,
+/// and a `:12` or `:12:5` (a line, as compilers and grep print it) or a
+/// `#L12` is dropped when the name with it is not there.
+fn existing_path(raw: &str) -> Option<std::path::PathBuf> {
+    let expand = |s: &str| match s.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(rest)),
+        None => Some(std::path::PathBuf::from(s)),
+    };
+    let mut candidates = vec![raw.to_string()];
+    if let Some((head, _)) = raw.split_once("#L") {
+        candidates.push(head.to_string());
+    }
+    let mut s = raw;
+    for _ in 0..2 {
+        match s.rsplit_once(':') {
+            Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+                candidates.push(head.to_string());
+                s = head;
+            }
+            _ => break,
+        }
+    }
+    candidates.into_iter().filter_map(|c| expand(&c)).find(|p| p.exists())
 }
 
 #[cfg(test)]

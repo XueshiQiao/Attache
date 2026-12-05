@@ -11,6 +11,7 @@
 //! input`, which presses a key only after reading the screen again itself.
 //! The Mac app's `AgentChatModel` is the reference for every rule here.
 
+pub mod autolink;
 pub mod composer;
 pub mod images;
 pub mod markdown;

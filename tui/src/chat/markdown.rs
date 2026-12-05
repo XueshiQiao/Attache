@@ -163,6 +163,7 @@ impl Renderer<'_, '_> {
             return;
         }
         let runs = std::mem::take(&mut self.inline);
+        let runs = super::autolink::apply(runs, self.guard.paint.accent());
         let runs = self.guard.apply(runs);
         let (first, rest) = self.prefixes();
         let lines = wrap(&runs, self.width, &first, &rest);
@@ -345,6 +346,7 @@ impl Renderer<'_, '_> {
             }
             TagEnd::TableCell => {
                 let runs = std::mem::take(&mut self.inline);
+                let runs = super::autolink::apply(runs, self.guard.paint.accent());
                 let runs = self.guard.apply(runs);
                 if let Some(row) = self.table.as_mut().and_then(|t| t.rows.last_mut()) {
                     row.push(runs);

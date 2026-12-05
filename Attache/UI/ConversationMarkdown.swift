@@ -784,9 +784,11 @@ enum ConversationMarkdown {
 
         func flush() {
             guard !plain.isEmpty else { return }
-            result.append(NSAttributedString(
+            let piece = NSMutableAttributedString(
                 string: plain, attributes: [.font: font, .foregroundColor: ink]
-            ))
+            )
+            autoLink(piece, colour: style.accent)
+            result.append(piece)
             plain = ""
         }
 
@@ -810,10 +812,12 @@ enum ConversationMarkdown {
                     codeAttrs[.foregroundColor] = ink
                     codeAttrs[.backgroundColor] = style.codeBackground
                 }
-                result.append(NSAttributedString(
+                let piece = NSMutableAttributedString(
                     string: String(rest[rest.index(after: rest.startIndex)..<close]),
                     attributes: codeAttrs
-                ))
+                )
+                autoLink(piece, colour: style.accent)
+                result.append(piece)
                 index = rest.index(after: close)
                 continue
             }
@@ -875,6 +879,21 @@ enum ConversationMarkdown {
         }
         flush()
         return result
+    }
+
+    /// Every web address and absolute path in `text` made a link, so an
+    /// agent's `http://localhost:5203/` or `/tmp/out/a.png` is clickable
+    /// without having been written as `[…](…)` (`AutoLink` has the rules).
+    /// The link carries the text as written; a click goes through the same
+    /// `ChatLinkContext.open` as a Markdown link, which knows the host.
+    /// Inline code keeps its ground. A markdown link's label is drawn
+    /// through here too, and its own link is laid over this one afterwards.
+    private static func autoLink(_ text: NSMutableAttributedString, colour: NSColor) {
+        for match in AutoLink.find(in: text.string) {
+            text.addAttribute(.link, value: match.text as NSString, range: match.range)
+            text.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: match.range)
+            text.addAttribute(.foregroundColor, value: colour, range: match.range)
+        }
     }
 
     // MARK: - CommonMark inline link & image scanning

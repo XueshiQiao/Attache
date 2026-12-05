@@ -23,7 +23,9 @@ nonisolated struct ChatLinkContext {
 
     @MainActor
     func open(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A link may carry a guard placeholder (an address the model saw
+        // as `⟦ip:…⟧`); what opens is the real value, as the page shows it.
+        let trimmed = GuardChips.revealed(raw, cli: cli).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let onOpenLink {
             onOpenLink(trimmed)
