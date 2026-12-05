@@ -1277,18 +1277,6 @@ fn truncate(s: &str, width: usize) -> String {
     out
 }
 
-/// A boolean from `~/.config/attache.toml`, the Mac app's settings file:
-/// read here, never written. Missing or unreadable means the Mac app's
-/// default, which for every key read this way is on.
-pub fn setting(key: &str) -> bool {
-    std::env::var_os("HOME")
-        .map(|h| std::path::PathBuf::from(h).join(".config/attache.toml"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|t| t.get(key).and_then(|v| v.as_bool()))
-        .unwrap_or(true)
-}
-
 fn folder_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }

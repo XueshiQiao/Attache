@@ -20,6 +20,7 @@ mod outer;
 mod overlay;
 mod rail;
 mod restart;
+mod settings;
 mod sidebar;
 mod tmux;
 
@@ -269,9 +270,9 @@ pub struct App {
     chat: chat::Chat,
     focus: Focus,
     rail_scroll: u16,
-    /// What a window row's second line shows: the Mac app's
-    /// `sidebar_shows_git` and `sidebar_shows_agent_text`, read from
-    /// `~/.config/attache.toml` at startup and never written.
+    /// What a window row's second line shows: `sidebar_shows_git` and
+    /// `sidebar_shows_agent_text` from `~/.config/attache-tui.toml`, read at
+    /// startup.
     rail_git: bool,
     rail_agent_text: bool,
     /// Each window's repository — its folder's name and the branch — read
@@ -443,6 +444,7 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         let bg = outer.background;
         overlay::set_ground(if outer.truecolor { Color::Rgb(bg.r, bg.g, bg.b) } else { Color::Indexed(embed::nearest_256(bg)) });
     }
+    let settings = settings::load();
     let embedded = Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone())
         .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
@@ -487,8 +489,8 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         chat: chat::Chat::default(),
         focus: Focus::Tmux,
         rail_scroll: 0,
-        rail_git: rail::setting("sidebar_shows_git"),
-        rail_agent_text: rail::setting("sidebar_shows_agent_text"),
+        rail_git: settings.rail_git,
+        rail_agent_text: settings.rail_agent_text,
         repos: std::collections::HashMap::new(),
         rail_tick_armed: false,
         overlay: None,
@@ -501,7 +503,8 @@ fn run(server: Vec<String>, carried: Option<restart::Carried>) -> Result<Exit, S
         cursor_style: None,
         size,
         cell_px,
-        status: None,
+        // A block that could not be used is said, not skipped quietly.
+        status: settings.problems.first().map(|p| (format!("~/.config/attache-tui.toml {p}"), true)),
         quit: None,
         restart: false,
         tooltip_shown: false,

@@ -46,17 +46,11 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The Git tool's command: `git_tool_command` in `~/.config/attache.toml`
-/// when set — the Mac app's setting, read and never written here — else
-/// lazygit. The first word is the program, found by its full path.
+/// The Git tool's command: `git_tool_command` in `~/.config/attache-tui.toml`
+/// when set, read each time the tool starts, else lazygit. The first word is
+/// the program, found by its full path.
 fn git_tool_command() -> (String, Vec<String>) {
-    let configured = std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".config/attache.toml"))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|t| t.get("git_tool_command").and_then(|v| v.as_str()).map(str::to_string))
-        .filter(|c| !c.trim().is_empty())
-        .unwrap_or_else(|| "lazygit".into());
+    let configured = crate::settings::load().git_tool_command.unwrap_or_else(|| "lazygit".into());
     let mut words = configured.split_whitespace().map(str::to_string);
     let program = words.next().unwrap_or_else(|| "lazygit".into());
     (program, words.collect())
@@ -134,7 +128,7 @@ impl App {
         let (name, args) = git_tool_command();
         let found = if name.contains('/') { Some(PathBuf::from(&name)).filter(|p| p.is_file()) } else { find_on_path(&name) };
         let Some(program) = found else {
-            self.side.message = Some(format!("{name} was not found. Install it, or set git_tool_command in ~/.config/attache.toml."));
+            self.side.message = Some(format!("{name} was not found. Install it, or set git_tool_command in ~/.config/attache-tui.toml."));
             return;
         };
         let path = self.current_window().map(|w| w.path.clone()).filter(|p| std::path::Path::new(p).is_dir());

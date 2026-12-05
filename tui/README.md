@@ -57,7 +57,7 @@ agent's mark in text (only where the badge cannot be drawn), the repository and 
 `git` started; the branch left out when it is `main`) and, at the right,
 what the agent is doing: needs you, working, done, idle.
 `sidebar_shows_git = false` and `sidebar_shows_agent_text = false` in
-`~/.config/attache.toml`, the Mac app's settings, take the place or the
+`~/.config/attache-tui.toml` (see Settings, below) take the place or the
 state away (the state then becomes a dot on the first line); an entry is
 always two lines, the picture's height.
 
@@ -92,8 +92,29 @@ always two lines, the picture's height.
 Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
 installed by the desktop app); without it those items are greyed out. The
 Git tool runs
-`git_tool_command` from `~/.config/attache.toml` when set (read, never
-written), else lazygit — as this program's child, not a tmux window.
+`git_tool_command` from `~/.config/attache-tui.toml` when set, else
+lazygit — as this program's child, not a tmux window.
+
+## Settings
+
+`~/.config/attache-tui.toml` is the TUI's own file; nothing is read from the
+Mac app's `attache.toml` (the owner's choice, 2026-12-05). A missing file is
+every default. A line in it that cannot be used is named in the footer at
+start rather than skipped.
+
+```toml
+sidebar_shows_git = true          # the repository and branch on a window's second line
+sidebar_shows_agent_text = true   # what the agent is doing, at its right
+git_tool_command = "lazygit"      # the Git tool
+
+[[host]]                          # another machine, reached over ssh
+name = "mini"
+ssh = "mini"                      # an ~/.ssh/config alias, or user@host
+```
+
+`[[host]]` takes the Mac app's field names, so a block can be copied between
+the two files. Remote hosts are being built; [../docs/tui-remote.md](../docs/tui-remote.md)
+is the design and says how far it has got.
 
 ## Usage
 
