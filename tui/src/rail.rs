@@ -539,6 +539,16 @@ impl App {
             return self.github_tooltip(at);
         }
         let Some(rail) = layout.rail.filter(|r| r.contains(at)) else { return Vec::new() };
+        // A host's heading: the whole of why it is down, which the rail's
+        // width usually cuts short.
+        if at.y < rail.y + self.list_height(rail) {
+            let i = (at.y - rail.y + self.rail_scroll) as usize;
+            if let Some(Row::Host(name)) = self.rows.get(i) {
+                if let Some(crate::hosts::Link::Down(why)) = self.host_ref(name).map(|h| &h.link) {
+                    return vec![(format!("{name} is not connected"), Style::new().add_modifier(Modifier::BOLD)), (why.clone(), Style::new()), ("Click to connect again.".into(), Style::new().fg(DIM))];
+                }
+            }
+        }
         let block = self.usage_block();
         let top = rail.y + self.list_height(rail) + 1;
         if !block.is_empty() && at.y + 1 == top {

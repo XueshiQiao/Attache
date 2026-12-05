@@ -225,6 +225,8 @@ impl App {
             let up = self.side_open && self.side.tool == tool;
             items.push(MenuItem::action(format!("{} {name}", if up { "Close" } else { "Open" }), Action::ShowTool(tool)));
         }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::action("Add Host…", Action::AddHost));
         items.push(MenuItem::action("Keyboard Commands…", Action::ShowKeys));
         items
     }
@@ -392,6 +394,17 @@ impl App {
                 self.status = Some(("Copied the message".into(), false));
             }
             Action::ShowKeys => self.prefix_pending = true,
+            Action::AddHost => {
+                let mut d = Dialog::new("Add a host", Purpose::AddHost);
+                d.message = vec![
+                    "Another machine, reached over ssh; it needs tmux, and attache-cli is put there.".into(),
+                    "The block is added at the end of ~/.config/attache-tui.toml.".into(),
+                ];
+                d.fields.push(Field::new("Name", ""));
+                d.fields.push(Field::new("ssh (an ~/.ssh/config name, or user@host)", ""));
+                d.confirm = "Add".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
             Action::NewProject => {
                 let home = std::env::var("HOME").unwrap_or_default();
                 self.overlay = Some(Overlay::Dialog(project_form("New project", None, "", &home, "")));
@@ -465,6 +478,13 @@ impl App {
                 );
             }
             Purpose::DeleteTag { tag } => self.cli_run(vec!["tag", "remove", &tag], Request::TagRemove),
+            Purpose::AddHost => {
+                let destination = dialog.field(1).trim().to_string();
+                if let Err(why) = self.add_host(name.trim(), &destination) {
+                    dialog.error = Some(why);
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                }
+            }
             Purpose::SaveProject { id } => {
                 let (path, command) = (dialog.field(1).to_string(), dialog.field(2).to_string());
                 if name.is_empty() || path.is_empty() {

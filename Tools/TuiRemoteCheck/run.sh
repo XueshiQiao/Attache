@@ -40,7 +40,11 @@ FAILED=0
 pass() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
 
-tui_pid() { pgrep -f "^$BIN( --host testhost)?$" | head -1; }
+# The TUI under test by the pid it wrote itself — never by its command
+# line: the person's own attache-tui is the very same binary with the very
+# same arguments, and on 2026-12-05 a pgrep here found theirs, sent it the
+# restart signal and then killed it, leaving its terminal in mouse mode.
+tui_pid() { cat "$RUN/tui.pid" 2>/dev/null; }
 cleanup() {
     local pid
     pid=$(tui_pid)
@@ -90,6 +94,17 @@ Host t
   IdentityAgent none
   UserKnownHostsFile $RUN/known_hosts
   StrictHostKeyChecking yes
+# The same sshd under a key ssh has never seen: batch mode refuses it, and
+# the sign-in in the content half asks.
+Host fresh
+  HostName 127.0.0.1
+  Port $PORT
+  User $(id -un)
+  IdentityFile $RUN/clientkey
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $RUN/known_hosts_fresh
+  StrictHostKeyChecking ask
 # Nothing listens on port 1: a host that cannot be reached.
 Host dead
   HostName 127.0.0.1
@@ -99,8 +114,10 @@ Host dead
   IdentityAgent none
   UserKnownHostsFile $RUN/known_hosts
 CFG
+: > "$RUN/known_hosts_fresh"
 mkdir -p "$RUN/home/.config"
 cat > "$RUN/home/.config/attache-tui.toml" <<CFG
+# a comment of the person's own, which adding a host must keep
 tmux_socket = "$LOCAL"
 
 [[host]]
@@ -113,6 +130,12 @@ tmux_socket = "$REMOTE"
 name = "deadhost"
 ssh = "dead"
 ssh_config = "$RUN/ssh_config"
+
+[[host]]
+name = "freshhost"
+ssh = "fresh"
+ssh_config = "$RUN/ssh_config"
+tmux_socket = "$REMOTE"
 CFG
 
 # Never attached, the sessions tie, and the TUI opens the last that tmux
@@ -123,8 +146,11 @@ remote new-window -t 北京 -n second
 remote select-window -t 北京:0
 local_ new-session -d -s here -x 120 -y 40
 driver new-session -d -s drv -x 160 -y 45 \
-    "env HOME=$RUN/home TERM=xterm-256color $BIN --host testhost; echo EXITED \$?; sleep 600"
+    "/bin/sh -c 'echo \$\$ > $RUN/tui.pid; exec env HOME=$RUN/home TERM=xterm-256color $BIN --host testhost'"
 screen() { driver capture-pane -p -t drv; }
+# A click as the terminal would send it (SGR, 1-based): press, then release.
+click() { driver send-keys -t drv -l $'\e[<'"$1;$2;$3"'M'; sleep 0.1; driver send-keys -t drv -l $'\e[<'"$1;$2;$3"'m'; sleep 1; }
+row_of() { screen | grep -n "$1" | head -1 | cut -d: -f1; }
 prefix() { driver send-keys -t drv C-]; sleep 0.3; driver send-keys -t drv "$1"; sleep 1.5; }
 for _ in $(seq 1 30); do screen | grep -q "alpha" && break; sleep 0.5; done
 
@@ -146,6 +172,9 @@ screen | grep -q "▾ here" && pass "this machine's sessions are listed beside i
 [ "$(local_clients)" = "1 here:0" ] && pass "this machine has a control client and no terminal" || fail "this machine's clients: $(local_clients | tr '\n' ' ')"
 for _ in $(seq 1 20); do screen | grep -q "deadhost · " && break; sleep 0.5; done
 screen | grep -q "deadhost · ssh" && pass "a host that cannot be reached says ssh's own words" || fail "a host that cannot be reached says ssh's own words"
+driver send-keys -t drv -l $'\e[<35;8;'"$(row_of 'deadhost ·')"'M'; sleep 1
+screen | grep -q "deadhost is not connected" && screen | grep -q "Connection refused" && pass "and hovering its heading shows all of them" || fail "and hovering its heading shows all of them"
+driver send-keys -t drv -l $'\e[<35;80;20M'; sleep 0.5
 
 # The TUI knows its own client by the pid the far side announced; with it
 # wrong, Ctrl-] n would read no current window and go nowhere.
@@ -157,9 +186,9 @@ after=$(clients | awk '$1==0{print $2}')
 # A restart (reload.sh's SIGUSR1) keeps the master: same pid, same master,
 # both clients back.
 pid=$(tui_pid)
-master=$(pgrep -f "ControlPersist=10m.*-- t$" | head -1)
+master=$(pgrep -f "$RUN/ssh_config.*ControlPersist=10m.*-- t$" | head -1)
 kill -USR1 "$pid"; sleep 6
-[ "$(tui_pid)" = "$pid" ] && kill -0 "$master" 2>/dev/null && pass "a restart keeps the process and the ssh master" || fail "a restart keeps the process and the ssh master"
+kill -0 "$pid" 2>/dev/null && kill -0 "$master" 2>/dev/null && pass "a restart keeps the process and the ssh master" || fail "a restart keeps the process and the ssh master"
 [ "$(clients | wc -l | tr -d ' ')" = 2 ] && pass "both clients come back after the restart" || fail "both clients after the restart ($(clients | tr '\n' ' '))"
 
 # Past a host's last window Ctrl-] n goes on to the next host's first:
@@ -173,10 +202,40 @@ prefix n
 prefix p
 [ "$(clients | awk '$1==0{print $2}')" = "北京:1" ] && [ "$(local_clients)" = "1 here:0" ] && pass "and Ctrl-] p comes back" || fail "and Ctrl-] p comes back (remote: $(clients | tr '\n' ' '))"
 
+# A host whose key ssh has not seen is refused in batch mode; clicking its
+# heading puts ssh's question in the content half, and answering it
+# connects the host and gives the content half back.
+for _ in $(seq 1 20); do screen | grep -q "freshhost · " && break; sleep 0.5; done
+screen | grep -q "freshhost · Host key verif" && pass "an unknown host key is refused in the background" || fail "an unknown host key is refused in the background ($(screen | grep freshhost | cut -c1-40))"
+click 0 5 "$(row_of 'freshhost ·')"
+for _ in $(seq 1 20); do screen | grep -q "continue connecting" && break; sleep 0.5; done
+screen | grep -q "continue connecting" && pass "clicking its heading asks ssh's question in the content half" || fail "clicking its heading asks ssh's question in the content half"
+driver send-keys -t drv -l yes; driver send-keys -t drv Enter
+for _ in $(seq 1 30); do [ "$(remote list-clients | wc -l | tr -d ' ')" -ge 3 ] && break; sleep 0.5; done
+[ "$(remote list-clients -F '#{client_control_mode}' | grep -c 1)" = 2 ] && pass "answering it connects the host" || fail "answering it connects the host ($(clients | tr '\n' ' '))"
+screen | grep -q "continue connecting" && fail "the content half is given back" || pass "the content half is given back"
+
+# Add Host appends a block — the person's comment above stays — and tries
+# it at once, against a loopback port nothing listens on. Not a made-up
+# name: a resolver that answers every name (a proxy's fake-IP DNS does)
+# would send ssh somewhere real.
+click 2 3 1
+click 0 10 "$(row_of 'Add Host…')"
+driver send-keys -t drv -l "new box"; driver send-keys -t drv Tab; driver send-keys -t drv -l "ssh://nobody@127.0.0.1:1"; driver send-keys -t drv Enter
+# Four hosts are taller than the screen: the wheel brings the last into view.
+sleep 3
+for _ in $(seq 1 40); do driver send-keys -t drv -l $'\e[<65;5;10M'; done
+for _ in $(seq 1 30); do screen | grep -q "new box · " && break; sleep 0.5; done
+head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" && tail -3 "$RUN/home/.config/attache-tui.toml" | grep -q 'ssh = "ssh://nobody@127.0.0.1:1"' \
+    && pass "Add Host appends its block and keeps the file's comment" || fail "Add Host appends its block and keeps the file's comment"
+screen | grep -q "new box · ssh: connect to host" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep 'new box' | cut -c1-40))"
+
 # Quitting takes every client and the master with it.
 prefix q
 sleep 1
-screen | grep -q "EXITED 0" && pass "Ctrl-] q quits" || fail "Ctrl-] q quits"
+pid=$(tui_pid)
+for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+kill -0 "$pid" 2>/dev/null && fail "Ctrl-] q quits" || pass "Ctrl-] q quits"
 [ -z "$(clients)" ] && [ -z "$(local_clients)" ] && pass "no client is left on either server" || fail "clients left: $(clients | tr '\n' ' ') / $(local_clients | tr '\n' ' ')"
 left=$(pgrep -f "$RUN/ssh_config" | wc -l | tr -d ' ')
 [ "$left" = 0 ] && pass "no ssh process is left" || fail "$left ssh processes left"

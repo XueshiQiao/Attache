@@ -128,14 +128,16 @@ following tmux. A host is reached over ssh with one connection (an ssh
 master under `~/.cache/attache-tui/ssh/`) that every later process rides,
 which a restart keeps and a quit ends. Hosts connect in the background
 without asking anything, so one that needs a password or an answer about
-its key says so under its heading; reach it once with
+its key says so under its heading (hover it for all of what ssh said).
+Clicking that heading runs ssh in the middle, where it asks the ordinary
+way; once it has connected the terminal comes back and the host is listed.
+**Add Host…** on the rail's right-click menu takes a name and an ssh
+destination, appends the block to `attache-tui.toml` (nothing above it is
+touched) and connects it the same way. To start with a host in front:
 
 ```sh
-target/release/attache-tui --host mini     # start with mini in front
+target/release/attache-tui --host mini
 ```
-
-which makes the connection in the terminal first, where ssh asks the
-ordinary way. Clicking a heading that says a host is down tries it again.
 A host needs tmux; attache-cli (`~/.local/bin/attache-cli`) is put there
 when the TUI connects, from `cli/dist/` beside it (run `cli/build-all.sh`
 first), the way the Mac app and the phone do it: only over nothing or an

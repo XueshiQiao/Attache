@@ -126,13 +126,118 @@ impl App {
         }
     }
 
-    /// A click on a host's heading: one that is down is connected again.
-    /// Never on a timer — only when the person asks (AGENTS.md).
+    /// A click on a host's heading: one that is down is connected again,
+    /// with ssh in the content half so it can ask what it needs to. Never on
+    /// a timer — only when the person asks (AGENTS.md).
     pub fn click_host(&mut self, name: &str) {
         let down = self.host_ref(name).is_some_and(|h| matches!(h.link, Link::Down(_)));
         if down {
-            self.connect_in_background(name);
+            self.start_signin(name);
         }
+    }
+
+    /// The connection to `name` made where the person can answer ssh: its
+    /// pty takes the content half's place, and the terminal that was there
+    /// is set aside until ssh is done. With `-f`, ssh leaves the master
+    /// behind once it has authenticated and exits, which ends the pty.
+    pub fn start_signin(&mut self, name: &str) {
+        if self.signin.is_some() {
+            return;
+        }
+        let Some(config) = self.host_ref(name).and_then(|h| h.config.clone()) else { return };
+        let ssh = remote::Ssh::for_host(&config);
+        if ssh.master_alive() {
+            return self.connect_in_background(name);
+        }
+        let mut argv = match ssh.master_argv() {
+            Ok(argv) => argv,
+            Err(why) => {
+                self.with_host(name, |app| app.h.link = Link::Down(why));
+                return;
+            }
+        };
+        let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+        argv.splice(at..at, ["-o".to_string(), "ConnectTimeout=10".into()]);
+        let content = self.layout().content;
+        let generation = self.take_generation();
+        match Embedded::spawn_program(
+            remote::SSH.into(),
+            argv,
+            None,
+            content.width,
+            content.height,
+            self.cell_px,
+            generation,
+            self.events.clone(),
+        ) {
+            Ok(pty) => {
+                let parked = std::mem::replace(&mut self.embedded, pty);
+                self.signin = Some((name.to_string(), parked));
+                self.with_host(name, |app| app.h.link = Link::Connecting);
+                self.focus = crate::Focus::Tmux;
+                self.cursor_style = None;
+                self.status = Some((format!("Connecting to {name}: answer ssh here"), false));
+            }
+            Err(e) => {
+                self.with_host(name, |app| app.h.link = Link::Down(format!("could not start ssh: {e}")));
+            }
+        }
+    }
+
+    /// ssh in the content half ended: the terminal set aside comes back,
+    /// and the host is read if the connection is up.
+    pub fn finish_signin(&mut self) {
+        let Some((name, parked)) = self.signin.take() else { return };
+        let said = self.embedded.last_line();
+        self.embedded = parked;
+        self.cursor_style = None;
+        self.relayout();
+        let alive = self.host_ref(&name).and_then(|h| h.tmux.ssh.clone()).is_some_and(|s| s.master_alive());
+        if alive {
+            self.status = None;
+            self.connect_in_background(&name);
+        } else {
+            self.status = None;
+            let why = said.unwrap_or_else(|| "ssh ended without connecting".into());
+            self.with_host(&name, |app| app.h.link = Link::Down(why));
+        }
+    }
+
+    /// A new `[[host]]`: appended to the settings file — everything above
+    /// it, comments included, stays as it was — added to the rail, and
+    /// connected with ssh in the content half.
+    pub fn add_host(&mut self, name: &str, destination: &str) -> Result<(), String> {
+        let quoted = |s: &str| toml::Value::String(s.to_string()).to_string();
+        let block = format!("[[host]]\nname = {}\nssh = {}\n", quoted(name), quoted(destination));
+        let parsed = settings::parse(&block);
+        let config = match (parsed.hosts.first(), parsed.problems.first()) {
+            (Some(h), None) => h.clone(),
+            (_, Some(p)) => return Err(format!("That host {}.", p.trim_start_matches("has a host ").trim_start_matches("has "))),
+            _ => return Err("That host could not be read.".into()),
+        };
+        if self.order.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("There is a host named {name} already."));
+        }
+        let path = settings::path().ok_or("There is no home folder.")?;
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&block);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        let tmux = Tmux { bin: "tmux".into(), server: config.tmux_server.clone(), ssh: Some(remote::Ssh::for_host(&config)) };
+        let mut state = HostState::new(config.name.clone(), Some(config), tmux);
+        state.link = Link::Connecting;
+        self.others.push(state);
+        self.order.push(name.to_string());
+        self.start_signin(name);
+        Ok(())
     }
 
     /// Brings `name` to the front showing `session` (and `window` in it):

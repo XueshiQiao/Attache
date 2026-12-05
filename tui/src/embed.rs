@@ -172,6 +172,19 @@ impl Embedded {
         *self.term.lock().mode()
     }
 
+    /// The last line on the screen with something on it — what ssh said
+    /// last, when a sign-in ends without connecting.
+    pub fn last_line(&self) -> Option<String> {
+        let term = self.term.lock();
+        let content = term.renderable_content();
+        let mut lines: std::collections::BTreeMap<i32, String> = std::collections::BTreeMap::new();
+        for indexed in content.display_iter {
+            let c = indexed.cell.c;
+            lines.entry(indexed.point.line.0).or_default().push(if c < ' ' { ' ' } else { c });
+        }
+        lines.into_values().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).last()
+    }
+
     /// The pid tmux reports for this terminal's client: the far side's when
     /// it said one, else the local child's.
     pub fn client_pid(&self) -> u32 {

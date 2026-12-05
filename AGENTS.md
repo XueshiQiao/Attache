@@ -874,8 +874,13 @@ rail fills (the case `tmux -u` exists for: without it the far side writes
 the field separators as `_`), that the TUI finds its own client by the pid
 the far side announced, that every host is listed and the unreachable one
 says ssh's words, that `Ctrl-] n`/`p` cross hosts, that a host not in front
-still follows tmux, that a restart keeps the ssh master and a quit leaves no
-client and no ssh process. Build the TUI first; run it after touching
+still follows tmux, that an unknown host key is asked about in the content
+half and answering it connects the host, that Add Host appends its block
+and keeps the file's comment, that a restart keeps the ssh master and a
+quit leaves no client and no ssh process. The TUI under test is known only
+by the pid it writes itself: the owner's own attache-tui is the same binary
+with the same arguments, and a `pgrep -f` here once restarted and then
+killed it (2026-12-05). Build the TUI first; run it after touching
 `tui/src/remote.rs`, `hosts.rs`, `tmux.rs`, `control.rs` or `embed.rs`:
 
 ```sh

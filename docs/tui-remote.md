@@ -42,9 +42,10 @@ two files. What a host *holds* — tags, projects, icons, the privacy guard —
 stays on the host and is read through attache-cli, so every client still sees
 the same lists; those are not settings of any client.
 
-The TUI writes this file only to add or remove a host, through `toml_edit`,
-which keeps the person's comments and layout. Everything else in it is written
-by hand.
+The TUI writes this file only to add a host, and only by appending a
+`[[host]]` block at its end, so everything above — comments included — stays
+byte for byte. Removing a host, and everything else in the file, is done by
+hand.
 
 ## ssh
 
@@ -130,11 +131,17 @@ whatever Tailscale the machine has.
    next step: it proves the transport before the larger change to the ids.)
 3. ~~A host in every id the TUI keeps, and every host in one rail.~~ Done
    2026-12-05.
-4. Add Host…: the first connection in the content half. (Finding tmux and
-   ~~installing attache-cli~~ are done, the second on 2026-12-05: this
-   machine at start, the `--host` host before the TUI takes the terminal,
-   every other host on its connection thread — `tui/src/install.rs`, the
-   Mac app's rules.)
+4. ~~Add Host… and the first connection in the content half; installing
+   attache-cli.~~ Done 2026-12-05. attache-cli: this machine at start, the
+   `--host` host before the TUI takes the terminal, every other host on its
+   connection thread (`tui/src/install.rs`, the Mac app's rules). Sign-in:
+   clicking the heading of a host that is down runs ssh on a pty in the
+   content half's place — the front host's terminal is set aside, not closed
+   — so ssh asks about an unknown key or a password where the person can
+   answer; with `-f` it leaves the master behind and exits, the terminal comes
+   back, and the host is read. If it ends without a master, the heading says
+   ssh's last line, and hovering a heading shows the whole of it. Add Host…
+   (the rail's menu) appends the block and signs in at once.
 5. The rows of the disk table above that are still open.
 
 ## Where it stands
@@ -179,10 +186,8 @@ a host not in front reaching the rail, and a quit leaving no client and no
 ssh process — 16 cases. Mutation, 2026-12-05: without `tmux -u`, 4 of the
 first 10 fail; refreshing only the host in front fails 4.
 
-Still open: a host that needs a password or a host-key answer has to be
-reached once with `attache-tui --host <name>` (step 4 brings that question
-into the TUI); a remote window shows no repository or branch (step 5); the
-heading has no menu yet.
+Still open: a remote window shows no repository or branch (step 5); the
+heading has no menu yet, and a host is removed by editing the file.
 
 Measured on the way, each now commented where it applies:
 

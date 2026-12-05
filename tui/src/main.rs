@@ -113,6 +113,7 @@ pub enum Action {
     ShowHidden,
     ShowTool(sidebar::Tool),
     ShowKeys,
+    AddHost,
     PassRightClick { col: u16, row: u16 },
     ToggleChat { window: String },
     CopySelection { pane: String },
@@ -137,6 +138,7 @@ pub enum Purpose {
     /// Moving a session's only window into another, which ends the session.
     MoveWindowEmptying { window: String, from: String, to: String, anchor: Option<String> },
     NewSession,
+    AddHost,
 }
 
 #[derive(Clone)]
@@ -336,6 +338,9 @@ pub struct App {
     /// The host a restart was on, brought back to the front once its
     /// connection is made.
     restore_front: Option<String>,
+    /// ssh asking its questions in the content half (`hosts.rs`): the host
+    /// it connects, and the terminal set aside meanwhile.
+    signin: Option<(String, Embedded)>,
     events: Sender<AppEvent>,
     outer: outer::Outer,
     embedded: Embedded,
@@ -616,6 +621,7 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         overlay_host: None,
         pending_front: None,
         restore_front: None,
+        signin: None,
         events: tx.clone(),
         outer,
         embedded,
@@ -1030,6 +1036,10 @@ impl App {
     fn on_attach_exit(&mut self) {
         if self.quit.is_some() {
             return;
+        }
+        // It was ssh signing in, not `tmux attach`, that ended.
+        if self.signin.is_some() {
+            return self.finish_signin();
         }
         let current = self.current_session().or_else(|| self.h.last_session.clone());
         let alive: Vec<String> = self
