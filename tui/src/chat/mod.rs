@@ -402,6 +402,10 @@ impl App {
     /// attache-cli reads a conversation for it and the window was not
     /// switched to its terminal.
     pub fn chat_pane(&self) -> Option<String> {
+        // The rail alone shows no page, so it follows no conversation.
+        if self.split == crate::Split::Rail {
+            return None;
+        }
         let window = self.current_window()?;
         if self.h.chat.terminal.contains(&window.id) {
             return None;

@@ -670,6 +670,9 @@ impl App {
             self.pending_front = Some((self.h.name.clone(), session.to_string(), window.map(str::to_string)));
             return;
         }
+        if self.split == crate::Split::Rail && self.own_client().is_none() {
+            self.status = Some(("No content pane found: run attache-tui --content-only beside this one".into(), true));
+        }
         if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
             self.command(format!("select-window -t {window}"));
         }

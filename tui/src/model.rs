@@ -14,7 +14,9 @@ pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_
 /// Every pane's title, and whether a person gave it: attache-cli's `rename`
 /// marks those panes `@attache_renamed`.
 pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{@attache_renamed}\u{01}#{pane_title}";
-pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}";
+/// The last field is the global `@attache_tui_content` (`Split` in main.rs),
+/// the same on every line; `parse_clients` does not read it.
+pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}\u{01}#{@attache_tui_content}";
 
 #[derive(Clone, Debug)]
 pub struct Session {

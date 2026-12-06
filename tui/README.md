@@ -96,6 +96,36 @@ Git tool runs
 `git_tool_command` from `~/.config/attache-tui.toml` when set, else
 lazygit — as this program's child, not a tmux window.
 
+## Split across two panes (prototype)
+
+For a program that has panes of its own (Rex, a terminal's splits), the TUI
+can run as two halves, one per pane:
+
+```sh
+attache-tui --rail-only       # the narrow pane: the rail, nothing else
+attache-tui --content-only    # the wide pane: the chat page or tmux, no rail
+```
+
+The two never talk to each other; tmux carries it. The content half writes
+the pid of its `tmux attach` into the global option `@attache_tui_content`,
+and the rail treats the client with that pid as its own, so a click is the
+same `select-window` / `switch-client -c` the whole TUI sends — and a window
+changed from the content half (tmux's own keys) moves the rail's highlight.
+The rail alone attaches no client (an invisible one would still count in
+tmux's window sizing); its control client starts at once.
+
+What this first version does not do: one pair per tmux server (a second
+`--content-only` takes the rail over); each half shows one host, the one
+`-L`/`-S`/`--host` names; and what the rail authors locally stays in the
+rail — Show Terminal / Show Chat from the rail's menu does not reach the
+content half (use `Ctrl-] t` or the page's Terminal button there). Clicking
+the rail leaves the keyboard in the rail's pane.
+
+Verified 2026-12-06 on two throwaway `-L` servers (tmux 3.6a), with the
+halves in two panes of the outer one: rail keys and a rail click moved the
+content client within a session and across sessions, and `switch-client`
+on the content client moved the rail's highlight.
+
 ## Settings
 
 `~/.config/attache-tui.toml` is the TUI's own file; nothing is read from the

@@ -315,6 +315,20 @@ impl HostState {
     }
 }
 
+/// One TUI, or half of one split across two panes of another program
+/// (Rex, a terminal's own splits): `--rail-only` in one, `--content-only`
+/// in the other. The two never talk to each other — tmux carries it: the
+/// content half writes the pid of its `tmux attach` into the global option
+/// `@attache_tui_content`, and the rail treats the client with that pid as
+/// its own, so every click is the same `select-window` / `switch-client -c`
+/// it always sends. One pair per tmux server.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Split {
+    Whole,
+    Rail,
+    Content,
+}
+
 pub struct App {
     /// The host in front, or — while `with_host` runs something for
     /// another one — that one.
@@ -396,6 +410,10 @@ pub struct App {
     /// A tooltip was drawn in this frame, and in the one before.
     tooltip_shown: bool,
     tip_was: bool,
+    split: Split,
+    /// The content half's client pid: for `Split::Rail` the one read from
+    /// `@attache_tui_content`, for `Split::Content` the one last written there.
+    paired: Option<u32>,
 }
 
 fn main() {
@@ -404,6 +422,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut server = Vec::new();
     let mut host = None;
+    let mut split = Split::Whole;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -415,14 +434,24 @@ fn main() {
                 server = vec![args[i].clone(), args[i + 1].clone()];
                 i += 2;
             }
+            "--rail-only" => {
+                split = Split::Rail;
+                i += 1;
+            }
+            "--content-only" => {
+                split = Split::Content;
+                i += 1;
+            }
             "-V" | "--version" => {
                 println!("attache-tui {VERSION}");
                 return;
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: attache-tui [-L socket-name | -S socket-path | --host name]\n\n\
-                     --host name   a [[host]] of ~/.config/attache-tui.toml, over ssh\n\n{}",
+                    "usage: attache-tui [-L socket-name | -S socket-path | --host name] [--rail-only | --content-only]\n\n\
+                     --host name      a [[host]] of ~/.config/attache-tui.toml, over ssh\n\
+                     --rail-only      only the rail; it drives the --content-only one beside it\n\
+                     --content-only   only the content half (chat page or tmux), no rail\n\n{}",
                     rail::KEYS_HELP
                 );
                 return;
@@ -437,7 +466,7 @@ fn main() {
         eprintln!("attache-tui: --host takes its tmux server from its [[host]] block, not from -L or -S");
         std::process::exit(2);
     }
-    match run(server, host, carried) {
+    match run(server, host, split, carried) {
         Ok(Exit::Quit(Some(message))) => println!("{message}"),
         Ok(Exit::Quit(None)) => {}
         Ok(Exit::Restart(carried)) => {
@@ -481,7 +510,7 @@ fn remote_tmux(name: &str, settings: &settings::Settings) -> Result<Tmux, String
     Ok(Tmux { bin: bin.into(), server: host.tmux_server.clone(), ssh: Some(ssh) })
 }
 
-fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carried>) -> Result<Exit, String> {
+fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<restart::Carried>) -> Result<Exit, String> {
     let settings = settings::load();
     let tmux = match &host {
         Some(name) => remote_tmux(name, &settings)?,
@@ -591,15 +620,36 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
     };
     // A test server (`-L`, `-S`) is shown alone: the hosts of the settings
     // file are real machines.
-    let others = if server.is_empty() || host.is_some() { hosts::other_hosts(&front_name, &settings) } else { Vec::new() };
+    // Split in two, each half shows one host: the pair is found through
+    // that host's tmux server.
+    let others = if split == Split::Whole && (server.is_empty() || host.is_some()) {
+        hosts::other_hosts(&front_name, &settings)
+    } else {
+        Vec::new()
+    };
     let side_width = (size.0 * 2 / 5).max(40);
     let content = compute_layout(size, true, 30, false, side_width).content;
     if outer.answered_colours {
         let bg = outer.background;
         overlay::set_ground(if outer.truecolor { Color::Rgb(bg.r, bg.g, bg.b) } else { Color::Indexed(embed::nearest_256(bg)) });
     }
-    let embedded = Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone())
-        .map_err(|e| format!("could not start tmux attach: {e}"))?;
+    // The rail alone attaches no client: an invisible one would still count
+    // in tmux's window sizing. A `sleep` stands in, so everything that
+    // expects a terminal there has one; nothing is drawn from it.
+    let embedded = match split {
+        Split::Rail => Embedded::spawn_program(
+            "/bin/sleep".into(),
+            vec!["2147483647".into()],
+            None,
+            content.width,
+            content.height,
+            cell_px,
+            1,
+            tx.clone(),
+        ),
+        _ => Embedded::spawn(&tmux, &first, content.width, content.height, cell_px, 1, tx.clone()),
+    }
+    .map_err(|e| format!("could not start tmux attach: {e}"))?;
 
     let remote_host = host.as_ref().and_then(|name| settings.hosts.iter().find(|h| &h.name == name).cloned());
     let mut order = vec![front_name.clone()];
@@ -631,7 +681,7 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         rail_pictures: Default::default(),
         icon_colours: Default::default(),
         usage: host::Usage::default(),
-        show_rail: true,
+        show_rail: split != Split::Content,
         rail_width: 34,
         side_open: false,
         side_width,
@@ -663,8 +713,10 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         restart: false,
         tooltip_shown: false,
         tip_was: false,
+        split,
+        paired: None,
     };
-    if let Some(cli) = usage_cli {
+    if let Some(cli) = usage_cli.filter(|_| split != Split::Content) {
         app.usage_child = cli.watch_usage(app.events.clone());
         let events = app.events.clone();
         app.refresher.start(&events);
@@ -685,6 +737,13 @@ fn run(server: Vec<String>, host: Option<String>, carried: Option<restart::Carri
         }
     }
     app.load_badges();
+    // The rail alone has no `tmux attach` whose first frame would start its
+    // control client (`on_term`). That ordering only keeps a control client
+    // from being the first in a session; this one reports the real colours
+    // (`refresh-client -r`), as the Mac app's do.
+    if split == Split::Rail {
+        app.start_control();
+    }
 
     if let Some(mut c) = carried {
         for name in app.host_names() {
@@ -858,6 +917,16 @@ impl App {
     }
 
     pub fn layout(&self) -> Layout {
+        if self.split == Split::Rail {
+            // The rail is the whole screen; the content rect sits just past
+            // its right edge, where nothing draws and no click lands.
+            let (w, h) = (self.size.0.max(1), self.size.1.max(1));
+            return Layout {
+                rail: Some(Rect { x: 0, y: 0, width: w, height: h }),
+                content: Rect { x: w, y: 0, width: 1, height: h },
+                side: None,
+            };
+        }
         compute_layout(self.size, self.show_rail, self.rail_width, self.side_open, self.side_width)
     }
 
@@ -1115,6 +1184,10 @@ impl App {
                     // title: tmux itself tells no client a title changed.
                     // Its notification reads the lists again, below.
                     control.send("refresh-client -B 'attache_names_rev::#{@attache_names_rev}'", Tag::Ignore);
+                    // The rail alone hears when its content half (re)starts.
+                    if self.split == Split::Rail {
+                        control.send("refresh-client -B 'attache_tui_content::#{@attache_tui_content}'", Tag::Ignore);
+                    }
                 }
                 self.h.control = Some(control);
                 self.h.reported_panes.clear();
@@ -1141,6 +1214,7 @@ impl App {
                     Tag::Titles => self.h.pane_titles = model::parse_titles(&lines),
                     Tag::Clients => {
                         self.h.clients = model::parse_clients(&lines);
+                        self.pair_from_clients(&lines);
                         if let Some(session) = self.current_session() {
                             self.h.last_session = Some(session);
                         }
@@ -1275,13 +1349,34 @@ impl App {
 
     // MARK: what is current
 
+    /// `Split`: the content half says which client is its own, the rail
+    /// reads it. The option is global, so every client line carries it.
+    fn pair_from_clients(&mut self, lines: &[String]) {
+        match self.split {
+            Split::Whole => {}
+            Split::Rail => {
+                self.paired = lines.first().and_then(|l| l.split(model::SEP).nth(3)).and_then(|p| p.trim().parse().ok());
+            }
+            Split::Content => {
+                let pid = self.embedded.client_pid();
+                if self.paired != Some(pid) && self.h.clients.iter().any(|c| c.pid == pid) {
+                    self.paired = Some(pid);
+                    self.command(format!("set-option -g @attache_tui_content {pid}"));
+                }
+            }
+        }
+    }
+
     pub fn own_client(&self) -> Option<&Client> {
         // This program's client is on the host in front only; a pid on
         // another machine can equal it by chance.
         if !self.in_front() {
             return None;
         }
-        let pid = self.embedded.client_pid();
+        let pid = match self.split {
+            Split::Rail => self.paired?,
+            _ => self.embedded.client_pid(),
+        };
         self.h.clients.iter().find(|c| c.pid == pid)
     }
 
@@ -1782,7 +1877,9 @@ impl App {
                 }
                 cursor = self.draw_side(buf, side, layout.side_body().unwrap());
             }
-            if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
+            if self.split == Split::Rail {
+                cursor = None;
+            } else if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
                 let at = self.draw_chat(buf, layout.content, &pane);
                 if self.focus == Focus::Tmux {
                     cursor = at;
