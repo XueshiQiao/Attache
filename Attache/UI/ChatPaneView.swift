@@ -539,6 +539,7 @@ final class ChatPaneView: NSView {
             : model.approval != nil || model.question != nil
             ? "Answer the question above"
             : "Message \(Self.kindName(agent?.kind))"
+        composer.suggestion = model.suggestion
 
         // The docks above are settled before the rows go in, so the height
         // the conversation gets is the one it will keep: done the other way

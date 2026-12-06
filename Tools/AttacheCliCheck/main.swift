@@ -66,6 +66,10 @@ MainActor.assumeIsolated {
     check(panel.panel == ["Usage", "Esc to exit"] && panel.panelFingerprint == "00000000000000ff", "a panel and its fingerprint")
     let working = ScreenReading(object(#"{"prompt":true,"activity":{"verb":"Pondering…","detail":"2m 4s"}}"#))
     check(working.activity == AgentActivity(verb: "Pondering…", detail: "2m 4s"), "the working line")
+    check(ScreenReading(object(#"{"prompt":true,"suggestion":"看到了"}"#)).suggestion == "看到了", "Claude's suggestion is read")
+    check(ScreenReading(object(#"{"prompt":true,"suggestion":"  "}"#)).suggestion == nil
+          && ScreenReading(object(#"{"prompt":true,"suggestion":null}"#)).suggestion == nil
+          && working.suggestion == nil, "a blank, null or missing suggestion is none")
     let plan = PlanStep.list(object(#"{"t":"plan","steps":[{"title":"Scaffold","status":"done"},{"title":"Ship","status":"in_progress"},{"title":"","status":"pending"},{"title":"Test"}]}"#))
     check(plan == [PlanStep(title: "Scaffold", status: "done"), PlanStep(title: "Ship", status: "in_progress"),
                    PlanStep(title: "Test", status: "pending")],

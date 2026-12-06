@@ -233,18 +233,24 @@ nonisolated struct ScreenReading: Equatable, Sendable {
     let panelFingerprint: String?
     let question: QuestionMenu?
     let activity: AgentActivity?
+    /// The next message Claude suggests, drawn faint in its own empty
+    /// input box (attache-cli 0.3.32, issue #47). Offered in our composer
+    /// only: taking it fills our field and sends Claude no key — a Tab in
+    /// Claude's box turns thinking on or off.
+    let suggestion: String?
 
     static let nothing = ScreenReading(prompt: false, approval: nil, panel: nil, panelFingerprint: nil,
                                        question: nil, activity: nil)
 
     init(prompt: Bool, approval: ApprovalMenu?, panel: [String]?, panelFingerprint: String?,
-         question: QuestionMenu?, activity: AgentActivity?) {
+         question: QuestionMenu?, activity: AgentActivity?, suggestion: String? = nil) {
         self.prompt = prompt
         self.approval = approval
         self.panel = panel
         self.panelFingerprint = panelFingerprint
         self.question = question
         self.activity = activity
+        self.suggestion = suggestion
     }
 
     init(_ o: [String: Any]) {
@@ -265,6 +271,9 @@ nonisolated struct ScreenReading: Equatable, Sendable {
         question = (o["question"] as? [String: Any]).flatMap(QuestionMenu.init)
         activity = (o["activity"] as? [String: Any]).flatMap { a in
             (a["verb"] as? String).map { AgentActivity(verb: $0, detail: a["detail"] as? String) }
+        }
+        suggestion = (o["suggestion"] as? String).flatMap {
+            $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0
         }
     }
 }

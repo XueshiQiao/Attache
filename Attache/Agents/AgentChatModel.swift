@@ -199,6 +199,10 @@ final class AgentChatModel {
         !paneGone && !agentExited && agent != nil && agent?.phase != .needsYou && panel == nil
     }
 
+    /// Claude's suggested next message, while its box is free to type in.
+    /// The composer shows it only while its own field is empty.
+    var suggestion: String? { canType && agent?.phase != .working ? screen.suggestion : nil }
+
     private func startWatch() {
         watch?.cancel()
         watchGeneration += 1

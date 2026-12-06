@@ -1600,9 +1600,15 @@ final class ChatComposer: NSView {
     private var hintCentre: NSLayoutConstraint?
     private var sendCentre: NSLayoutConstraint?
 
-    var placeholder: String {
-        get { hint.stringValue }
-        set { hint.stringValue = newValue }
+    var placeholder = "" {
+        didSet { if placeholder != oldValue { drawHint() } }
+    }
+
+    /// Claude's suggested next message (issue #47): drawn in the empty
+    /// field in place of the placeholder, and put into the field — only
+    /// the field, nothing goes to the agent — by Tab or →.
+    var suggestion: String? {
+        didSet { if suggestion != oldValue { drawHint() } }
     }
 
     var isEnabled = true {
@@ -1610,6 +1616,7 @@ final class ChatComposer: NSView {
             textView.isEditable = isEnabled
             send.isEnabled = isEnabled
             alphaValue = isEnabled ? 1 : 0.55
+            if isEnabled != oldValue { drawHint() }
         }
     }
 
@@ -1629,6 +1636,7 @@ final class ChatComposer: NSView {
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.onSubmit = { [weak self] in self?.submit() }
+        textView.onTakeSuggestion = { [weak self] in self?.takeSuggestion() ?? false }
         textView.onTextChange = { [weak self] in self?.textChanged() }
         scroll.documentView = textView
         scroll.hasVerticalScroller = true
@@ -1661,6 +1669,8 @@ final class ChatComposer: NSView {
             // Where the text view draws its first line: the field's inset,
             // the container inset and the line fragment padding.
             hint.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: Self.textInset + 5),
+            // A long suggestion is cut short, not drawn past the send button.
+            hint.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -Self.textInset),
             hintCentre,
             send.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6),
             sendCentre,
@@ -1687,11 +1697,39 @@ final class ChatComposer: NSView {
         textView.insertionPointColor = theme.text
         hint.font = .systemFont(ofSize: ChatRowViews.size)
         hint.textColor = theme.faintText
+        hint.lineBreakMode = .byTruncatingTail
+        drawHint()
         // A new text size is a new one-line height: the box, the hint and
         // the send button are placed by it.
         hintCentre?.constant = Self.minHeight / 2
         sendCentre?.constant = -Self.minHeight / 2
         textChanged()
+    }
+
+    private func drawHint() {
+        let theme = ChromeTheme.current
+        let size = ChatRowViews.size
+        guard let suggestion, isEnabled else {
+            hint.attributedStringValue = NSAttributedString(string: placeholder, attributes: [
+                .font: NSFont.systemFont(ofSize: size), .foregroundColor: theme.faintText,
+            ])
+            return
+        }
+        let italic = NSFontManager.shared.convert(.systemFont(ofSize: size), toHaveTrait: .italicFontMask)
+        let text = NSMutableAttributedString(string: suggestion, attributes: [
+            .font: italic, .foregroundColor: theme.faintText,
+        ])
+        text.append(NSAttributedString(string: "   Tab / → to use", attributes: [
+            .font: NSFont.systemFont(ofSize: size * 0.85), .foregroundColor: theme.faintText.withAlphaComponent(0.7),
+        ]))
+        hint.attributedStringValue = text
+    }
+
+    /// False when there is nothing to take, so the key does what it does.
+    private func takeSuggestion() -> Bool {
+        guard isEnabled, textView.string.isEmpty, let suggestion else { return false }
+        textView.insertText(suggestion, replacementRange: textView.selectedRange())
+        return true
     }
 
     private func textChanged() {
@@ -1795,6 +1833,8 @@ final class SendButton: NSView {
 final class ComposerTextView: NSTextView {
     var onSubmit: (() -> Void)?
     var onTextChange: (() -> Void)?
+    /// Tab or → in an empty field: true when a suggestion was taken.
+    var onTakeSuggestion: (() -> Bool)?
     /// Files or an image on the pasteboard: turned into text — paths on the
     /// agent's machine — by whoever knows which machine that is, and handed
     /// back to be inserted where the paste was.
@@ -1870,6 +1910,12 @@ final class ComposerTextView: NSTextView {
         if isReturn, event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
            !hasMarkedText() {
             onSubmit?()
+            return
+        }
+        // Tab (48) or → (124), bare, in an empty field with no composition.
+        if event.keyCode == 48 || event.keyCode == 124,
+           event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
+           string.isEmpty, !hasMarkedText(), onTakeSuggestion?() == true {
             return
         }
         super.keyDown(with: event)
