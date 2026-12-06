@@ -1,0 +1,7 @@
+⏺ attache-guard: hooks.json changed — reloaded (modules: hooks/register.ts unchanged; 3 hooks: prompt.submit, session.append, tool.call)
+                                                                                                                          new task? /clear to save 144.3k tokens · ✔ Update installed · /restart to apply
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 看到了
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ~/Code/example   main  |  Opus 5.5  ctx 14%                                                                                                                                                21:10
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent

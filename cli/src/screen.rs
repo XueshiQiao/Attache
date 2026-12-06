@@ -1098,6 +1098,54 @@ mod tests {
         assert_eq!(suggestion(&styled_box("\x1b[39m❯\u{a0}")), None);
     }
 
+    /// Real captures of the owner's Claude panes on 2026-12-06 (Claude Code
+    /// 2.1.329–2.1.333), the bottom seven rows of each, folder names
+    /// replaced. Each is read the way `watch.rs` reads a pane: the plain
+    /// capture decides whether to look, the styled one says what is there.
+    /// When Claude Code changes how it draws its box and this fails,
+    /// capture a pane showing a suggestion again and compare:
+    ///
+    /// ```text
+    /// tmux capture-pane -p -J    -t %N > suggestion-shown.plain.txt
+    /// tmux capture-pane -p -e -J -t %N > suggestion-shown.styled.txt
+    /// ```
+    fn read_like_watch(plain: &str, styled: &str) -> (bool, Option<String>) {
+        let (plain, styled) = (fixture(plain), fixture(styled));
+        assert_eq!(plain.len(), styled.len(), "the two captures are of one screen");
+        let looks = Reading::from_lines(&plain).may_suggest(&plain);
+        (looks, if looks { suggestion(&styled) } else { None })
+    }
+
+    #[test]
+    fn real_captures_claudes_suggestion_and_its_placeholder() {
+        let shown = read_like_watch(
+            include_str!("../tests/fixtures/suggestion-shown.plain.txt"),
+            include_str!("../tests/fixtures/suggestion-shown.styled.txt"),
+        );
+        assert_eq!(shown, (true, Some("看到了".to_string())));
+        // A fresh session's placeholder is faint too: looked at, not offered.
+        let placeholder = read_like_watch(
+            include_str!("../tests/fixtures/suggestion-try-placeholder.plain.txt"),
+            include_str!("../tests/fixtures/suggestion-try-placeholder.styled.txt"),
+        );
+        assert_eq!(placeholder, (true, None));
+        // An empty box costs no second capture at all.
+        let empty = read_like_watch(
+            include_str!("../tests/fixtures/suggestion-empty-box.plain.txt"),
+            include_str!("../tests/fixtures/suggestion-empty-box.styled.txt"),
+        );
+        assert_eq!(empty, (false, None));
+    }
+
+    /// What was typed is never offered, on the real screen: the same capture
+    /// with the faint switched off, as the box draws a person's own text.
+    #[test]
+    fn real_capture_with_the_text_typed_is_not_a_suggestion() {
+        let styled = include_str!("../tests/fixtures/suggestion-shown.styled.txt").replace("\x1b[2m看到了", "看到了");
+        let typed = read_like_watch(include_str!("../tests/fixtures/suggestion-shown.plain.txt"), &styled);
+        assert_eq!(typed, (true, None));
+    }
+
     #[test]
     fn a_box_of_two_rows_is_not_read() {
         let s = rows(&format!("{RULE}\n\x1b[39m❯\u{a0}\x1b[2mfirst\x1b[0m\n\x1b[2msecond\x1b[0m\n{RULE}\n"));
