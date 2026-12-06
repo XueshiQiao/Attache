@@ -195,6 +195,15 @@ such a process cannot read the keychain Claude keeps its sign-in in.
 Hovering the Usage heading, or a provider's row, says when each provider's
 numbers are from and who is refreshing them.
 
+The phone's usage needs a program in the Mac's desktop login, since
+attache-cli on the phone's SSH channel cannot read the keychain: it asks over
+`~/.local/state/attache/desktop.sock` for a refresh. The TUI answers there
+too (`desktop.rs`), with the Mac app's protocol, so the Mac app is not needed
+for it. Whoever listens first keeps the socket; a TUI that found it taken
+tries again each time its terminal gains the focus, so when the Mac app or
+the TUI that was answering quits, the next TUI looked at takes over. A TUI
+started over SSH does not listen.
+
 ## Pull requests and issues
 
 The PRs and Issues tabs list what `attache-cli github` reads (through

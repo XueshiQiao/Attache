@@ -307,9 +307,18 @@ here by counting the processes a quiet watch starts in a minute (kqueue
 requirement, 2026-11-30). It is a client of its own, not a viewer of the
 Mac app's work: it refreshes through AIUsageKit's Rust crate itself, in its
 own process, and nothing it says
-about usage may read as if the Mac app were needed. The one dependency
-left is that attache-cli, which it reads usage through, is installed by
-the Mac app.
+about usage may read as if the Mac app were needed. It installs
+attache-cli itself, on this machine and on every host (`tui/src/install.rs`).
+
+**The phone's usage needs a program in the Mac's desktop login, and the TUI
+is one.** attache-cli on the phone's SSH channel cannot read the keychain, so
+it asks over `~/.local/state/attache/desktop.sock` for a refresh
+(`usage.refresh`; the numbers travel through AIUsageKit's cache). The Mac
+app's `DesktopCallServer` and the TUI's `tui/src/desktop.rs` answer the same
+protocol; whichever is there first listens, the others leave the socket
+alone, and a TUI tries again each time its terminal gains the focus, so the
+next one looked at takes over when the listener quits. A TUI started over
+SSH never listens. The owner moved the lead to the TUI on 2026-12-06.
 
 Usage refreshing is the one stated exception, because nothing tells anyone
 the numbers moved: they move only by asking the providers. Every program

@@ -11,6 +11,7 @@ mod agents;
 mod chat;
 mod cluster;
 mod control;
+mod desktop;
 mod embed;
 mod github;
 mod host;
@@ -364,6 +365,9 @@ pub struct App {
 
     usage_child: Option<std::process::Child>,
     refresher: aiusage::Refresher,
+    /// The phone's `usage.refresh`, answered here when nobody else does
+    /// (`desktop.rs`); None when this TUI came in over SSH.
+    desktop: Option<desktop::Server>,
     /// Where the rail put its pictures this frame, gathered while drawing
     /// (which borrows the app immutably) and placed after it.
     rail_pictures: std::cell::RefCell<Vec<chat::images::Placement>>,
@@ -678,6 +682,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         next_generation: 1,
         usage_child: None,
         refresher: aiusage::Refresher::new(),
+        desktop: None,
         rail_pictures: Default::default(),
         icon_colours: Default::default(),
         usage: host::Usage::default(),
@@ -716,6 +721,10 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         split,
         paired: None,
     };
+    if app.refresher.off().is_none() {
+        app.desktop = desktop::Server::for_this_machine();
+        app.listen_for_desktop_calls();
+    }
     if let Some(cli) = usage_cli.filter(|_| split != Split::Content) {
         app.usage_child = cli.watch_usage(app.events.clone());
         let events = app.events.clone();
@@ -1439,6 +1448,9 @@ impl App {
             }
             Event::FocusGained | Event::FocusLost => {
                 let gained = matches!(event, Event::FocusGained);
+                if gained {
+                    self.listen_for_desktop_calls();
+                }
                 let events = self.events.clone();
                 self.refresher.focus(gained, &events);
                 let which = self.focus;
@@ -1448,6 +1460,15 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Take over answering the phone's `usage.refresh` if nobody answers it:
+    /// at start and on every focus gained, never on a timer (`desktop.rs`).
+    fn listen_for_desktop_calls(&mut self) {
+        let Some(server) = self.desktop.as_mut() else { return };
+        if let Err(why) = server.try_start() {
+            self.status = Some((format!("usage for the phone: {why}"), true));
         }
     }
 
