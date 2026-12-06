@@ -259,6 +259,14 @@ pub struct HostChat {
     /// The streams this host's pages and watch read, by id.
     pub streams: HashMap<u64, Owner>,
     seen: HashSet<(String, i64)>,
+    /// This host's page in front, whose pane is watched: None on every host
+    /// not in front. Kept per host, never once for the whole program —
+    /// `sync_chat` runs for each host in turn, and one shared value was set
+    /// to the front host's pane and back to None by the next host on every
+    /// frame, so each frame killed one `agents --watch --pane` and started
+    /// another, whose first line asked for the next frame (2026-12-06: a
+    /// second host was enough; ~8192 children in minutes).
+    pub shown: Option<String>,
 }
 
 /// What is on the screen, whichever host it came from.
@@ -274,8 +282,6 @@ pub struct Chat {
     /// ones (kitty and iTerm2; half-blocks are drawn into the frame).
     pub want_images: Vec<(String, images::Source)>,
     pub placements: Vec<images::Placement>,
-    /// The page drawn in the last frame.
-    pub shown: Option<String>,
     /// The last frame drew a turn's running clock, which moves each
     /// second; and whether a one-second wake is already on its way.
     pub tick: bool,
@@ -320,7 +326,7 @@ impl App {
                 }
             }
             Later::Watch { pane, generation } => {
-                let wanted = self.chat.shown.as_deref() == Some(pane.as_str());
+                let wanted = self.h.chat.shown.as_deref() == Some(pane.as_str());
                 if let Some(page) = self.h.chat.pages.get(&pane) {
                     if page.watch_generation == generation && page.watch.is_none() && wanted {
                         self.start_watch(&pane);
@@ -463,14 +469,14 @@ impl App {
                 }
             }
         }
-        if shown != self.chat.shown {
-            if let Some(old) = self.chat.shown.take() {
+        if shown != self.h.chat.shown {
+            if let Some(old) = self.h.chat.shown.take() {
                 if let Some(page) = self.h.chat.pages.get_mut(&old) {
                     page.watch_generation += 1;
                     page.watch = None;
                 }
             }
-            self.chat.shown = shown.clone();
+            self.h.chat.shown = shown.clone();
             if let Some(pane) = &shown {
                 self.start_watch(pane);
             }
@@ -478,7 +484,7 @@ impl App {
         // Pages whose agent is gone from the host go too, and the oldest
         // beyond the few kept.
         let alive: HashSet<&str> = self.h.chat.agents.iter().map(|a| a.pane.as_str()).collect();
-        let shown_ref = self.chat.shown.clone();
+        let shown_ref = self.h.chat.shown.clone();
         let mut drop: Vec<String> =
             self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && Some(*p) != shown_ref.as_ref()).cloned().collect();
         while self.h.chat.recent.len() > KEEP {

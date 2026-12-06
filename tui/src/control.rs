@@ -7,8 +7,8 @@
 //! afterwards — the later form can deadlock the client's stdout (AGENTS.md).
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
@@ -38,11 +38,16 @@ pub enum ControlEvent {
 }
 
 pub struct Control {
-    child: Child,
+    /// None only on the way out (`Drop`).
+    child: Option<Child>,
+    /// The child's pid, kept for `pid()` once `child` is gone.
+    child_pid: u32,
     /// The far side's tmux, as it announced itself before the protocol
     /// (`remote::Announce::Line`); 0 on this machine.
     remote_pid: Arc<AtomicU32>,
-    stdin: ChildStdin,
+    /// Commands, written by a thread of their own: over ssh the far end is
+    /// the network, and a full pipe held the main thread until it drained.
+    stdin: crate::offmain::Queue,
     pending: VecDeque<Tag>,
     pub generation: u64,
 }
@@ -69,14 +74,16 @@ impl Control {
         let remote_pid = Arc::new(AtomicU32::new(0));
         let found = remote_pid.clone();
         std::thread::spawn(move || read_loop(stdout, generation, decode_octal, events, found));
-        Ok(Control { child, stdin, remote_pid, pending: VecDeque::new(), generation })
+        let child_pid = child.id();
+        let stdin = crate::offmain::Queue::for_writer(stdin);
+        Ok(Control { child: Some(child), child_pid, stdin, remote_pid, pending: VecDeque::new(), generation })
     }
 
     /// The client's `#{client_pid}`: the tmux process, here or on the far
     /// side.
     pub fn pid(&self) -> u32 {
         match self.remote_pid.load(Ordering::Acquire) {
-            0 => self.child.id(),
+            0 => self.child_pid,
             remote => remote,
         }
     }
@@ -84,7 +91,7 @@ impl Control {
     pub fn send(&mut self, command: &str, tag: Tag) {
         let mut line = command.replace('\n', " ");
         line.push('\n');
-        if self.stdin.write_all(line.as_bytes()).is_ok() && self.stdin.flush().is_ok() {
+        if self.stdin.send(line.into_bytes()) {
             self.pending.push_back(tag);
         }
     }
@@ -104,8 +111,9 @@ impl Drop for Control {
     fn drop(&mut self) {
         // Our own child, by its handle: closing stdin ends a control client,
         // the kill is for one that is wedged.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = self.child.take() {
+            crate::offmain::reap(child);
+        }
     }
 }
 

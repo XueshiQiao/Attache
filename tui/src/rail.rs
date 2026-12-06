@@ -532,7 +532,7 @@ impl App {
     /// What the pointer is resting on, spelled out: a usage row's every
     /// window and when it resets.
     pub fn tooltip_at(&self, at: Position, layout: &Layout) -> Vec<(String, Style)> {
-        if layout.content.contains(at) && self.chat.shown.is_some() {
+        if layout.content.contains(at) && self.h.chat.shown.is_some() {
             return self.chat_tooltip(at);
         }
         if layout.side.is_some_and(|s| s.contains(at)) && self.side.tool != Tool::Git {
@@ -1357,11 +1357,26 @@ impl App {
     pub fn after_lists_changed(&mut self) {
         // Read from this machine's disk, so only for this machine's windows:
         // the same path on another host could name a different repository.
-        self.h.repos = if self.h.tmux.is_remote() {
-            Default::default()
+        if self.h.tmux.is_remote() {
+            self.h.repos = Default::default();
         } else {
-            self.h.windows.iter().filter_map(|w| Some((w.id.clone(), repo_of(&w.path)?))).collect()
-        };
+            // Read on a thread — a folder on a network volume can hold a
+            // `stat` for as long as it likes — and kept only if no later
+            // read was asked for meanwhile.
+            self.h.repos_asked += 1;
+            let (asked, host) = (self.h.repos_asked, self.h.name.clone());
+            let paths: Vec<(String, String)> = self.h.windows.iter().map(|w| (w.id.clone(), w.path.clone())).collect();
+            self.off_main(
+                move || paths.into_iter().filter_map(|(id, path)| Some((id, repo_of(&path)?))).collect(),
+                move |app, repos| {
+                    app.with_host(&host, |a| {
+                        if a.h.repos_asked == asked {
+                            a.h.repos = repos;
+                        }
+                    });
+                },
+            );
+        }
         let existing: std::collections::HashSet<String> = self.h.windows.iter().map(|w| w.id.clone()).collect();
         self.h.hidden.retain(|id| existing.contains(id));
         let current = self.current_window().map(|w| w.id.clone());

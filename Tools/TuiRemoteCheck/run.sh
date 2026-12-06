@@ -190,6 +190,11 @@ master=$(pgrep -f "$RUN/ssh_config.*ControlPersist=10m.*-- t$" | head -1)
 kill -USR1 "$pid"; sleep 6
 kill -0 "$pid" 2>/dev/null && kill -0 "$master" 2>/dev/null && pass "a restart keeps the process and the ssh master" || fail "a restart keeps the process and the ssh master"
 [ "$(clients | wc -l | tr -d ' ')" = 2 ] && pass "both clients come back after the restart" || fail "both clients after the restart ($(clients | tr '\n' ' '))"
+# The old image's children are reaped before the exec (`offmain::settle`):
+# a reaper thread does not survive it, and the new image has no handle on
+# a child it never made (Frank's review, 2026-12-06: 6, 1 and 1 zombies).
+zombies=$(ps -o stat=,ppid= -A | awk -v p="$pid" '$2==p && $1 ~ /^Z/' | wc -l | tr -d ' ')
+[ "$zombies" = 0 ] && pass "the restart leaves no zombie child" || fail "the restart leaves $zombies zombie children"
 
 # Past a host's last window Ctrl-] n goes on to the next host's first:
 # the terminal moves to this machine, testhost keeps its control client.

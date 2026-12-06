@@ -1335,6 +1335,34 @@ one of them presents as "the code is obviously correct and yet".
   was bounded, and would stop being bounded the moment issue #4 adds a retry.
   Found by an independent review, not by the check: the leak predates
   `readUntilEOF` and the CPU work did not touch it.
+- **alacritty_terminal's pty installs a SIGCHLD handler that can freeze the
+  whole TUI, so the TUI makes its own ptys (`tui/src/pty.rs`).** Each
+  `alacritty_terminal::tty::new` registers a signal-hook handler that writes
+  a byte into a socket pair on every SIGCHLD, for alacritty's event loop to
+  read. The TUI reads its ptys with a loop of its own, so nothing read it;
+  at 8192 bytes it was full, and the next handler blocked in `send` on the
+  thread it had interrupted — `MSG_DONTWAIT` does not prevent that on macOS
+  for a stream socket whose sending end is blocking (Frank's experiment,
+  2026-12-06; only `O_NONBLOCK` does). It landed on the main thread and the
+  TUI froze for good (sampled: `Child::wait` → `_sigtramp` → signal-hook →
+  `__sendto`; `Recv-Q 8192`). A handler can stop the main thread anywhere,
+  so "the main thread waits on nothing" (`tui/src/offmain.rs`, `~/AGENTS.md`
+  §12) would not have prevented it; only having no such handler does — at
+  the ordinary rate of child exits the old code would have filled it in
+  about four days. Reading the socket down was tried and dropped: alacritty's
+  reader also reaps the child, and its `Drop` then sends SIGHUP to a pid
+  that may be someone else's by then. `pty::tests::no_sigchld_handler_is_installed`
+  fails when alacritty's pty is put back (checked by mutation).
+  What filled it in minutes was a second bug: one "page shown" value for the
+  whole program, which `sync_chat` set to the front host's pane and the next
+  host set back to None on every frame, so each frame killed one
+  `agents --watch --pane` and started another whose first line asked for the
+  next frame. Any second `[[host]]` was enough. It is per host now
+  (`HostChat::shown`). Measured after, on the owner's TUI with a remote host
+  connected and a chat page open: 0 new children in 30 s of steady state.
+  A restart settles its reaper threads before the exec (`offmain::settle`),
+  or their children stay zombies of the new image; `TuiRemoteCheck` asserts
+  none are left, and fails with the settle removed.
 - **`capture-pane` returns one line per row including blanks.** Painting all of
   them parks the cursor on the bottom row, so a prompt redrawn after SIGWINCH
   lands at the bottom of an empty screen. Trim trailing blanks.

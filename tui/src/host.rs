@@ -59,14 +59,17 @@ const AGENT_MARKS: [&str; 7] =
 /// dropped `Stream` ends the child even if the kill were missed.
 pub struct Stream {
     pub id: u64,
-    child: std::process::Child,
+    /// None only on the way out (`Drop`).
+    child: Option<std::process::Child>,
     _stdin: Option<std::process::ChildStdin>,
 }
 
 impl Drop for Stream {
+    /// Killed here, reaped on a thread: the main thread waits on nothing.
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = self.child.take() {
+            crate::offmain::reap(child);
+        }
     }
 }
 
@@ -153,7 +156,7 @@ impl Cli {
             }
             let _ = events.send(AppEvent::Stream(id, None));
         });
-        Some(Stream { id, child, _stdin: stdin })
+        Some(Stream { id, child: Some(child), _stdin: stdin })
     }
 
     /// Run one command on a thread of its own and hand back its output

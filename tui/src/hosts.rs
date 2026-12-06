@@ -146,7 +146,21 @@ impl App {
         }
         let Some(config) = self.host_ref(name).and_then(|h| h.config.clone()) else { return };
         let ssh = remote::Ssh::for_host(&config);
-        if ssh.master_alive() {
+        // Connecting from the click on, so a second click while the check
+        // runs does not start a second one.
+        self.with_host(name, |app| app.h.link = Link::Connecting);
+        // `ssh -O check` on a thread: the main thread waits on nothing.
+        let (name, check) = (name.to_string(), ssh.clone());
+        self.off_main(move || check.master_alive(), move |app, alive| app.open_signin(&name, ssh, alive));
+    }
+
+    fn open_signin(&mut self, name: &str, ssh: remote::Ssh, alive: bool) {
+        if self.signin.is_some() {
+            let why = "another host is signing in; click again once it is done".to_string();
+            self.with_host(name, |app| app.h.link = Link::Down(why));
+            return;
+        }
+        if alive {
             return self.connect_in_background(name);
         }
         let mut argv = match ssh.master_argv() {
@@ -192,7 +206,19 @@ impl App {
         self.embedded = parked;
         self.cursor_style = None;
         self.relayout();
-        let alive = self.host_ref(&name).and_then(|h| h.tmux.ssh.clone()).is_some_and(|s| s.master_alive());
+        if std::mem::take(&mut self.parked_exited) {
+            self.on_attach_exit();
+        }
+        let Some(ssh) = self.host_ref(&name).and_then(|h| h.tmux.ssh.clone()) else {
+            let why = said.unwrap_or_else(|| "ssh ended without connecting".into());
+            self.with_host(&name, |app| app.h.link = Link::Down(why));
+            return;
+        };
+        self.off_main(move || ssh.master_alive(), move |app, alive| app.signin_ended(&name, said, alive));
+    }
+
+    fn signin_ended(&mut self, name: &str, said: Option<String>, alive: bool) {
+        let name = name.to_string();
         if alive {
             self.status = None;
             self.connect_in_background(&name);
@@ -274,7 +300,6 @@ impl App {
         self.h.last_session = Some(session.to_string());
         self.h.refresh_wanted = true;
         self.cursor_style = None;
-        self.chat.shown = None;
         // What the tool showed was the other host's.
         self.github = crate::github::GitHub::default();
         if self.side_open {

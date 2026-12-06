@@ -19,6 +19,8 @@ mod hosts;
 mod input;
 mod install;
 mod model;
+mod offmain;
+mod pty;
 mod outer;
 mod overlay;
 mod rail;
@@ -77,6 +79,9 @@ pub enum AppEvent {
     Tick,
     /// Time to redraw the rail's ages ("2m" → "3m").
     RailTick,
+    /// Work that could wait, done on a thread (`App::off_main`), and what
+    /// to do with its answer back on the main thread.
+    Then(Box<dyn FnOnce(&mut App) + Send>),
 }
 
 /// How `run` ended.
@@ -257,6 +262,8 @@ pub struct HostState {
     /// from the HEAD file when the lists are read again: a file read, no
     /// `git` process.
     pub repos: std::collections::HashMap<String, rail::Repo>,
+    /// Which read of `repos` is the latest (`after_lists_changed`).
+    pub repos_asked: u64,
 
     /// Authored here and nowhere else — tmux has no opinion about either:
     /// which sessions are folded and which windows are hidden from the rail.
@@ -297,6 +304,7 @@ impl HostState {
             projects: Vec::new(),
             icons: Vec::new(),
             repos: HashMap::new(),
+            repos_asked: 0,
             collapsed: HashSet::new(),
             hidden: HashSet::new(),
             hiding_active: None,
@@ -415,6 +423,8 @@ pub struct App {
     tooltip_shown: bool,
     tip_was: bool,
     split: Split,
+    /// The `tmux attach` set aside during a sign-in ended meanwhile.
+    parked_exited: bool,
     /// The content half's client pid: for `Split::Rail` the one read from
     /// `@attache_tui_content`, for `Split::Content` the one last written there.
     paired: Option<u32>,
@@ -470,7 +480,12 @@ fn main() {
         eprintln!("attache-tui: --host takes its tmux server from its [[host]] block, not from -L or -S");
         std::process::exit(2);
     }
-    match run(server, host, split, carried) {
+    let result = run(server, host, split, carried);
+    // The screen is given back by now. A thread does not survive `exec`, so
+    // a child its reaper has not waited for yet would stay a zombie of the
+    // new program: give them a bounded moment (hang-up grace included).
+    offmain::settle(std::time::Duration::from_secs(3));
+    match result {
         Ok(Exit::Quit(Some(message))) => println!("{message}"),
         Ok(Exit::Quit(None)) => {}
         Ok(Exit::Restart(carried)) => {
@@ -559,6 +574,30 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         return Err(format!("tmux gave an unexpected session id {first:?}"));
     }
 
+    // Everything that asks tmux or ssh before the screen is taken over:
+    // stuck here it is a terminal still showing what it said, and Ctrl-C
+    // still ends it (Frank's review, 2026-12-06).
+    // Usage is the account's, not a host's: always read on this machine.
+    let front_name = host.clone().unwrap_or_else(|| "local".into());
+    let usage_cli = host::locate_cli().map(|path| host::Cli { path, socket: None, ssh: None, host: "local".into() });
+    let cli = match &tmux.ssh {
+        None => host::locate_cli().map(|path| host::Cli { path, socket, ssh: None, host: front_name.clone() }),
+        Some(ssh) => ssh.script(&format!("[ -x {} ]", remote::quote(host::REMOTE_PATH))).ok().map(|_| host::Cli {
+            path: host::REMOTE_PATH.into(),
+            socket,
+            ssh: Some(ssh.clone()),
+            host: front_name.clone(),
+        }),
+    };
+    // A test server (`-L`, `-S`) is shown alone: the hosts of the settings
+    // file are real machines.
+    // Split in two, each half shows one host: the pair is found through
+    // that host's tmux server.
+    let others = if split == Split::Whole && (server.is_empty() || host.is_some()) {
+        hosts::other_hosts(&front_name, &settings)
+    } else {
+        Vec::new()
+    };
     terminal::enable_raw_mode().map_err(|e| e.to_string())?;
     let outer = outer::probe();
     // Autowrap off for as long as this program draws. With it on, a
@@ -610,27 +649,6 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         // terminal's own answer to `CSI 16 t` then says how big a cell is.
         .or(outer.cell_px)
         .unwrap_or((0, 0));
-    // Usage is the account's, not a host's: always read on this machine.
-    let front_name = host.clone().unwrap_or_else(|| "local".into());
-    let usage_cli = host::locate_cli().map(|path| host::Cli { path, socket: None, ssh: None, host: "local".into() });
-    let cli = match &tmux.ssh {
-        None => host::locate_cli().map(|path| host::Cli { path, socket, ssh: None, host: front_name.clone() }),
-        Some(ssh) => ssh.script(&format!("[ -x {} ]", remote::quote(host::REMOTE_PATH))).ok().map(|_| host::Cli {
-            path: host::REMOTE_PATH.into(),
-            socket,
-            ssh: Some(ssh.clone()),
-            host: front_name.clone(),
-        }),
-    };
-    // A test server (`-L`, `-S`) is shown alone: the hosts of the settings
-    // file are real machines.
-    // Split in two, each half shows one host: the pair is found through
-    // that host's tmux server.
-    let others = if split == Split::Whole && (server.is_empty() || host.is_some()) {
-        hosts::other_hosts(&front_name, &settings)
-    } else {
-        Vec::new()
-    };
     let side_width = (size.0 * 2 / 5).max(40);
     let content = compute_layout(size, true, 30, false, side_width).content;
     if outer.answered_colours {
@@ -719,9 +737,14 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         tooltip_shown: false,
         tip_was: false,
         split,
+        parked_exited: false,
         paired: None,
     };
-    if app.refresher.off().is_none() {
+    // macOS only: the keychain the phone cannot reach is the Mac's, and
+    // there a `connect` to a listener that is not accepting is refused at
+    // once rather than waited on (Frank measured it, 2026-12-06), which is
+    // what lets `try_start` run on the main thread.
+    if cfg!(target_os = "macos") && app.refresher.off().is_none() {
         app.desktop = desktop::Server::for_this_machine();
         app.listen_for_desktop_calls();
     }
@@ -804,9 +827,8 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     app.chat.images.clear(&mut out);
     let _ = std::io::stdout().write_all(&out);
     app.chat = chat::Chat::default();
-    if let Some(mut child) = app.usage_child.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Some(child) = app.usage_child.take() {
+        offmain::reap(child);
     }
     let _ = execute!(
         std::io::stdout(),
@@ -835,7 +857,8 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     }
     // `app` is dropped on the way out, and with it every child: the `tmux
     // attach` pty is hung up, the control client and the attache-cli streams
-    // are killed — all before `main` can exec the new binary.
+    // are killed. Each is reaped on a thread; `main` settles them before it
+    // returns or execs the new binary.
     result.map(|message| match carry {
         Some(c) => Exit::Restart(c),
         None => Exit::Quit(message),
@@ -996,6 +1019,12 @@ impl App {
                     self.on_term(Focus::Tmux, event);
                 } else if self.side.term.as_ref().is_some_and(|t| t.generation == generation) {
                     self.on_term(Focus::Side, event);
+                } else if self.signin.as_ref().is_some_and(|(_, parked)| parked.generation == generation)
+                    && matches!(event, TermEvent::ChildExit(_) | TermEvent::Exit)
+                {
+                    // The terminal set aside while ssh signs in ended: dealt
+                    // with once it is back (`finish_signin`).
+                    self.parked_exited = true;
                 }
             }
             AppEvent::Control(generation, event) => {
@@ -1012,6 +1041,7 @@ impl App {
             AppEvent::Usage(line) => self.usage.apply(&line),
             AppEvent::Tick => self.chat.tick_armed = false,
             AppEvent::RailTick => self.rail_tick_armed = false,
+            AppEvent::Then(then) => then(self),
             AppEvent::AiUsage(event) => {
                 let events = self.events.clone();
                 self.refresher.on_event(event, &events);
@@ -1119,14 +1149,56 @@ impl App {
         if self.signin.is_some() {
             return self.finish_signin();
         }
+        // Which sessions are left is asked on a thread — over ssh it is the
+        // network — and only acted on if nothing replaced this terminal
+        // or moved the front meanwhile.
+        let tmux = self.h.tmux.clone();
+        let (generation, front) = (self.embedded.generation, self.front.clone());
+        self.off_main(
+            move || {
+                tmux.run(&["list-sessions", "-F", "#{session_id}"])
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_string)
+                    .collect::<Vec<String>>()
+            },
+            move |app, alive| {
+                if app.status.as_ref().is_some_and(|(s, _)| s.starts_with("tmux ended; asking ")) {
+                    app.status = None;
+                }
+                if app.front != front || app.quit.is_some() {
+                    return;
+                }
+                if app.embedded.generation == generation {
+                    app.after_attach_exit(alive);
+                } else if app.signin.as_ref().is_some_and(|(_, parked)| parked.generation == generation) {
+                    // Set aside for a sign-in meanwhile: asked again once
+                    // it is back.
+                    app.parked_exited = true;
+                }
+            },
+        );
+        if self.h.tmux.is_remote() {
+            self.status = Some((format!("tmux ended; asking {} which sessions are left…", self.h.name), false));
+        }
+    }
+
+    /// Runs `work` on a thread of its own and `then` with its answer on the
+    /// main thread, which waits on nothing (`offmain.rs`).
+    pub fn off_main<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut App, T) + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let answer = work();
+            let _ = events.send(AppEvent::Then(Box::new(move |app: &mut App| then(app, answer))));
+        });
+    }
+
+    fn after_attach_exit(&mut self, alive: Vec<String>) {
         let current = self.current_session().or_else(|| self.h.last_session.clone());
-        let alive: Vec<String> = self
-            .h.tmux
-            .run(&["list-sessions", "-F", "#{session_id}"])
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect();
         let session_gone = current.as_ref().is_some_and(|c| !alive.contains(c));
         match alive.first() {
             Some(next) if session_gone && tmux::is_id(next, '$') => {
@@ -1163,10 +1235,16 @@ impl App {
             if let Ok(mut child) =
                 std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn()
             {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(text.as_bytes());
-                }
-                std::thread::spawn(move || child.wait());
+                // Written and waited for on a thread: the main thread waits
+                // on nothing (`offmain.rs`).
+                let stdin = child.stdin.take();
+                let text = text.to_string();
+                std::thread::spawn(move || {
+                    if let Some(mut stdin) = stdin {
+                        let _ = stdin.write_all(text.as_bytes());
+                    }
+                    let _ = child.wait();
+                });
             }
         }
     }

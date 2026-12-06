@@ -6,7 +6,6 @@
 //! content half's size, so every "row 1, column 1" it sends lands in the
 //! emulator's grid and never on the rail.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -15,18 +14,18 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event, EventListener, OnResize, WindowSize};
+use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{self, Term, TermMode};
-use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as AColor, CursorShape, NamedColor, Processor, Rgb, StdSyncHandler};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier};
 
 use crate::AppEvent;
+use crate::pty::Pty;
 use crate::cluster::{ClusterState, Clustering};
 use crate::tmux::Tmux;
 
@@ -67,9 +66,13 @@ impl Dimensions for TermSize {
 pub struct Embedded {
     pub term: Arc<FairMutex<Term<Proxy>>>,
     /// Kept for resizing, and because dropping it hangs up `tmux attach`
-    /// (SIGHUP to its pid) — the tmux session itself is untouched.
-    pty: tty::Pty,
-    writer: File,
+    /// (SIGHUP by its handle, reaped on a thread: `pty.rs`) — the tmux
+    /// session itself is untouched.
+    pty: Pty,
+    /// The keyboard's bytes, written by a thread of their own: over ssh the
+    /// pty's reader is the network, and a write into a full pty waited on
+    /// the main thread until it drained.
+    writer: crate::offmain::Queue,
     /// Set by the reader when it sends a wakeup, cleared when a frame is
     /// drawn: a burst of output is one wakeup in the queue, not thousands.
     pub wake_pending: Arc<AtomicBool>,
@@ -115,22 +118,19 @@ impl Embedded {
         events: Sender<AppEvent>,
     ) -> std::io::Result<Embedded> {
         let proxy = Proxy { tx: events, generation };
-        let mut env = HashMap::new();
         // What the emulator actually is. tmux picks its output from this.
-        env.insert("TERM".to_string(), "xterm-256color".to_string());
-        env.insert("COLORTERM".to_string(), "truecolor".to_string());
+        let env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
         let over_ssh = program == crate::remote::SSH;
-        let shell = tty::Shell::new(program, args);
-        let options = tty::Options { shell: Some(shell), working_directory: cwd, drain_on_exit: false, env };
-        let pty = tty::new(&options, window_size(cols, lines, cell), 0)?;
-        let pid = pty.child().id();
+        let pty = Pty::spawn(&program, &args, cwd, &env, crate::pty::winsize(cols, lines, cell))?;
+        let pid = pty.pid();
 
         // tmux keeps the scrollback; the emulator only ever needs the screen.
         let config = term::Config { scrolling_history: 0, ..Default::default() };
         let size = TermSize { cols: cols as usize, lines: lines as usize };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, proxy.clone())));
         let reader = pty.file().try_clone()?;
-        let writer = pty.file().try_clone()?;
+        let mut file = pty.file().try_clone()?;
+        let writer = crate::offmain::Queue::new(move |bytes| write_all_nonblocking(&mut file, bytes));
         let wake_pending = Arc::new(AtomicBool::new(false));
         // Our own read loop rather than alacritty's EventLoop, because the
         // bytes have to pass through `Clustering` on the way to the emulator.
@@ -141,22 +141,11 @@ impl Embedded {
         Ok(Embedded { term, pty, writer, wake_pending, pid, remote_pid, generation, cols, lines })
     }
 
-    /// The pty is non-blocking (alacritty sets it so), so a full buffer is
-    /// waited out rather than dropped: these bytes are someone's keystrokes.
+    /// Queued, never written here (`writer`).
     pub fn write(&mut self, bytes: Vec<u8>) {
-        let mut rest = &bytes[..];
-        while !rest.is_empty() {
-            match self.writer.write(rest) {
-                Ok(0) => return,
-                Ok(n) => rest = &rest[n..],
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait(self.writer.as_raw_fd(), libc::POLLOUT, -1);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return,
-            }
-        }
+        self.writer.send(bytes);
     }
+
 
     pub fn resize(&mut self, cols: u16, lines: u16, cell: (u16, u16)) {
         if cols == self.cols && lines == self.lines {
@@ -165,7 +154,7 @@ impl Embedded {
         self.cols = cols;
         self.lines = lines;
         self.term.lock().resize(TermSize { cols: cols as usize, lines: lines as usize });
-        self.pty.on_resize(window_size(cols, lines, cell));
+        self.pty.resize(crate::pty::winsize(cols, lines, cell));
     }
 
     pub fn mode(&self) -> TermMode {
@@ -194,6 +183,25 @@ impl Embedded {
         }
     }
 
+}
+
+/// The pty is non-blocking (alacritty sets it so), so a full buffer is
+/// waited out rather than dropped: these bytes are someone's keystrokes.
+/// Runs on the writer's own thread.
+fn write_all_nonblocking(file: &mut File, bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match file.write(rest) {
+            Ok(0) => return false,
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                wait(file.as_raw_fd(), libc::POLLOUT, -1);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn wait(fd: i32, events: i16, timeout_ms: i32) -> bool {
@@ -278,10 +286,6 @@ fn notify(wake: &AtomicBool, proxy: &Proxy) {
     if !wake.swap(true, Ordering::AcqRel) {
         proxy.send_event(Event::Wakeup);
     }
-}
-
-fn window_size(cols: u16, lines: u16, cell: (u16, u16)) -> WindowSize {
-    WindowSize { num_cols: cols, num_lines: lines, cell_width: cell.0, cell_height: cell.1 }
 }
 
 /// Copy the emulator's screen into `area` of the frame. Returns where the

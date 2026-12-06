@@ -130,6 +130,9 @@ impl Ssh {
         // finds no master fails, and the person is asked once, by the
         // connection that makes it.
         out.extend(["-o".into(), "ControlMaster=no".into(), "-o".into(), "BatchMode=yes".into()]);
+        // With no master these connect by themselves, and a host that went
+        // away would hold each for the system's TCP timeout (over a minute).
+        out.extend(["-o".into(), "ConnectTimeout=10".into()]);
         out.push(if pty { "-tt".into() } else { "-T".into() });
         out.extend(["--".into(), self.dest.clone(), remote.to_string()]);
         out
@@ -180,7 +183,11 @@ impl Ssh {
     pub fn master_exit(&self) {
         let mut args = self.options();
         args.extend(["-O".into(), "exit".into(), "--".into(), self.dest.clone()]);
-        let _ = Command::new(SSH).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        // Waited for on a thread; `offmain::settle` gives it a bounded
+        // moment before the process ends.
+        if let Ok(child) = Command::new(SSH).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            crate::offmain::wait_for(child);
+        }
     }
 
     /// A short `sh` script run as it is (not quoted word by word): for the
