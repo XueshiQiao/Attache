@@ -2,7 +2,7 @@
 //! client may act on, read from `capture-pane`.
 //!
 //! ```text
-//! {"pane","kind","prompt":<bool>,"approval":{…}|null,"panel":[…]|null,"activity":{…}|null}
+//! {"pane","kind","prompt":<bool>,"approval":{…}|null,"panel":[…]|null,"activity":{…}|null,"suggestion":"…"|null}
 //! ```
 //!
 //! These readers decide which keys reach an agent, and a key in the wrong
@@ -58,6 +58,12 @@ pub fn capture(pane: &str) -> Vec<String> {
     tmux::lines(&["capture-pane", "-p", "-J", "-t", pane, "-S", HISTORY])
 }
 
+/// The same with its styles (`-e`): only for `suggestion`, and only when the
+/// plain screen could be showing one (`Reading::may_suggest`).
+pub fn capture_styled(pane: &str) -> Vec<String> {
+    tmux::lines(&["capture-pane", "-p", "-e", "-J", "-t", pane, "-S", HISTORY])
+}
+
 /// Everything read off one capture of one Claude pane.
 pub struct Reading {
     pub prompt: bool,
@@ -69,12 +75,23 @@ pub struct Reading {
     /// A question Claude asked with `AskUserQuestion`, as a menu to pick from.
     pub question: Option<Question>,
     pub activity: Option<Activity>,
+    /// The next message Claude suggests, dim in its empty input box once a
+    /// turn has ended (Tab or → takes it there). Only ever offered: a client
+    /// puts it in its own composer, and nothing is sent to the pane for it.
+    pub suggestion: Option<String>,
 }
 
 impl Reading {
     pub fn of(agent: &Agent) -> Reading {
         match agent.kind {
-            "claude" => Reading::from_lines(&capture(&agent.pane.id)),
+            "claude" => {
+                let rows = capture(&agent.pane.id);
+                let mut read = Reading::from_lines(&rows);
+                if read.may_suggest(&rows) {
+                    read.suggestion = suggestion(&capture_styled(&agent.pane.id));
+                }
+                read
+            }
             "agy" => Reading::from_agy_lines(&capture(&agent.pane.id)),
             _ => Reading::nothing(),
         }
@@ -98,7 +115,22 @@ impl Reading {
             panel_fingerprint: None,
             question: None,
             activity: None,
+            suggestion: None,
         }
+    }
+
+    /// Whether the plain screen could be showing a suggestion: the idle input
+    /// box with text in it, nothing over it and no turn running. Which is
+    /// typed and which is offered only the styles tell, so only then is a
+    /// second, styled capture worth a process.
+    pub fn may_suggest(&self, rows: &[String]) -> bool {
+        if !self.prompt || self.activity.is_some() || self.approval.is_some() || self.question.is_some() || self.panel.is_some() {
+            return false;
+        }
+        let lines = trimmed(rows);
+        input_box(&lines).is_some_and(|(top, bottom)| {
+            bottom == top + 2 && lines[top + 1].trim_start().strip_prefix('❯').is_some_and(|rest| !rest.trim().is_empty())
+        })
     }
 
     pub fn from_lines(rows: &[String]) -> Reading {
@@ -113,6 +145,7 @@ impl Reading {
             question,
             activity: activity(rows),
             approval,
+            suggestion: None,
         }
     }
 
@@ -126,6 +159,7 @@ impl Reading {
             "panel_fingerprint": self.panel_fingerprint,
             "question": self.question.as_ref().map(Question::to_json),
             "activity": self.activity.as_ref().map(|a| json!({ "verb": a.verb, "detail": a.detail })),
+            "suggestion": self.suggestion,
         })
     }
 }
@@ -172,6 +206,90 @@ fn input_box(lines: &[&str]) -> Option<(usize, usize)> {
         (bottom >= from && (shell_mode || (top + 1..bottom).any(|i| lines[i].trim_start().starts_with('❯'))))
             .then_some((top, bottom))
     })
+}
+
+// ---------------------------------------------------------------- suggestion
+
+/// Claude's suggested next message, from a styled capture: the one row of
+/// its input box after `❯`, every visible character of it faint (SGR 2).
+/// Measured on Claude Code 2.1.33x, 2026-12-06: `\e[39m❯\u{a0}\e[2m看到了\e[0m`
+/// for a suggestion, the same `❯` with plain text for what was typed. An
+/// empty session's placeholder is faint too (`Try "fix lint errors"`), and
+/// is not a suggestion. Narrow on purpose: text the person typed must never
+/// come back to them as Claude's.
+pub fn suggestion(styled: &[String]) -> Option<String> {
+    let rows: Vec<Vec<(char, bool)>> = styled.iter().map(|r| faint_chars(r)).collect();
+    let plain: Vec<String> = rows.iter().map(|r| r.iter().map(|(c, _)| *c).collect::<String>()).collect();
+    let lines = trimmed(&plain);
+    let (top, bottom) = input_box(&lines)?;
+    if bottom != top + 2 {
+        return None;
+    }
+    let row = &rows[top + 1];
+    let at = row.iter().position(|(c, _)| !c.is_whitespace())?;
+    if row[at].0 != '❯' {
+        return None;
+    }
+    let rest = &row[at + 1..];
+    if rest.iter().any(|(c, faint)| !c.is_whitespace() && !faint) {
+        return None;
+    }
+    let text: String = rest.iter().map(|(c, _)| if *c == '\u{a0}' { ' ' } else { *c }).collect();
+    let text = text.trim();
+    if text.is_empty() || (text.starts_with("Try \"") && text.ends_with('"')) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// A styled row as characters, each with whether it is drawn faint. Only
+/// SGR is understood; colours' own parameters (`38;5;n`, `38;2;r;g;b`) are
+/// skipped so their numbers are not read as attributes.
+fn faint_chars(row: &str) -> Vec<(char, bool)> {
+    let mut out = Vec::new();
+    let mut faint = false;
+    let mut chars = row.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push((c, faint));
+            continue;
+        }
+        if chars.peek() != Some(&'[') {
+            chars.next();
+            continue;
+        }
+        chars.next();
+        let mut params = String::new();
+        let mut last = None;
+        for c in chars.by_ref() {
+            if ('\x40'..='\x7e').contains(&c) {
+                last = Some(c);
+                break;
+            }
+            params.push(c);
+        }
+        if last != Some('m') {
+            continue;
+        }
+        let ps: Vec<&str> = params.split(';').collect();
+        let mut i = 0;
+        while i < ps.len() {
+            match ps[i] {
+                "" | "0" | "22" => faint = false,
+                "2" => faint = true,
+                "38" | "48" | "58" => {
+                    i += match ps.get(i + 1) {
+                        Some(&"5") => 2,
+                        Some(&"2") => 4,
+                        _ => 0,
+                    };
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- panel
@@ -947,6 +1065,54 @@ mod tests {
     }
 
     const MENU: &str = "────────────────────────────────────────\n Bash command\n\n   touch /tmp/x.txt\n   Create empty file x.txt\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp from this project\n   3. No\n\n Esc to cancel · Tab to amend\n";
+
+    /// A styled box as tmux's `capture-pane -e` gives it, `row` inside.
+    fn styled_box(row: &str) -> Vec<String> {
+        rows(&format!("● Done.\n\n\x1b[38;5;244m{RULE}\x1b[39m\n{row}\n\x1b[38;5;244m{RULE}\x1b[39m\n  ? for shortcuts\n"))
+    }
+
+    #[test]
+    fn a_faint_row_in_the_box_is_claudes_suggestion() {
+        // As captured from Claude Code 2.1.33x, 2026-12-06.
+        let s = styled_box("\x1b[39m❯\u{a0}\x1b[2m看到了\x1b[0m");
+        assert_eq!(suggestion(&s).as_deref(), Some("看到了"));
+        let s = styled_box("\x1b[39m❯\u{a0}\x1b[2mrun the tests again\x1b[0m");
+        assert_eq!(suggestion(&s).as_deref(), Some("run the tests again"));
+    }
+
+    #[test]
+    fn what_was_typed_is_never_a_suggestion() {
+        assert_eq!(suggestion(&styled_box("\x1b[39m❯\u{a0}看到了")), None);
+        // Partly faint: not all of it is Claude's.
+        assert_eq!(suggestion(&styled_box("\x1b[39m❯\u{a0}\x1b[2m看到\x1b[0m了")), None);
+        // A colour's own numbers are not attributes: 38;2;2;2;2 is not faint.
+        assert_eq!(suggestion(&styled_box("\x1b[38;2;2;2;2m❯\u{a0}typed")), None);
+        assert_eq!(suggestion(&styled_box("\x1b[38;5;2m❯\u{a0}typed")), None);
+        // Faint switched off again before the text (22).
+        assert_eq!(suggestion(&styled_box("\x1b[2m❯\u{a0}\x1b[22mtyped")), None);
+    }
+
+    #[test]
+    fn an_empty_sessions_placeholder_and_an_empty_box_are_not_suggestions() {
+        assert_eq!(suggestion(&styled_box("\x1b[39m❯\u{a0}\x1b[2mTry \"fix lint errors\"\x1b[0m")), None);
+        assert_eq!(suggestion(&styled_box("\x1b[39m❯\u{a0}")), None);
+    }
+
+    #[test]
+    fn a_box_of_two_rows_is_not_read() {
+        let s = rows(&format!("{RULE}\n\x1b[39m❯\u{a0}\x1b[2mfirst\x1b[0m\n\x1b[2msecond\x1b[0m\n{RULE}\n"));
+        assert_eq!(suggestion(&s), None);
+    }
+
+    #[test]
+    fn a_second_capture_only_for_an_idle_box_with_text() {
+        let with_text = rows(&format!("● Done.\n\n{RULE}\n❯\u{a0}看到了\n{RULE}\n  ? for shortcuts\n"));
+        assert!(Reading::from_lines(&with_text).may_suggest(&with_text));
+        let empty = idle();
+        assert!(!Reading::from_lines(&empty).may_suggest(&empty));
+        let busy = rows(&format!("✻ Jitterbugging… (13s · esc to interrupt)\n\n{RULE}\n❯\u{a0}看到了\n{RULE}\n  esc to interrupt\n"));
+        assert!(!Reading::from_lines(&busy).may_suggest(&busy));
+    }
 
     #[test]
     fn the_idle_prompt_is_a_prompt_and_nothing_else() {

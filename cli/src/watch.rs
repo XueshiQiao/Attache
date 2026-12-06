@@ -623,7 +623,13 @@ impl<'a> Watch<'a> {
             let mut v = match agents.first() {
                 Some(a) if a.kind == "claude" => {
                     let rows = self.capture.get_or_insert_with(|| screen::capture(pane));
-                    Reading::from_lines(rows).to_json(a)
+                    let mut read = Reading::from_lines(rows);
+                    // A second, styled capture only when the box could be
+                    // showing a suggestion (`may_suggest`).
+                    if read.may_suggest(rows) {
+                        read.suggestion = screen::suggestion(&screen::capture_styled(pane));
+                    }
+                    read.to_json(a)
                 }
                 Some(a) if a.kind == "agy" => {
                     let rows = self.capture.get_or_insert_with(|| screen::capture(pane));

@@ -223,6 +223,12 @@ impl Page {
         self.agent.is_some() && self.phase() != Some(Phase::NeedsYou) && self.panel().is_none()
     }
 
+    /// Claude's suggested next message, while the composer is empty and a
+    /// message could be sent: what Tab or → puts in the composer.
+    pub fn suggestion(&self) -> Option<&str> {
+        self.screen.suggestion.as_deref().filter(|_| self.composer.text.is_empty() && self.can_type())
+    }
+
     fn publish(&mut self) {
         self.rows = self.from_here.iter().flatten().cloned().collect();
         self.transcript = Transcript::Live;

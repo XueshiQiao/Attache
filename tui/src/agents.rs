@@ -258,6 +258,9 @@ pub struct Screen {
     pub question: Option<Question>,
     /// Claude's `✻ Verb… (13s · ↓ 649 tokens)` line: the verb and the rest.
     pub activity: Option<(String, Option<String>)>,
+    /// The next message Claude suggests in its idle input box (attache-cli
+    /// 0.3.32): offered in the composer, taken with Tab or →.
+    pub suggestion: Option<String>,
 }
 
 impl Screen {
@@ -304,6 +307,7 @@ impl Screen {
                 .get("activity")
                 .and_then(Value::as_object)
                 .and_then(|a| opt_text(a, "verb").map(|v| (v, opt_text(a, "detail")))),
+            suggestion: opt_text(o, "suggestion").filter(|s| !s.trim().is_empty()),
         }
     }
 }

@@ -170,7 +170,15 @@ and `fingerprint`, a hash of the whole dialog, the command included),
 several are asked, `multi`, `review` with `answers` of `question`, `answer`
 on the last tab, `options` of `number`, `label`, `description`, `typed`,
 `checked`, plus `cursor` (an option's number, 0 for Submit), `submit_row`,
-and `fingerprint`, which leaves the cursor and the hint line out), `activity` (`verb`, `detail`).
+and `fingerprint`, which leaves the cursor and the hint line out), `activity` (`verb`, `detail`),
+and `suggestion` (0.3.32): the next message Claude suggests, drawn faint in
+its idle one-row input box after a turn (Tab or → takes it there), or null.
+It is read from a second, styled capture made only when the plain one shows
+the idle box with text in it, and only when every visible character after
+`❯` is faint, so what the person typed is never offered back; an empty
+session's `Try "…"` placeholder is not one. A client offers it in its own
+composer and sends nothing to the pane for it — a Tab there would toggle
+thinking.
 Claude's screen is read whole. On agy's only `activity` is (0.3.26): its
 spinner line, `⣯  0/3 steps · Running command... 13s`, as verb `Running
 command…` and detail `0/3 steps · 13s`; the rows of the plan under it are

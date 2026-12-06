@@ -1035,7 +1035,14 @@ impl App {
             let mut ex = right.saturating_sub(1);
             crate::overlay::put(buf, &mut ex, y, right, "│", border);
             let mut cx = x + 2;
-            if page.composer.text.is_empty() && r == 0 {
+            if let (Some(offer), 0) = (page.suggestion(), r) {
+                // Claude's own suggestion, faint as Claude draws it, and the
+                // key that takes it. Taking it fills this composer only.
+                let take = "  Tab / → to use";
+                let room = right.saturating_sub(2).saturating_sub(str_width(take) as u16);
+                crate::overlay::put(buf, &mut cx, y, room, offer, Style::new().fg(paint.faint()).add_modifier(Modifier::ITALIC));
+                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), take, Style::new().fg(paint.faint()));
+            } else if page.composer.text.is_empty() && r == 0 {
                 let hint = if can_type {
                     format!("Message {}…", page.agent.as_ref().map(|a| a.label()).unwrap_or("the agent"))
                 } else if page.phase() == Some(Phase::NeedsYou) {
@@ -1553,6 +1560,15 @@ impl App {
             }
             return;
         }
+        // Tab or → on an empty composer takes Claude's suggestion into it.
+        // Only the composer changes: no key goes to the pane, where a Tab
+        // would turn thinking on or off.
+        if matches!(key.code, KeyCode::Tab | KeyCode::Right) && key.modifiers.is_empty() {
+            if let Some(offer) = page.suggestion().map(str::to_string) {
+                page.composer.insert(&offer);
+                return;
+            }
+        }
         if let Edit::Send = page.composer.on_key(key) {
             self.send_message(pane);
         }
@@ -1735,6 +1751,31 @@ mod tests {
     fn lengths_read_as_a_person_says_them() {
         assert_eq!((span(41), span(192), span(3900)), ("41s".into(), "3m12s".into(), "1h05m".into()));
         assert_eq!((away(30), away(2700), away(7300), away(3 * 86_400)), ("1m".into(), "45m".into(), "2h".into(), "3d".into()));
+    }
+
+    fn screen_line(suggestion: &str) -> crate::agents::Screen {
+        let line = format!(r#"{{"t":"screen","pane":"%1","kind":"claude","prompt":true,"suggestion":{suggestion}}}"#);
+        crate::agents::Screen::parse(&crate::agents::object(&line).unwrap())
+    }
+
+    #[test]
+    fn claudes_suggestion_is_offered_only_on_an_empty_composer() {
+        let agents = crate::agents::object(r#"{"t":"agents","agents":[{"pane":"%1","window":"@1","kind":"claude","state":"idle","since":5}]}"#).unwrap();
+        let agent = crate::agents::parse_agents(&agents).into_iter().next();
+        let mut page = Page::new("%1".into(), agent);
+        page.screen = screen_line(r#""看到了""#);
+        assert_eq!(page.suggestion(), Some("看到了"));
+        page.composer.insert("x");
+        assert_eq!(page.suggestion(), None, "offered over a draft");
+        page.composer.clear();
+        page.screen = screen_line("null");
+        assert_eq!(page.suggestion(), None);
+        page.screen = screen_line(r#""  ""#);
+        assert_eq!(page.suggestion(), None, "a blank one");
+        // No agent to send to: nothing to offer.
+        let mut gone = Page::new("%2".into(), None);
+        gone.screen = screen_line(r#""看到了""#);
+        assert_eq!(gone.suggestion(), None);
     }
 
     /// A 100-line conversation shown 20 rows at a time, with the person's
