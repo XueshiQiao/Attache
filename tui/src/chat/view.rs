@@ -947,6 +947,7 @@ impl App {
     /// has the keyboard.
     pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str) -> Option<Position> {
         let paint = self.paint();
+        let tabs = self.pane_tabs(pane);
         let focused = self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
         let cwd = self.current_window().map(|w| w.path.clone());
@@ -1082,7 +1083,30 @@ impl App {
             lines.extend(dock);
             dock = lines;
         }
-        let top = area.y;
+        // The tabs of a window with an agent in more than one pane, one
+        // per agent, over the conversation.
+        let mut top = area.y;
+        if !tabs.is_empty() {
+            let mut runs = Vec::new();
+            for (i, (tab_pane, mark, heading, phase, shown)) in tabs.iter().enumerate() {
+                if i > 0 {
+                    runs.push(Run::decor(" │ ", Style::new().fg(paint.faint())));
+                }
+                let colour = match phase {
+                    Phase::NeedsYou => paint.amber(),
+                    Phase::Working => paint.accent(),
+                    Phase::Done => paint.green(),
+                    _ => paint.dim(),
+                };
+                let target = Target::Pane(tab_pane.clone());
+                runs.push(Run::decor("● ", Style::new().fg(colour)).on(target.clone()));
+                let label = format!("{mark} {}", crate::rail::truncate_end(heading, 28));
+                let style = if *shown { bold(Style::new()).add_modifier(Modifier::UNDERLINED) } else { dim };
+                runs.push(Run::decor(label, style).on(target));
+            }
+            draw_line(buf, x, top, right, &Line::of(cut(runs, width)), &mut hits);
+            top += 2;
+        }
         let room = box_top.saturating_sub(top);
         dock.truncate((room / 2) as usize);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
@@ -1269,6 +1293,20 @@ impl App {
         cursor
     }
 
+    /// (pane, mark, heading, phase, shown) for each agent of the current
+    /// window, when there is more than one; nothing otherwise.
+    fn pane_tabs(&self, shown: &str) -> Vec<(String, &'static str, String, Phase, bool)> {
+        let Some(window) = self.current_window() else { return Vec::new() };
+        let agents = self.window_agents(&window.id);
+        if agents.len() < 2 {
+            return Vec::new();
+        }
+        agents
+            .into_iter()
+            .map(|a| (a.pane.clone(), crate::rail::kind_mark(&a.kind).0, self.agent_heading(a), a.phase, a.pane == shown))
+            .collect()
+    }
+
     pub fn chat_hit(&self, at: Position) -> Option<Target> {
         self.chat.hits.iter().rev().find(|(r, _)| r.contains(at)).map(|(_, t)| t.clone())
     }
@@ -1331,6 +1369,11 @@ impl App {
                 if let Some(value) = self.h.chat.values.get(&token).cloned() {
                     self.copy_to_clipboard(&value);
                     self.status = Some(("Copied the real value".into(), false));
+                }
+            }
+            Target::Pane(to) => {
+                if let Some(w) = self.current_window().cloned() {
+                    self.select_pane(&w.session, &w.id, &to);
                 }
             }
             Target::Earlier => self.load_earlier(pane),
@@ -1587,6 +1630,7 @@ impl App {
                 ("Click to copy the real value".into(), Style::new().fg(self.paint().dim())),
             ],
             Some(Target::Terminal) => vec![("Show this window's terminal (Ctrl-] t)".into(), Style::new())],
+            Some(Target::Pane(_)) => vec![("Show this pane's conversation (makes it tmux's active pane)".into(), Style::new())],
             Some(Target::Link(url)) => vec![(url, Style::new())],
             Some(Target::OpenFile(path)) => vec![(path, Style::new()), ("Click to open it".into(), Style::new().fg(self.paint().dim()))],
             _ => Vec::new(),

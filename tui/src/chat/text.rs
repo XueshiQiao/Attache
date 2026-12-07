@@ -25,6 +25,10 @@ pub enum Target {
     OpenFile(String),
     Earlier,
     Terminal,
+    /// One of the window's agent panes, in the tabs over a window split
+    /// into panes with an agent in more than one: a click makes it tmux's
+    /// active pane, and the page follows.
+    Pane(String),
     Stop,
     Approve(u32),
     Choose(u32),

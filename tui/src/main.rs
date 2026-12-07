@@ -202,6 +202,11 @@ pub enum Row {
     /// about, its folder and branch, what its agent is doing — and the lower
     /// half of its picture. Clicks on it are clicks on the window.
     Detail(String, String, u8),
+    /// One agent of a window split into panes with an agent in more than
+    /// one (session, window, pane), listed under the window's entry. A
+    /// click makes that pane tmux's active one, which is the pane the
+    /// window's chat page shows.
+    Pane(String, String, String),
     /// The empty row above and below each window's entry, one shared
     /// between two: the room the selection's card reaches into, so the
     /// text in it does not touch its edges, and the gap between entries.

@@ -63,13 +63,24 @@ always two lines, the picture's height.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Open in Finder, Copy Path, Save as Project…, Open Project ▸, Hide From The Sidebar, Kill This tmux Window… (asks first) |
-| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, Open Project ▸ |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Open in Finder, Copy Path, Save as Project…, New Window, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸, New Project…, New Session… |
+| an agent's line under a window | (a window split into panes with an agent in more than one) click makes that pane tmux's active one, and the chat page shows its conversation; right-click: the window's menu |
 | anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
 | "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
 | " Git ", " PRs ", " Issues " at the top | opens that tool on the current window's folder, or closes it when it is the one up |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
+
+A window split into panes can run an agent in each. When more than one pane
+of a window has an agent, the rail lists every one of them on a line of its
+own under the window's entry (in tmux's pane order, the active pane marked
+▸), and the chat page has a row of tabs at its top, one per agent. Which
+conversation the page shows is tmux's active pane — the window's entry
+speaks for that agent too — so a click on a line or a tab is a
+`select-pane`, and choosing a pane with tmux's own keys moves the page the
+same way. A window whose active pane has no agent shows the most urgent of
+the others.
 
 `Ctrl-]` and then:
 

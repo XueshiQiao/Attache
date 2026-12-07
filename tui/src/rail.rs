@@ -160,6 +160,16 @@ impl App {
                         rows.push((Row::Detail(session.id.clone(), window.id.clone(), line), Line::default()));
                     }
                     rows.push((Row::Gap, Line::default()));
+                    // Below the entry's gap, so the selection's card around
+                    // the entry stays whole: one line per agent when more
+                    // than one pane of the window has one.
+                    let agents = self.window_agents(&window.id);
+                    if agents.len() > 1 {
+                        for a in agents {
+                            rows.push((Row::Pane(session.id.clone(), window.id.clone(), a.pane.clone()), Line::default()));
+                        }
+                        rows.push((Row::Gap, Line::default()));
+                    }
                 }
             }
             if hidden > 0 {
@@ -335,6 +345,38 @@ impl App {
                     }
                     x = rail.x + 6;
                     self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
+                }
+                Row::Pane(_, id, pane) => {
+                    let Some(window) = self.window(id) else { continue };
+                    let Some(agent) = self.h.chat.agents.iter().find(|a| &a.pane == pane) else { continue };
+                    // `   ▸ ✳ Fix the rail            needs you`: the pane
+                    // tmux has active (the one the chat page shows) marked
+                    // and in full colour, the others dim.
+                    let active = window.pane == *pane;
+                    let base = Style::new().add_modifier(underline);
+                    let text_style = if active { base } else { base.fg(DIM) };
+                    let edge = right.saturating_sub(1);
+                    x = rail.x + 4;
+                    put(buf, &mut x, y, edge, if active { "▸ " } else { "  " }, base);
+                    let (mark, colour) = kind_mark(&agent.kind);
+                    put(buf, &mut x, y, edge, mark, colour.map_or(text_style, |c| base.fg(c)));
+                    put(buf, &mut x, y, edge, " ", base);
+                    let (word, colour) = phase_word(agent);
+                    let word_w = word.width() as u16;
+                    let limit = edge.saturating_sub(word_w + 1);
+                    let mut title = text_style;
+                    if agent.phase == crate::agents::Phase::Done {
+                        title = title.add_modifier(Modifier::BOLD);
+                    }
+                    let heading = truncate_end(&self.agent_heading(agent), limit.saturating_sub(x) as usize);
+                    put(buf, &mut x, y, limit, &heading, title);
+                    let mut sx = edge.saturating_sub(word_w).max(x + 1);
+                    put(buf, &mut sx, y, edge, word, base.fg(colour));
+                    if !underline.is_empty() {
+                        while x < right {
+                            put(buf, &mut x, y, right, " ", base);
+                        }
+                    }
                 }
                 Row::Hidden(_, count) => {
                     let text = format!("    {count} hidden · show");
@@ -723,7 +765,7 @@ impl App {
                 // on the rail — blank space, the title, the usage block, the
                 // footer — the menu for making things.
                 let target = match self.rows.get(row).filter(|_| in_list) {
-                    Some(Row::Window(session, window)) => {
+                    Some(Row::Window(session, window) | Row::Pane(session, window, _)) => {
                         MenuFor::Window { session: session.clone(), window: window.clone() }
                     }
                     Some(Row::Session(session)) => MenuFor::Session { session: session.clone() },
@@ -777,6 +819,7 @@ impl App {
                     self.select(&session, Some(&window));
                 }
             }
+            Row::Pane(session, window, pane) => self.select_pane(&session, &window, &pane),
             Row::Hidden(session, _) => {
                 let ids: Vec<String> =
                     self.h.windows.iter().filter(|w| w.session == session).map(|w| w.id.clone()).collect();
@@ -859,13 +902,22 @@ impl App {
     /// reads meaning into a title — attache-cli does, so the phone and the
     /// Mac app draw the same words. The tmux window name is not used.
     pub fn heading(&self, window: &Window) -> String {
-        if let Some(t) = self.h.pane_titles.get(&self.heading_pane(window)).filter(|t| t.renamed && !t.title.is_empty()) {
+        if let Some(a) = self.window_agent(&window.id) {
+            return self.agent_heading(a);
+        }
+        if let Some(t) = self.h.pane_titles.get(&window.pane).filter(|t| t.renamed && !t.title.is_empty()) {
             return t.title.clone();
         }
-        if let Some(a) = self.window_agent(&window.id) {
-            return a.topic.clone().unwrap_or_else(|| a.label().to_string());
-        }
         if window.command.is_empty() { window.name.clone() } else { window.command.clone() }
+    }
+
+    /// One agent's pane by the same rule: its title when a person renamed
+    /// it, else the agent's `topic`, else its `label`.
+    pub fn agent_heading(&self, agent: &crate::agents::AgentRow) -> String {
+        if let Some(t) = self.h.pane_titles.get(&agent.pane).filter(|t| t.renamed && !t.title.is_empty()) {
+            return t.title.clone();
+        }
+        agent.topic.clone().unwrap_or_else(|| agent.label().to_string())
     }
 
     /// Always two lines, the picture's height: a third line under a
@@ -889,8 +941,20 @@ impl App {
     /// The row a drop line after the entry starting at `row` is drawn on:
     /// the gap below it.
     fn line_below(&self, row: usize) -> usize {
-        let end = self.entry_end(row);
-        if matches!(self.rows.get(end + 1), Some(Row::Gap)) { end + 1 } else { end }
+        let mut end = self.entry_end(row);
+        if matches!(self.rows.get(end + 1), Some(Row::Gap)) {
+            end += 1;
+        }
+        // The window's agent lines belong to it: the line goes below them.
+        if matches!(self.rows.get(end + 1), Some(Row::Pane(..))) {
+            while matches!(self.rows.get(end + 1), Some(Row::Pane(..))) {
+                end += 1;
+            }
+            if matches!(self.rows.get(end + 1), Some(Row::Gap)) {
+                end += 1;
+            }
+        }
+        end
     }
 
     /// The last rail row belonging to the entry that starts at `row`.
@@ -1627,7 +1691,7 @@ fn letters_text(line: usize, letters: &str) -> String {
 }
 
 /// The agent's mark under its picture, and its colour (None: the text's).
-fn kind_mark(kind: &str) -> (&'static str, Option<Color>) {
+pub fn kind_mark(kind: &str) -> (&'static str, Option<Color>) {
     match kind {
         "claude" => ("✳", Some(Color::Indexed(173))),
         "agy" | "gemini" => ("✦", Some(Color::Indexed(75))),
@@ -1673,7 +1737,7 @@ fn age(since: i64, now: i64) -> String {
 }
 
 /// Cut from the end with an ellipsis, by display width.
-fn truncate_end(s: &str, width: usize) -> String {
+pub fn truncate_end(s: &str, width: usize) -> String {
     if s.width() <= width {
         return s.to_string();
     }

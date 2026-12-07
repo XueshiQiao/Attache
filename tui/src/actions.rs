@@ -80,12 +80,15 @@ impl App {
         // Saving is what makes killing the window safe to do, so it sits
         // above the two ways of getting rid of one.
         items.push(MenuItem::action("Save as Project…", Action::SaveProject { window: window.into() }));
-        // Also here, not only on the tmux session's row: the owner's
-        // "session" is an agent conversation — a window row — and the
-        // session row is the last place anyone looks for it. Making things
-        // (a window, a project) is only on the rail's own menu, by the
-        // owner's choice: a row's menu is about that row.
+        items.push(MenuItem::separator());
+        // Making things is here as well as on the rail's own menu: once the
+        // rail is full of windows its blank space is hard to find, and the
+        // owner asked for these on every row (2026-12-07). New windows go
+        // into this row's session.
+        items.push(MenuItem::action("New Window", Action::NewWindow { session: session.into() }));
         items.push(self.projects_submenu(session));
+        items.push(self.new_project_item());
+        items.push(MenuItem::action("New Session…", Action::NewSession));
         items.push(MenuItem::separator());
         // Hiding sends tmux nothing; killing ends every process in the
         // window. Never adjacent, worded as what they are.
@@ -211,9 +214,7 @@ impl App {
             }
             None => items.push(MenuItem::action("New Session…", Action::NewSession)),
         }
-        let mut new_project = MenuItem::action("New Project…", Action::NewProject);
-        new_project.enabled = self.h.cli.is_some();
-        items.push(new_project);
+        items.push(self.new_project_item());
         items.push(MenuItem::separator());
         let mut hidden = MenuItem::action("Show Hidden Windows", Action::ShowHidden);
         hidden.enabled = !self.h.hidden.is_empty();
@@ -231,12 +232,23 @@ impl App {
         items
     }
 
+    fn new_project_item(&self) -> MenuItem {
+        let mut item = MenuItem::action("New Project…", Action::NewProject);
+        item.enabled = self.h.cli.is_some();
+        if !item.enabled {
+            item.hint = Some("needs attache-cli".into());
+        }
+        item
+    }
+
     fn session_menu(&self, session: &str) -> Vec<MenuItem> {
         vec![
             MenuItem::action("Rename…", Action::RenameSession { session: session.into() }),
             MenuItem::separator(),
             MenuItem::action("New Window", Action::NewWindow { session: session.into() }),
             self.projects_submenu(session),
+            self.new_project_item(),
+            MenuItem::action("New Session…", Action::NewSession),
         ]
     }
 
@@ -659,6 +671,17 @@ impl App {
     }
 
     // MARK: tmux commands
+
+    /// Make `pane` its window's active pane, then bring the window up. The
+    /// active pane is tmux's (every attached client sees the change), and
+    /// it is what decides which agent the window's chat page shows.
+    pub fn select_pane(&mut self, session: &str, window: &str, pane: &str) {
+        if !tmux::is_id(pane, '%') {
+            return;
+        }
+        self.command(format!("select-pane -t {pane}"));
+        self.select(session, Some(window));
+    }
 
     pub fn select(&mut self, session: &str, window: Option<&str>) {
         if !tmux::is_id(session, '$') {

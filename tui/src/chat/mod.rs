@@ -425,9 +425,30 @@ impl App {
         self.window_agent(&window.id).filter(|a| a.is_followed()).map(|a| a.pane.clone())
     }
 
-    /// The agent that speaks for a window: the most urgent of its panes.
+    /// The agent that speaks for a window: the one in its active pane, when
+    /// that pane has one — tmux's active pane is what the person last chose,
+    /// in the rail, the page's tabs or tmux itself — else the most urgent of
+    /// its panes (attache-cli's list is in that order).
     pub fn window_agent(&self, window: &str) -> Option<&AgentRow> {
-        self.h.chat.agents.iter().find(|a| a.window == window)
+        let active = self.h.windows.iter().find(|w| w.id == window).map(|w| w.pane.as_str());
+        let mut theirs = self.h.chat.agents.iter().filter(|a| a.window == window);
+        let first = theirs.next()?;
+        if active == Some(first.pane.as_str()) {
+            return Some(first);
+        }
+        Some(theirs.find(|a| Some(a.pane.as_str()) == active).unwrap_or(first))
+    }
+
+    /// Every agent in a window's panes, in tmux's pane order. A window
+    /// split into panes can hold a conversation in each.
+    pub fn window_agents(&self, window: &str) -> Vec<&AgentRow> {
+        let mut theirs: Vec<&AgentRow> = self.h.chat.agents.iter().filter(|a| a.window == window).collect();
+        let place = |a: &AgentRow| {
+            let index = self.h.pane_titles.get(&a.pane).map_or(u32::MAX, |t| t.index);
+            (index, a.pane.trim_start_matches('%').parse::<u64>().unwrap_or(u64::MAX))
+        };
+        theirs.sort_by_key(|a| place(a));
+        theirs
     }
 
     /// Bring the pages in line with what is in front: the page shown has
@@ -438,11 +459,15 @@ impl App {
         // The person is looking at this window: an agent in it that
         // finished becomes Idle (attache-cli keeps that).
         if let Some(window) = self.current_window().map(|w| w.id.clone()) {
+            // On a chat page only its own agent is in view; the terminal
+            // shows every pane.
+            let page = self.chat_pane();
             let done: Vec<Vec<String>> = self
                 .h.chat
                 .agents
                 .iter()
                 .filter(|a| a.window == window)
+                .filter(|a| page.as_ref().is_none_or(|p| *p == a.pane))
                 .filter(|a| self.h.chat.seen.insert((a.conversation.clone().unwrap_or_default(), a.since)))
                 .filter_map(AgentRow::seen_args)
                 .collect();

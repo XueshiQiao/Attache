@@ -12,8 +12,9 @@ pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{@attache_order}\u{01}#{s
 /// running in it (the name when nobody gave one).
 pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{@attache_tags}\u{01}#{pane_current_path}\u{01}#{pane_id}\u{01}#{pane_current_command}\u{01}#{window_name}";
 /// Every pane's title, and whether a person gave it: attache-cli's `rename`
-/// marks those panes `@attache_renamed`.
-pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{@attache_renamed}\u{01}#{pane_title}";
+/// marks those panes `@attache_renamed`; and its place in its window, which
+/// orders a window's agents the way tmux numbers its panes.
+pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{@attache_renamed}\u{01}#{pane_index}\u{01}#{pane_title}";
 /// The last field is the global `@attache_tui_content` (`Split` in main.rs),
 /// the same on every line; `parse_clients` does not read it.
 pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}\u{01}#{@attache_tui_content}";
@@ -45,6 +46,9 @@ pub struct PaneTitle {
     /// Given by a person through `attache-cli rename`; nothing in the pane
     /// can write over it until it is restored.
     pub renamed: bool,
+    /// `pane_index`: where the pane is in its window, from 0 (or tmux's
+    /// `pane-base-index`).
+    pub index: u32,
     pub title: String,
 }
 
@@ -112,9 +116,10 @@ pub fn parse_titles(lines: &[String]) -> std::collections::HashMap<String, PaneT
             let mut f = line.split(SEP);
             let pane = f.next()?.to_string();
             let renamed = f.next()? == "1";
+            let index = f.next()?.parse().unwrap_or(0);
             // Last, so a separator inside it cannot shift the others.
             let title = printable(&f.collect::<Vec<_>>().join("\u{01}"));
-            Some((pane, PaneTitle { renamed, title }))
+            Some((pane, PaneTitle { renamed, index, title }))
         })
         .collect()
 }
