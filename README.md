@@ -129,6 +129,10 @@ to build it).
   OSC 52 (such as macOS Terminal.app) fall back to half-block image rendering,
   plain `Enter` for `Shift+Enter`, and local `pbcopy`.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ---
 
 # Attaché（中文）
@@ -206,3 +210,7 @@ tui/target/release/attache-tui
 
 - TUI 对话框暂不支持直接发送文件附件。
 - 不支持 kitty 键盘协议、内联图片协议或 OSC 52 的旧终端（如 macOS 自带的 Terminal.app），会自动回退为半块字符图片渲染、`Shift+Enter` 视作普通 `Enter`，以及本机 `pbcopy` 复制。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
