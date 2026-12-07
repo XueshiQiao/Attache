@@ -159,8 +159,8 @@ for _ in $(seq 1 30); do screen | grep -q "alpha" && break; sleep 0.5; done
 # the Chinese session name is the other half of the same rule.
 [ -x "$RUN/home/.local/bin/attache-cli" ] && "$RUN/home/.local/bin/attache-cli" version | grep -q '"protocol"' \
     && pass "attache-cli is installed on a machine that had none" || fail "attache-cli is installed on a machine that had none"
-screen | grep -q "▾ alpha" && pass "the rail lists the remote sessions" || fail "the rail lists the remote sessions"
-screen | grep -q "▾ 北京" && pass "a non-ASCII session name survives" || fail "a non-ASCII session name survives"
+screen | grep -q "▼  alpha" && pass "the rail lists the remote sessions" || fail "the rail lists the remote sessions"
+screen | grep -q "▼  北京" && pass "a non-ASCII session name survives" || fail "a non-ASCII session name survives"
 
 clients() { remote list-clients -F '#{client_control_mode} #{session_name}:#{window_index}'; }
 local_clients() { local_ list-clients -F '#{client_control_mode} #{session_name}:#{window_index}'; }
@@ -168,11 +168,11 @@ local_clients() { local_ list-clients -F '#{client_control_mode} #{session_name}
 
 # The other hosts of the settings file are in the rail too: this machine
 # (through its tmux_socket) and the one nothing answers for.
-screen | grep -q "▾ here" && pass "this machine's sessions are listed beside it" || fail "this machine's sessions are listed beside it"
+screen | grep -q "▼  here" && pass "this machine's sessions are listed beside it" || fail "this machine's sessions are listed beside it"
 [ "$(local_clients)" = "1 here:0" ] && pass "this machine has a control client and no terminal" || fail "this machine's clients: $(local_clients | tr '\n' ' ')"
-for _ in $(seq 1 20); do screen | grep -q "deadhost · " && break; sleep 0.5; done
-screen | grep -q "deadhost · ssh" && pass "a host that cannot be reached says ssh's own words" || fail "a host that cannot be reached says ssh's own words"
-driver send-keys -t drv -l $'\e[<35;8;'"$(row_of 'deadhost ·')"'M'; sleep 1
+for _ in $(seq 1 20); do screen | grep -q "DEADHOST · " && break; sleep 0.5; done
+screen | grep -q "DEADHOST · ssh" && pass "a host that cannot be reached says ssh's own words" || fail "a host that cannot be reached says ssh's own words"
+driver send-keys -t drv -l $'\e[<35;8;'"$(row_of 'DEADHOST ·')"'M'; sleep 1
 screen | grep -q "deadhost is not connected" && screen | grep -q "Connection refused" && pass "and hovering its heading shows all of them" || fail "and hovering its heading shows all of them"
 driver send-keys -t drv -l $'\e[<35;80;20M'; sleep 0.5
 
@@ -210,9 +210,9 @@ prefix p
 # A host whose key ssh has not seen is refused in batch mode; clicking its
 # heading puts ssh's question in the content half, and answering it
 # connects the host and gives the content half back.
-for _ in $(seq 1 20); do screen | grep -q "freshhost · " && break; sleep 0.5; done
-screen | grep -q "freshhost · Host key verif" && pass "an unknown host key is refused in the background" || fail "an unknown host key is refused in the background ($(screen | grep freshhost | cut -c1-40))"
-click 0 5 "$(row_of 'freshhost ·')"
+for _ in $(seq 1 20); do screen | grep -q "FRESHHOST · " && break; sleep 0.5; done
+screen | grep -q "FRESHHOST · Host key verif" && pass "an unknown host key is refused in the background" || fail "an unknown host key is refused in the background ($(screen | grep -i freshhost | cut -c1-40))"
+click 0 5 "$(row_of 'FRESHHOST ·')"
 for _ in $(seq 1 20); do screen | grep -q "continue connecting" && break; sleep 0.5; done
 screen | grep -q "continue connecting" && pass "clicking its heading asks ssh's question in the content half" || fail "clicking its heading asks ssh's question in the content half"
 driver send-keys -t drv -l yes; driver send-keys -t drv Enter
@@ -230,10 +230,10 @@ driver send-keys -t drv -l "new box"; driver send-keys -t drv Tab; driver send-k
 # Four hosts are taller than the screen: the wheel brings the last into view.
 sleep 3
 for _ in $(seq 1 40); do driver send-keys -t drv -l $'\e[<65;5;10M'; done
-for _ in $(seq 1 30); do screen | grep -q "new box · " && break; sleep 0.5; done
+for _ in $(seq 1 30); do screen | grep -q "NEW BOX · " && break; sleep 0.5; done
 head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" && tail -3 "$RUN/home/.config/attache-tui.toml" | grep -q 'ssh = "ssh://nobody@127.0.0.1:1"' \
     && pass "Add Host appends its block and keeps the file's comment" || fail "Add Host appends its block and keeps the file's comment"
-screen | grep -q "new box · ssh: connect to host" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep 'new box' | cut -c1-40))"
+screen | grep -q "NEW BOX · ssh: connect to host" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep -i "new box" | cut -c1-40))"
 
 # Quitting takes every client and the master with it.
 prefix q

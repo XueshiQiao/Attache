@@ -129,6 +129,14 @@ impl App {
         for name in names {
             let theirs = self.with_host(&name, |app| app.build_rows()).unwrap_or_default();
             if several {
+                // A blank row above every heading but the first (which has
+                // the title's), on top of the gap the host above ends with:
+                // a machine starts a new part of the rail (the owner's ask,
+                // 2026-12-07).
+                if !matches!(rows.last(), Some(Row::Blank)) {
+                    rows.push(Row::Blank);
+                    hosts.push(name.clone());
+                }
                 rows.push(Row::Host(name.clone()));
                 hosts.push(name.clone());
             }
@@ -235,19 +243,7 @@ impl App {
                     }
                 }
                 Row::Blank => {}
-                Row::Host(name) => {
-                    let label = if name == "local" { "This machine".to_string() } else { name.clone() };
-                    let bold = Style::new().add_modifier(Modifier::BOLD);
-                    put(buf, &mut x, y, right, " ", bold);
-                    put(buf, &mut x, y, right, &label, if self.in_front() { bold } else { bold.fg(DIM) });
-                    let (note, style) = match &self.h.link {
-                        crate::hosts::Link::Up if self.h.sessions.is_empty() => (" · no sessions".to_string(), Style::new().fg(DIM)),
-                        crate::hosts::Link::Up => (String::new(), Style::new()),
-                        crate::hosts::Link::Connecting => (" · connecting…".into(), Style::new().fg(DIM)),
-                        crate::hosts::Link::Down(why) => (format!(" · {why}"), Style::new().fg(Color::Indexed(167))),
-                    };
-                    put(buf, &mut x, y, right, &note, style);
-                }
+                Row::Host(name) => self.draw_host_heading(buf, rail, y, name),
                 Row::Gap => {
                     // The selection's card reaches into the gap above its
                     // entry and the gap below it.
@@ -285,19 +281,7 @@ impl App {
                 }
                 Row::Session(id) => {
                     let Some(session) = self.h.sessions.iter().find(|s| &s.id == id) else { continue };
-                    let arrow = if self.h.collapsed.contains(id) { " ▸ " } else { " ▾ " };
-                    put(buf, &mut x, y, right, arrow, Style::new().fg(DIM));
-                    let mut style = Style::new().add_modifier(Modifier::BOLD | underline);
-                    if current_session.as_deref() != Some(id.as_str()) {
-                        style = style.fg(DIM);
-                    }
-                    put(buf, &mut x, y, right, &session.name, style);
-                    // The underline of a drop line runs to the edge.
-                    if !underline.is_empty() {
-                        while x < right {
-                            put(buf, &mut x, y, right, " ", Style::new().add_modifier(underline));
-                        }
-                    }
+                    self.draw_session_heading(buf, rail, y, session, current_session.as_deref() == Some(id.as_str()), underline);
                 }
                 Row::Window(session, id) | Row::Detail(session, id, _) => {
                     let Some(window) = self.window(id) else { continue };
@@ -420,6 +404,82 @@ impl App {
             }
         }
 
+    }
+
+    /// A session's heading: a band across the rail, a step lighter than
+    /// the panes and a step further for the current session, so a session
+    /// reads as the level above the window entries under it (issue #48;
+    /// the owner chose this from four drawn side by side, 2026-12-07). At
+    /// its right, how many windows it shows and how many of their agents
+    /// wait on the person — what matters most on a folded session.
+    fn draw_session_heading(&self, buf: &mut Buffer, rail: Rect, y: u16, session: &crate::model::Session, current: bool, underline: Modifier) {
+        let paint = self.paint();
+        let fg = paint.mix(1.0);
+        let arrow = if self.h.collapsed.contains(&session.id) { "▶" } else { "▼" };
+        let windows: Vec<&Window> =
+            self.h.windows.iter().filter(|w| w.session == session.id && !self.h.hidden.contains(&w.id)).collect();
+        let waiting = self
+            .h.chat
+            .agents
+            .iter()
+            .filter(|a| a.phase == crate::agents::Phase::NeedsYou && windows.iter().any(|w| w.id == a.window))
+            .count();
+        let right = rail.right();
+        let edge = right.saturating_sub(1);
+        let band = Style::new().bg(paint.mix(if current { 0.22 } else { 0.12 })).add_modifier(underline);
+        let mut x = rail.x;
+        while x < right {
+            put(buf, &mut x, y, right, " ", band);
+        }
+        let count = windows.len().to_string();
+        let wait = if waiting > 0 { format!("● {waiting} ") } else { String::new() };
+        let tail_w = (count.width() + wait.width()) as u16;
+        x = rail.x;
+        put(buf, &mut x, y, edge, &format!(" {arrow}  "), band.fg(fg));
+        let name = truncate_end(&session.name, edge.saturating_sub(tail_w + 1).saturating_sub(x) as usize);
+        put(buf, &mut x, y, edge, &name, band.fg(fg).add_modifier(Modifier::BOLD));
+        let mut tx = edge.saturating_sub(tail_w);
+        if !wait.is_empty() {
+            put(buf, &mut tx, y, edge, &wait, band.fg(paint.amber()));
+        }
+        put(buf, &mut tx, y, edge, &count, band.fg(paint.dim()));
+    }
+
+    /// A host's heading, when the rail lists more than one: its name in
+    /// capitals on a band tinted toward the accent, so a machine reads as
+    /// the level above its sessions' neutral bands (the owner chose this
+    /// from three drawn side by side, 2026-12-07). What the link is doing
+    /// sits at the right; a host that is down says ssh's own words after
+    /// its name instead, and hovering shows all of them.
+    fn draw_host_heading(&self, buf: &mut Buffer, rail: Rect, y: u16, name: &str) {
+        let paint = self.paint();
+        let label = if name == "local" { "This machine".to_string() } else { name.to_string() };
+        let right = rail.right();
+        let edge = right.saturating_sub(1);
+        let (status, colour, why) = match &self.h.link {
+            crate::hosts::Link::Up if self.h.sessions.is_empty() => ("no sessions".to_string(), paint.dim(), None),
+            crate::hosts::Link::Up => ("● online".to_string(), paint.green(), None),
+            crate::hosts::Link::Connecting => ("connecting…".to_string(), paint.amber(), None),
+            crate::hosts::Link::Down(why) => (String::new(), paint.red(), Some(why.clone())),
+        };
+        let band = Style::new().bg(paint.selection());
+        let mut x = rail.x;
+        while x < right {
+            put(buf, &mut x, y, right, " ", band);
+        }
+        x = rail.x;
+        put(buf, &mut x, y, edge, " ", band);
+        put(buf, &mut x, y, edge, &label.to_uppercase(), band.fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
+        put(buf, &mut x, y, edge, " ", band);
+        if let Some(why) = why {
+            let text = truncate_end(&format!("· {why}"), edge.saturating_sub(x) as usize);
+            put(buf, &mut x, y, edge, &text, band.fg(colour));
+        }
+        let status_w = status.width() as u16;
+        if status_w > 0 {
+            let mut sx = edge.saturating_sub(status_w).max(x + 1);
+            put(buf, &mut sx, y, edge, &status, band.fg(colour));
+        }
     }
 
     fn draw_rail_tail(&self, buf: &mut Buffer, rail: Rect) {

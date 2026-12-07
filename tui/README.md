@@ -28,6 +28,13 @@ three chosen by the tabs in its header: Git (lazygit), PRs and Issues (the
 pull requests and issues, on GitHub, of the repository the current
 window's folder is in). Each divider can be dragged.
 
+Each tmux session is a heading drawn as a band across the rail (the current
+session's a step lighter), with how many windows it shows and how many of
+their agents wait on you at its right; with more than one host, each
+machine is a heading above its sessions — its name in capitals on a band
+tinted toward the accent, with a blank row above it and what its
+connection is doing (online, connecting…, or ssh's own words) beside it.
+
 A window with Claude or Antigravity in it shows its **chat page** in the
 middle instead of the terminal; `Ctrl-] t` (or the
 page's Terminal button, or the window's menu) switches to the terminal and
