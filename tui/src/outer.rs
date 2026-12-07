@@ -188,3 +188,158 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+
+/// The terminal's answer to an OSC 10/11 query asked while the program
+/// runs, picked out of the key events crossterm makes of it.
+///
+/// crossterm owns stdin once the program runs and has no parser for these
+/// replies: `ESC ] 11 ; rgb:fafa/f4f4/f2f2 ESC \` arrives as Alt+`]`, the
+/// characters one key each, and Alt+`\` (or Ctrl+G for a BEL). So a reply
+/// is recognised as that run of keys — only while one is expected, only
+/// when it starts with Alt+`]`, and only while every key so far could
+/// still be a reply. Anything else is handed on unchanged, held keys
+/// included, in order: a key the person typed must never be eaten
+/// (`~/AGENTS.md` and this project's rule about keys). Mode 2031, which
+/// would tell the program when the theme changes, cannot be used: crossterm
+/// reads `CSI ? 997 ; 1 n` as the start of a sequence that never ends and
+/// keeps swallowing the keys after it.
+#[derive(Default)]
+pub struct Replies {
+    held: Vec<ratatui::crossterm::event::Event>,
+    text: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Reply {
+    Pass(ratatui::crossterm::event::Event),
+    /// 10 for the text colour, 11 for the background.
+    Colour(u8, Rgb),
+}
+
+impl Replies {
+    pub fn feed(&mut self, event: ratatui::crossterm::event::Event, expecting: bool) -> Vec<Reply> {
+        use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+        let key = match &event {
+            Event::Key(k) if k.kind == KeyEventKind::Press => Some((k.code, k.modifiers)),
+            _ => None,
+        };
+        if self.held.is_empty() {
+            if expecting && key == Some((KeyCode::Char(']'), KeyModifiers::ALT)) {
+                self.held.push(event);
+                return Vec::new();
+            }
+            return vec![Reply::Pass(event)];
+        }
+        match key {
+            Some((KeyCode::Char('\\'), KeyModifiers::ALT)) | Some((KeyCode::Char('g'), KeyModifiers::CONTROL)) => {
+                let text = std::mem::take(&mut self.text);
+                let parsed = text
+                    .split_once(';')
+                    .and_then(|(which, spec)| Some((which.parse::<u8>().ok()?, osc_colour(format!("x{spec}\x07").as_bytes(), b"x")?)));
+                if let Some((which, rgb)) = parsed.filter(|(w, _)| *w == 10 || *w == 11) {
+                    self.held.clear();
+                    return vec![Reply::Colour(which, rgb)];
+                }
+                self.held.push(event);
+                self.give_back()
+            }
+            Some((KeyCode::Char(c), m)) if (m - KeyModifiers::SHIFT).is_empty() && could_be_reply(&format!("{}{c}", self.text)) => {
+                self.text.push(c);
+                self.held.push(event);
+                Vec::new()
+            }
+            _ => {
+                self.held.push(event);
+                self.give_back()
+            }
+        }
+    }
+
+    fn give_back(&mut self) -> Vec<Reply> {
+        self.text.clear();
+        std::mem::take(&mut self.held).into_iter().map(Reply::Pass).collect()
+    }
+}
+
+/// Whether `text` is the start of `1N;rgb:` followed by hex digits and
+/// slashes.
+fn could_be_reply(text: &str) -> bool {
+    const HEAD: &str = "1?;rgb:";
+    for (i, c) in text.chars().enumerate() {
+        let ok = match HEAD.chars().nth(i) {
+            Some('?') => c == '0' || c == '1',
+            Some(h) => c == h,
+            None => c.is_ascii_hexdigit() || c == '/',
+        };
+        if !ok || i > 40 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(c: char, m: KeyModifiers) -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char(c), m))
+    }
+    fn typed(text: &str) -> Vec<Event> {
+        text.chars().map(|c| key(c, KeyModifiers::NONE)).collect()
+    }
+    fn reply(body: &str, end: Event) -> Vec<Event> {
+        let mut v = vec![key(']', KeyModifiers::ALT)];
+        v.extend(typed(body));
+        v.push(end);
+        v
+    }
+    fn run(events: Vec<Event>, expecting: bool) -> Vec<Reply> {
+        let mut r = Replies::default();
+        events.into_iter().flat_map(|e| r.feed(e, expecting)).collect()
+    }
+
+    #[test]
+    fn a_reply_becomes_a_colour_and_nothing_else() {
+        let out = run(reply("11;rgb:fafa/f4f4/f2f2", key('\\', KeyModifiers::ALT)), true);
+        assert_eq!(out, vec![Reply::Colour(11, Rgb { r: 250, g: 244, b: 242 })]);
+        let out = run(reply("10;rgb:29/24/2a", key('g', KeyModifiers::CONTROL)), true);
+        assert_eq!(out, vec![Reply::Colour(10, Rgb { r: 0x29, g: 0x24, b: 0x2a })]);
+    }
+
+    #[test]
+    fn keys_the_person_typed_all_come_through_in_order() {
+        let cases: Vec<Vec<Event>> = vec![
+            // Alt+] then ordinary typing.
+            [vec![key(']', KeyModifiers::ALT)], typed("hello")].concat(),
+            // Something that looks like a reply for a while, then is not.
+            [vec![key(']', KeyModifiers::ALT)], typed("11;rgb:zz")].concat(),
+            // A reply's text with the wrong ending.
+            [vec![key(']', KeyModifiers::ALT)], typed("11;rgb:ff/ff/ff"), vec![Event::Key(KeyCode::Enter.into())]].concat(),
+            // A terminator on something that does not parse.
+            [vec![key(']', KeyModifiers::ALT)], typed("11;"), vec![key('\\', KeyModifiers::ALT)]].concat(),
+            // A mouse event in the middle.
+            [vec![key(']', KeyModifiers::ALT)], typed("1"), vec![Event::FocusLost], typed("x")].concat(),
+            typed("plain text"),
+        ];
+        for events in cases {
+            let out = run(events.clone(), true);
+            let passed: Vec<Event> = out
+                .into_iter()
+                .map(|r| match r {
+                    Reply::Pass(e) => e,
+                    other => panic!("not a key: {other:?}"),
+                })
+                .collect();
+            assert_eq!(passed, events);
+        }
+    }
+
+    #[test]
+    fn nothing_is_held_when_no_reply_is_expected() {
+        let events = reply("11;rgb:fafa/f4f4/f2f2", key('\\', KeyModifiers::ALT));
+        let out = run(events.clone(), false);
+        assert_eq!(out, events.into_iter().map(Reply::Pass).collect::<Vec<_>>());
+    }
+}

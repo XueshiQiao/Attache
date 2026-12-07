@@ -233,7 +233,7 @@ for _ in $(seq 1 40); do driver send-keys -t drv -l $'\e[<65;5;10M'; done
 for _ in $(seq 1 30); do screen | grep -q "NEW BOX · " && break; sleep 0.5; done
 head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" && tail -3 "$RUN/home/.config/attache-tui.toml" | grep -q 'ssh = "ssh://nobody@127.0.0.1:1"' \
     && pass "Add Host appends its block and keeps the file's comment" || fail "Add Host appends its block and keeps the file's comment"
-screen | grep -q "NEW BOX · ssh: connect to host" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep -i "new box" | cut -c1-40))"
+screen | grep -q "NEW BOX · ssh: connect to h" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep -i "new box" | cut -c1-40))"
 
 # Quitting takes every client and the master with it.
 prefix q

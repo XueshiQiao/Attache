@@ -138,6 +138,8 @@ impl App {
                     hosts.push(name.clone());
                 }
                 rows.push(Row::Host(name.clone()));
+                rows.push(Row::HostInfo(name.clone()));
+                hosts.push(name.clone());
                 hosts.push(name.clone());
             }
             hosts.extend(std::iter::repeat_n(name, theirs.len()));
@@ -243,7 +245,8 @@ impl App {
                     }
                 }
                 Row::Blank => {}
-                Row::Host(name) => self.draw_host_heading(buf, rail, y, name),
+                Row::Host(name) => self.draw_host_heading(buf, rail, y, name, 0),
+                Row::HostInfo(name) => self.draw_host_heading(buf, rail, y, name, 1),
                 Row::Gap => {
                     // The selection's card reaches into the gap above its
                     // entry and the gap below it.
@@ -445,40 +448,56 @@ impl App {
         put(buf, &mut tx, y, edge, &count, band.fg(paint.dim()));
     }
 
-    /// A host's heading, when the rail lists more than one: its name in
-    /// capitals on a band tinted toward the accent, so a machine reads as
-    /// the level above its sessions' neutral bands (the owner chose this
-    /// from three drawn side by side, 2026-12-07). What the link is doing
-    /// sits at the right; a host that is down says ssh's own words after
-    /// its name instead, and hovering shows all of them.
-    fn draw_host_heading(&self, buf: &mut Buffer, rail: Rect, y: u16, name: &str) {
+    /// A host's heading, when the rail lists more than one: two rows on a
+    /// band tinted toward the accent, so a machine reads as the level
+    /// above its sessions' neutral bands (the owner chose the band from
+    /// three drawn side by side, and asked for two rows and a picture of a
+    /// computer, 2026-12-07). The first row is a laptop for this machine or
+    /// a globe for one reached over ssh, and the name in capitals — with
+    /// ssh's own words after it when the host is down, which hovering shows
+    /// in full. The second is how the connection is and what is on it.
+    /// Both are emoji with emoji presentation by default, so every
+    /// terminal and `unicode-width` agree they are two cells wide.
+    fn draw_host_heading(&self, buf: &mut Buffer, rail: Rect, y: u16, name: &str, line: u8) {
         let paint = self.paint();
-        let label = if name == "local" { "This machine".to_string() } else { name.to_string() };
         let right = rail.right();
         let edge = right.saturating_sub(1);
-        let (status, colour, why) = match &self.h.link {
-            crate::hosts::Link::Up if self.h.sessions.is_empty() => ("no sessions".to_string(), paint.dim(), None),
-            crate::hosts::Link::Up => ("● online".to_string(), paint.green(), None),
-            crate::hosts::Link::Connecting => ("connecting…".to_string(), paint.amber(), None),
-            crate::hosts::Link::Down(why) => (String::new(), paint.red(), Some(why.clone())),
-        };
         let band = Style::new().bg(paint.selection());
         let mut x = rail.x;
         while x < right {
             put(buf, &mut x, y, right, " ", band);
         }
         x = rail.x;
-        put(buf, &mut x, y, edge, " ", band);
-        put(buf, &mut x, y, edge, &label.to_uppercase(), band.fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
-        put(buf, &mut x, y, edge, " ", band);
-        if let Some(why) = why {
-            let text = truncate_end(&format!("· {why}"), edge.saturating_sub(x) as usize);
-            put(buf, &mut x, y, edge, &text, band.fg(colour));
+        if line == 0 {
+            let (label, icon) = if name == "local" { ("This machine".to_string(), "💻") } else { (name.to_string(), "🌐") };
+            put(buf, &mut x, y, edge, &format!(" {icon}  "), band);
+            put(buf, &mut x, y, edge, &label.to_uppercase(), band.fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
+            if let crate::hosts::Link::Down(why) = &self.h.link {
+                put(buf, &mut x, y, edge, " ", band);
+                let text = truncate_end(&format!("· {why}"), edge.saturating_sub(x) as usize);
+                put(buf, &mut x, y, edge, &text, band.fg(paint.red()));
+            }
+            return;
         }
-        let status_w = status.width() as u16;
-        if status_w > 0 {
-            let mut sx = edge.saturating_sub(status_w).max(x + 1);
-            put(buf, &mut sx, y, edge, &status, band.fg(colour));
+        x = rail.x + 5;
+        let windows = self.h.windows.iter().filter(|w| !self.h.hidden.contains(&w.id)).count();
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let dim = band.fg(paint.dim());
+        match &self.h.link {
+            crate::hosts::Link::Up => {
+                put(buf, &mut x, y, edge, "● ", band.fg(paint.green()));
+                let text = if self.h.sessions.is_empty() {
+                    "online · no sessions".to_string()
+                } else {
+                    format!("online · {} · {}", plural(self.h.sessions.len(), "session"), plural(windows, "window"))
+                };
+                put(buf, &mut x, y, edge, &text, dim);
+            }
+            crate::hosts::Link::Connecting => put(buf, &mut x, y, edge, "connecting…", band.fg(paint.amber())),
+            crate::hosts::Link::Down(_) => {
+                put(buf, &mut x, y, edge, "● ", band.fg(paint.red()));
+                put(buf, &mut x, y, edge, "not connected · click to try again", dim);
+            }
         }
     }
 
@@ -680,7 +699,7 @@ impl App {
         // width usually cuts short.
         if at.y < rail.y + self.list_height(rail) {
             let i = (at.y - rail.y + self.rail_scroll) as usize;
-            if let Some(Row::Host(name)) = self.rows.get(i) {
+            if let Some(Row::Host(name) | Row::HostInfo(name)) = self.rows.get(i) {
                 if let Some(crate::hosts::Link::Down(why)) = self.host_ref(name).map(|h| &h.link) {
                     return vec![(format!("{name} is not connected"), Style::new().add_modifier(Modifier::BOLD)), (why.clone(), Style::new()), ("Click to connect again.".into(), Style::new().fg(DIM))];
                 }
@@ -931,7 +950,7 @@ impl App {
                     self.h.hidden.remove(&id);
                 }
             }
-            Row::Host(name) => self.click_host(&name),
+            Row::Host(name) | Row::HostInfo(name) => self.click_host(&name),
             Row::Blank | Row::Gap | Row::Detail(..) => {}
         }
     }
@@ -1337,6 +1356,15 @@ impl App {
     /// highlight uses as its ground (`Highlight::base`). With the
     /// terminal's colours unknown the highlight is reverse video, whose
     /// colour cannot be matched, and the picture stays as it is.
+    /// The terminal's colours changed: lay every icon's selected-row copy
+    /// on the new colour.
+    pub fn icons_on_new_ground(&mut self) {
+        let keys: Vec<String> = self.chat.images.states.keys().filter(|k| k.starts_with(ICON_PREFIX)).cloned().collect();
+        for key in keys {
+            self.icon_arrived(&key);
+        }
+    }
+
     pub fn icon_arrived(&mut self, key: &str) {
         if !self.outer.answered_colours {
             return;

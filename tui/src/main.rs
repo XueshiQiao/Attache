@@ -75,6 +75,9 @@ pub enum AppEvent {
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
     /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
     Restart,
+    /// The outer terminal answered a colour query asked on focus gained
+    /// (`outer::Replies`): 10 for its text colour, 11 for its background.
+    OuterColour(u8, alacritty_terminal::vte::ansi::Rgb),
     /// A second has passed while a turn's clock is on screen.
     Tick,
     /// Time to redraw the rail's ages ("2m" → "3m").
@@ -199,6 +202,8 @@ pub enum Row {
     Blank,
     /// A host's heading, when the rail lists more than one.
     Host(String),
+    /// The heading's second line: how the connection is, and what is on it.
+    HostInfo(String),
     Session(String),
     Window(String, String),
     /// A window's second or third line (1 or 2): what its conversation is
@@ -373,6 +378,8 @@ pub struct App {
     /// it connects, and the terminal set aside meanwhile.
     signin: Option<(String, Embedded)>,
     events: Sender<AppEvent>,
+    /// Shared with the input thread: until when a colour reply is expected.
+    colour_query: std::sync::Arc<std::sync::atomic::AtomicU64>,
     outer: outer::Outer,
     embedded: Embedded,
     /// One counter for every embedded terminal and control client, so an
@@ -639,10 +646,22 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     // process on a restart.
     let _restartable = restart::install(tx.clone());
     let input_tx = tx.clone();
+    // Until when (ms since the epoch) a colour reply is expected: set by the
+    // main thread when it asks, on focus gained.
+    let colour_query = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let expected = colour_query.clone();
     std::thread::spawn(move || {
+        let mut replies = outer::Replies::default();
         while let Ok(event) = cevent::read() {
-            if input_tx.send(AppEvent::Input(event)).is_err() {
-                break;
+            let expecting = expected.load(std::sync::atomic::Ordering::Relaxed) > now_ms();
+            for reply in replies.feed(event, expecting) {
+                let sent = match reply {
+                    outer::Reply::Pass(event) => input_tx.send(AppEvent::Input(event)),
+                    outer::Reply::Colour(which, rgb) => input_tx.send(AppEvent::OuterColour(which, rgb)),
+                };
+                if sent.is_err() {
+                    return;
+                }
             }
         }
     });
@@ -703,6 +722,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         restore_front: None,
         signin: None,
         events: tx.clone(),
+        colour_query,
         outer,
         embedded,
         next_generation: 1,
@@ -1022,6 +1042,7 @@ impl App {
     fn handle(&mut self, event: AppEvent) {
         match event {
             AppEvent::Input(event) => self.on_input(event),
+            AppEvent::OuterColour(which, rgb) => self.outer_colour(which, rgb),
             AppEvent::Term(generation, event) => {
                 if generation == self.embedded.generation {
                     self.on_term(Focus::Tmux, event);
@@ -1536,6 +1557,7 @@ impl App {
                 let gained = matches!(event, Event::FocusGained);
                 if gained {
                     self.listen_for_desktop_calls();
+                    self.ask_outer_colours();
                 }
                 let events = self.events.clone();
                 self.refresher.focus(gained, &events);
@@ -1546,6 +1568,46 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Ask the outer terminal its colours again: its theme may have changed
+    /// while the person was elsewhere (Ghostty's config, the system going
+    /// dark). Only a terminal that answered at start is asked; the answer
+    /// is picked out of the input by `outer::Replies`. Writing to the
+    /// terminal is the one kind of output the main thread does itself.
+    fn ask_outer_colours(&mut self) {
+        if !self.outer.answered_colours {
+            return;
+        }
+        self.colour_query.store(now_ms() + 1000, std::sync::atomic::Ordering::Relaxed);
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
+        let _ = out.flush();
+    }
+
+    /// A colour the terminal answered: when it changed, everything drawn
+    /// from it is drawn again, and every pane's program is told the new
+    /// colours (`report_pane_colours`) by reporting them afresh.
+    fn outer_colour(&mut self, which: u8, rgb: alacritty_terminal::vte::ansi::Rgb) {
+        let slot = if which == 10 { &mut self.outer.foreground } else { &mut self.outer.background };
+        if *slot == rgb {
+            return;
+        }
+        *slot = rgb;
+        if which == 11 {
+            let bg = self.outer.background;
+            overlay::set_ground(if self.outer.truecolor { Color::Rgb(bg.r, bg.g, bg.b) } else { Color::Indexed(embed::nearest_256(bg)) });
+        }
+        self.icons_on_new_ground();
+        for name in self.host_names() {
+            self.with_host(&name, |app| {
+                app.h.reported_panes.clear();
+                app.h.refresh_wanted = true;
+                for page in app.h.chat.pages.values_mut() {
+                    page.cache = Default::default();
+                }
+            });
         }
     }
 
@@ -2054,4 +2116,9 @@ impl App {
             let _ = out.flush();
         }
     }
+}
+
+/// Milliseconds since the epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
