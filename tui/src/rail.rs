@@ -159,17 +159,12 @@ impl App {
                     for line in 1..self.entry_parts(window).len() as u8 {
                         rows.push((Row::Detail(session.id.clone(), window.id.clone(), line), Line::default()));
                     }
-                    rows.push((Row::Gap, Line::default()));
-                    // Below the entry's gap, so the selection's card around
-                    // the entry stays whole: one line per agent when more
-                    // than one pane of the window has one.
-                    let agents = self.window_agents(&window.id);
-                    if agents.len() > 1 {
-                        for a in agents {
-                            rows.push((Row::Pane(session.id.clone(), window.id.clone(), a.pane.clone()), Line::default()));
-                        }
-                        rows.push((Row::Gap, Line::default()));
+                    // The window's agents, as its children inside its
+                    // entry, when more than one of its panes has one.
+                    for pane in self.child_panes(window) {
+                        rows.push((Row::Pane(session.id.clone(), window.id.clone(), pane), Line::default()));
                     }
+                    rows.push((Row::Gap, Line::default()));
                 }
             }
             if hidden > 0 {
@@ -257,23 +252,30 @@ impl App {
                     // The selection's card reaches into the gap above its
                     // entry and the gap below it.
                     let card_row = match (i.checked_sub(1).and_then(|p| self.rows.get(p)), self.rows.get(i + 1)) {
-                        (_, Some(Row::Window(s, w))) if self.is_selected(s, w, &current_session, &current_window) => Some(0),
-                        (Some(Row::Window(s, w) | Row::Detail(s, w, _)), _) if self.is_selected(s, w, &current_session, &current_window) => {
-                            Some(CARD_ROWS - 1)
+                        (_, Some(Row::Window(s, w))) if self.is_selected(s, w, &current_session, &current_window) => {
+                            Some((w.clone(), false))
+                        }
+                        (Some(Row::Window(s, w) | Row::Detail(s, w, _) | Row::Pane(s, w, _)), _)
+                            if self.is_selected(s, w, &current_session, &current_window) =>
+                        {
+                            Some((w.clone(), true))
                         }
                         _ => None,
                     };
-                    if let Some(key) = card_row.and_then(|_| self.selection_card(rail.width)) {
-                        self.add_rail_picture(Placement {
-                            key,
-                            x: rail.x,
-                            y,
-                            cols: rail.width,
-                            rows: 1,
-                            from: card_row.unwrap_or(0),
-                            rows_total: CARD_ROWS,
-                            z: CARD_Z,
-                        });
+                    let card_row = card_row.and_then(|(w, below)| self.window(&w).map(|w| (self.card_rows(w), below)));
+                    if let Some((total, below)) = card_row {
+                        if let Some(key) = self.selection_card(rail.width, total) {
+                            self.add_rail_picture(Placement {
+                                key,
+                                x: rail.x,
+                                y,
+                                cols: rail.width,
+                                rows: 1,
+                                from: if below { total - 1 } else { 0 },
+                                rows_total: total,
+                                z: CARD_Z,
+                            });
+                        }
                     }
                     if !underline.is_empty() {
                         while x < right {
@@ -305,7 +307,8 @@ impl App {
                     };
                     let is_current = current_session.as_deref() == Some(session.as_str());
                     let selected = self.is_selected(session, id, &current_session, &current_window);
-                    let card = if selected { self.selection_card(rail.width) } else { None };
+                    let total = self.card_rows(window);
+                    let card = if selected { self.selection_card(rail.width, total) } else { None };
                     let mut style = Style::new().add_modifier(underline);
                     if selected {
                         style = match &card {
@@ -332,7 +335,7 @@ impl App {
                             cols: rail.width,
                             rows: 1,
                             from: line as u16 + 1,
-                            rows_total: CARD_ROWS,
+                            rows_total: total,
                             z: CARD_Z,
                         });
                     }
@@ -346,37 +349,69 @@ impl App {
                     x = rail.x + 6;
                     self.draw_entry_line(buf, x, y, right, window, line, style, &hl);
                 }
-                Row::Pane(_, id, pane) => {
+                Row::Pane(session, id, pane) => {
                     let Some(window) = self.window(id) else { continue };
                     let Some(agent) = self.h.chat.agents.iter().find(|a| &a.pane == pane) else { continue };
-                    // `   ▸ ✳ Fix the rail            needs you`: the pane
-                    // tmux has active (the one the chat page shows) marked
-                    // and in full colour, the others dim.
+                    // `      ├▸✳ Fix the rail         needs you`: a child of
+                    // the window's entry, inside its card. The pane tmux
+                    // has active — the one the chat page shows — is marked
+                    // and in full ink, the others dim.
+                    let selected = self.is_selected(session, id, &current_session, &current_window);
+                    let total = self.card_rows(window);
+                    let card = if selected { self.selection_card(rail.width, total) } else { None };
+                    let mut style = Style::new().add_modifier(underline);
+                    if selected {
+                        style = match &card {
+                            Some(_) => hl.base(style).bg(Color::Reset),
+                            None => hl.base(style),
+                        };
+                    }
+                    if dragged.as_deref() == Some(id.as_str()) {
+                        style = style.add_modifier(Modifier::DIM);
+                    }
+                    let mut fx = rail.x;
+                    while fx < right {
+                        put(buf, &mut fx, y, right, " ", style);
+                    }
+                    let children = self.child_panes(window);
+                    let k = children.iter().position(|p| p == pane).unwrap_or(0);
+                    if let Some(key) = card {
+                        self.add_rail_picture(Placement {
+                            key,
+                            x: rail.x,
+                            y,
+                            cols: rail.width,
+                            rows: 1,
+                            from: 1 + self.entry_parts(window).len() as u16 + k as u16,
+                            rows_total: total,
+                            z: CARD_Z,
+                        });
+                    }
                     let active = window.pane == *pane;
-                    let base = Style::new().add_modifier(underline);
-                    let text_style = if active { base } else { base.fg(DIM) };
+                    let last = k + 1 == children.len();
                     let edge = right.saturating_sub(1);
-                    x = rail.x + 4;
-                    put(buf, &mut x, y, edge, if active { "▸ " } else { "  " }, base);
+                    x = rail.x + 6;
+                    let branch = match (last, active) {
+                        (false, false) => "├ ",
+                        (false, true) => "├▸",
+                        (true, false) => "└ ",
+                        (true, true) => "└▸",
+                    };
+                    put(buf, &mut x, y, edge, branch, hl.mark(style, DIM));
                     let (mark, colour) = kind_mark(&agent.kind);
-                    put(buf, &mut x, y, edge, mark, colour.map_or(text_style, |c| base.fg(c)));
-                    put(buf, &mut x, y, edge, " ", base);
-                    let (word, colour) = phase_word(agent);
-                    let word_w = word.width() as u16;
+                    put(buf, &mut x, y, edge, mark, colour.map_or(style, |c| hl.mark(style, c)));
+                    put(buf, &mut x, y, edge, " ", style);
+                    let state = phase_word(agent);
+                    let word_w = state.0.width() as u16;
                     let limit = edge.saturating_sub(word_w + 1);
-                    let mut title = text_style;
+                    let mut title = if active { style } else { hl.mark(style, DIM) };
                     if agent.phase == crate::agents::Phase::Done {
                         title = title.add_modifier(Modifier::BOLD);
                     }
                     let heading = truncate_end(&self.agent_heading(agent), limit.saturating_sub(x) as usize);
                     put(buf, &mut x, y, limit, &heading, title);
                     let mut sx = edge.saturating_sub(word_w).max(x + 1);
-                    put(buf, &mut sx, y, edge, word, base.fg(colour));
-                    if !underline.is_empty() {
-                        while x < right {
-                            put(buf, &mut x, y, right, " ", base);
-                        }
-                    }
+                    put(buf, &mut sx, y, edge, state.0, hl.mark(style, state.1));
                 }
                 Row::Hidden(_, count) => {
                     let text = format!("    {count} hidden · show");
@@ -765,8 +800,11 @@ impl App {
                 // on the rail — blank space, the title, the usage block, the
                 // footer — the menu for making things.
                 let target = match self.rows.get(row).filter(|_| in_list) {
-                    Some(Row::Window(session, window) | Row::Pane(session, window, _)) => {
-                        MenuFor::Window { session: session.clone(), window: window.clone() }
+                    Some(Row::Window(session, window)) => {
+                        MenuFor::Window { session: session.clone(), window: window.clone(), pane: None }
+                    }
+                    Some(Row::Pane(session, window, pane)) => {
+                        MenuFor::Window { session: session.clone(), window: window.clone(), pane: Some(pane.clone()) }
                     }
                     Some(Row::Session(session)) => MenuFor::Session { session: session.clone() },
                     _ => MenuFor::Rail,
@@ -814,12 +852,18 @@ impl App {
             }
             Row::Window(session, window) => {
                 if double {
-                    self.run_action(Action::RenameWindow { window });
+                    self.run_action(Action::RenameWindow { window, pane: None });
                 } else {
                     self.select(&session, Some(&window));
                 }
             }
-            Row::Pane(session, window, pane) => self.select_pane(&session, &window, &pane),
+            Row::Pane(session, window, pane) => {
+                if double {
+                    self.run_action(Action::RenameWindow { window, pane: Some(pane) });
+                } else {
+                    self.select_pane(&session, &window, &pane);
+                }
+            }
             Row::Hidden(session, _) => {
                 let ids: Vec<String> =
                     self.h.windows.iter().filter(|w| w.session == session).map(|w| w.id.clone()).collect();
@@ -902,6 +946,14 @@ impl App {
     /// reads meaning into a title — attache-cli does, so the phone and the
     /// Mac app draw the same words. The tmux window name is not used.
     pub fn heading(&self, window: &Window) -> String {
+        // Several agents: none of them names the window, so its folder
+        // does (the repository's name, else the folder's).
+        if self.child_panes(window).len() > 1 {
+            return match self.h.repos.get(&window.id) {
+                Some(repo) => repo.name.clone(),
+                None => self.place(window),
+            };
+        }
         if let Some(a) = self.window_agent(&window.id) {
             return self.agent_heading(a);
         }
@@ -941,29 +993,34 @@ impl App {
     /// The row a drop line after the entry starting at `row` is drawn on:
     /// the gap below it.
     fn line_below(&self, row: usize) -> usize {
-        let mut end = self.entry_end(row);
-        if matches!(self.rows.get(end + 1), Some(Row::Gap)) {
-            end += 1;
-        }
-        // The window's agent lines belong to it: the line goes below them.
-        if matches!(self.rows.get(end + 1), Some(Row::Pane(..))) {
-            while matches!(self.rows.get(end + 1), Some(Row::Pane(..))) {
-                end += 1;
-            }
-            if matches!(self.rows.get(end + 1), Some(Row::Gap)) {
-                end += 1;
-            }
-        }
-        end
+        let end = self.entry_end(row);
+        if matches!(self.rows.get(end + 1), Some(Row::Gap)) { end + 1 } else { end }
     }
 
     /// The last rail row belonging to the entry that starts at `row`.
     fn entry_end(&self, row: usize) -> usize {
         let mut end = row;
-        while matches!(self.rows.get(end + 1), Some(Row::Detail(..))) {
+        while matches!(self.rows.get(end + 1), Some(Row::Detail(..) | Row::Pane(..))) {
             end += 1;
         }
         end
+    }
+
+    /// The panes listed as a window's children: its agents' panes in tmux's
+    /// order, when more than one pane has an agent; none when one or none
+    /// does, and the entry speaks for that agent alone.
+    pub fn child_panes(&self, window: &Window) -> Vec<String> {
+        let agents = self.window_agents(&window.id);
+        if agents.len() < 2 {
+            return Vec::new();
+        }
+        agents.into_iter().map(|a| a.pane.clone()).collect()
+    }
+
+    /// The selection card's height for a window: the gap above, the
+    /// entry's lines, its children, the gap below.
+    fn card_rows(&self, window: &Window) -> u16 {
+        2 + self.entry_parts(window).len() as u16 + self.child_panes(window).len() as u16
     }
 
     /// Whether any entry on the rail says how long ago, so the clock has
@@ -1108,13 +1165,13 @@ impl App {
     /// anywhere, the text cannot move off its rows (the owner's choice
     /// among mock-ups, 2026-12-04). Its key, or None for the cells' own
     /// reverse colours.
-    fn selection_card(&self, cols: u16) -> Option<String> {
+    fn selection_card(&self, cols: u16, rows: u16) -> Option<String> {
         if !self.cards_shown() {
             return None;
         }
         let (_, ground) = self.highlight().0?;
         let (r, g, b) = colour_rgb(ground)?;
-        Some(format!("{CARD_PREFIX}{r:02x}{g:02x}{b:02x}:{cols}"))
+        Some(format!("{CARD_PREFIX}{r:02x}{g:02x}{b:02x}:{cols}:{rows}"))
     }
 
     /// Whether this frame's rail pictures will be on screen with text over
@@ -1158,9 +1215,10 @@ impl App {
                 let base = base.to_string();
                 self.chat.images.derive(&base, p.key.clone(), |image| flatten(image, ground));
             } else if let Some(rest) = p.key.strip_prefix(CARD_PREFIX) {
-                let Some((colour, cols)) = rest.split_once(':') else { continue };
-                let (Some(colour), Ok(cols)) = (hex(colour), cols.parse::<u32>()) else { continue };
-                let (w, h) = (cols * cw, CARD_ROWS as u32 * ch);
+                let mut parts = rest.split(':');
+                let (Some(colour), Some(cols), Some(rows)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                let (Some(colour), Ok(cols), Ok(rows)) = (hex(colour), cols.parse::<u32>(), rows.parse::<u32>()) else { continue };
+                let (w, h) = (cols * cw, rows * ch);
                 // Over the entry and 0.4 of the gap above and below it —
                 // room around the text, and 0.6 of a row left between the
                 // card and the next entry — short of the rail's edges by a
@@ -1282,14 +1340,22 @@ impl App {
         let mut x = x;
         let parts = self.entry_parts(window);
         let Some(part) = parts.get(line) else { return };
-        let agent = self.window_agent(&window.id);
+        // A window with agents in several panes: the entry is the window's
+        // own — its folder, how many agents, the most urgent state (first
+        // in attache-cli's order) — and each agent is a child line below.
+        let children = self.child_panes(window).len();
+        let agent = if children > 1 {
+            self.h.chat.agents.iter().find(|a| a.window == window.id)
+        } else {
+            self.window_agent(&window.id)
+        };
         let edge = right.saturating_sub(1);
         match part {
             Part::Title => {
                 let heading = self.heading(window);
                 // Right to left: how long ago, the state's dot, the tags.
                 let mut tail: Vec<(String, Style)> = Vec::new();
-                if let Some(a) = agent.filter(|a| a.since > 0) {
+                if let Some(a) = agent.filter(|a| a.since > 0 && children < 2) {
                     tail.push((format!(" {}", age(a.since, now())), hl.mark(style, DIM)));
                 }
                 // The state is in words on the second line; a dot only when
@@ -1303,7 +1369,7 @@ impl App {
                 let tail_w: u16 = tail.iter().map(|(t, _)| t.width() as u16).sum();
                 // A finished turn nobody has looked at yet reads as unread.
                 let mut title_style = style;
-                if agent.is_some_and(|a| a.phase == crate::agents::Phase::Done) {
+                if self.h.chat.agents.iter().any(|a| a.window == window.id && a.phase == crate::agents::Phase::Done) {
                     title_style = title_style.add_modifier(Modifier::BOLD);
                 }
                 let limit = edge.saturating_sub(tail_w);
@@ -1317,7 +1383,7 @@ impl App {
             Part::Detail => {
                 // `✳ Attache · fix/rail-flicker      needs you`
                 // The mark in text only where the badge is not drawn.
-                if let Some(a) = agent.filter(|_| self.badge_key(window).is_none()) {
+                if let Some(a) = agent.filter(|_| self.badge_key(window).is_none() && children < 2) {
                     let (mark, colour) = kind_mark(&a.kind);
                     let mark_style = match colour {
                         Some(c) => hl.mark(style, c),
@@ -1328,7 +1394,19 @@ impl App {
                 }
                 let state = agent.filter(|_| self.rail_agent_text).map(phase_word);
                 let state_w = state.map(|(w, _)| w.width() as u16 + 1).unwrap_or(0);
-                if self.rail_git {
+                if children > 1 {
+                    // The heading is already the repository; here its
+                    // branch, when it is not the main line, and the count.
+                    let mut text = match self.h.repos.get(&window.id) {
+                        Some(repo) if repo.branch != "main" && repo.branch != "master" && self.rail_git => {
+                            format!("{} · ", repo.branch)
+                        }
+                        _ => String::new(),
+                    };
+                    text.push_str(&format!("{children} agents"));
+                    let room = edge.saturating_sub(x + state_w);
+                    put(buf, &mut x, y, edge, &head_truncate(&text, room as usize), hl.mark(style, DIM));
+                } else if self.rail_git {
                     let place = self.place(window);
                     let room = edge.saturating_sub(x + state_w);
                     let text = head_truncate(&place, room as usize);
@@ -1576,9 +1654,6 @@ fn picture_colour(name: &str) -> Color {
 const ICON_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 2;
 /// The selection's card, below the icons on it.
 const CARD_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 3;
-/// The rows the card's picture covers: the gap above the entry, its two
-/// lines, the gap below.
-const CARD_ROWS: u16 = 4;
 const BADGE_Z: i32 = crate::chat::images::UNDER_GROUNDED_CELLS - 1;
 
 /// The agent badges, built in (`assets/agents/README.md`).

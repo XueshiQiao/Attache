@@ -21,7 +21,7 @@ pub fn quote(text: &str) -> String {
 impl App {
     pub fn menu_items(&self, target: &MenuFor) -> Vec<MenuItem> {
         match target {
-            MenuFor::Window { session, window } => self.window_menu(session, window),
+            MenuFor::Window { session, window, pane } => self.window_menu(session, window, pane.as_deref()),
             MenuFor::Session { session } => self.session_menu(session),
             MenuFor::Rail => self.rail_menu(),
             MenuFor::Chat { session, window, pane, selected, message } => {
@@ -35,11 +35,11 @@ impl App {
                 if !items.is_empty() {
                     items.push(MenuItem::separator());
                 }
-                items.extend(self.window_menu(session, window));
+                items.extend(self.window_menu(session, window, Some(pane)));
                 items
             }
             MenuFor::Pane { session, window, col, row } => {
-                let mut items = self.window_menu(session, window);
+                let mut items = self.window_menu(session, window, None);
                 items.push(MenuItem::separator());
                 items.push(MenuItem::action("tmux's Own Menu", Action::PassRightClick { col: *col, row: *row }));
                 items
@@ -47,7 +47,7 @@ impl App {
         }
     }
 
-    fn window_menu(&self, session: &str, window: &str) -> Vec<MenuItem> {
+    fn window_menu(&self, session: &str, window: &str, pane: Option<&str>) -> Vec<MenuItem> {
         let Some(w) = self.window(window) else { return vec![MenuItem::disabled("This window is gone")] };
         let mut tags = MenuItem::submenu("Tags", self.tags_menu(window, &w.tags));
         tags.dots = w
@@ -56,8 +56,11 @@ impl App {
             .filter_map(|t| self.h.tags.iter().find(|tag| &tag.id == t))
             .map(|t| host::tag_color(&t.color))
             .collect();
-        let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into() })];
-        let pane = self.heading_pane(&w);
+        // On one agent's line of a window with several, Rename is that
+        // agent's pane; elsewhere the pane the window is named after.
+        let pane = pane.filter(|p| self.h.chat.agents.iter().any(|a| a.pane == *p && a.window == window)).map(str::to_string);
+        let mut items = vec![MenuItem::action("Rename…", Action::RenameWindow { window: window.into(), pane: pane.clone() })];
+        let pane = pane.unwrap_or_else(|| self.heading_pane(&w));
         if self.h.pane_titles.get(&pane).is_some_and(|t| t.renamed) {
             items.push(MenuItem::action("Restore Title", Action::RestoreTitle { pane }));
         }
@@ -256,15 +259,25 @@ impl App {
 
     pub fn run_action(&mut self, action: Action) {
         match action {
-            Action::RenameWindow { window } => {
+            Action::RenameWindow { window, pane } => {
                 let Some(w) = self.window(&window).cloned() else { return };
                 if self.h.cli.is_none() {
                     self.status = Some(("Renaming needs attache-cli".into(), true));
                     return;
                 }
-                let pane = self.heading_pane(&w);
-                let was = self.heading(&w);
-                let mut d = Dialog::new(format!("Rename window {}", w.index), Purpose::RenamePane { pane, was: was.clone() });
+                // A window with agents in several panes is named after its
+                // folder, which a rename cannot change: renaming it renames
+                // the agent in front, the way its chat page is titled.
+                let agent = match &pane {
+                    Some(p) => self.h.chat.agents.iter().find(|a| &a.pane == p).cloned(),
+                    None if !self.child_panes(&w).is_empty() => self.window_agent(&w.id).cloned(),
+                    None => None,
+                };
+                let (pane, was, title) = match agent {
+                    Some(a) => (a.pane.clone(), self.agent_heading(&a), format!("Rename {}", a.label())),
+                    None => (self.heading_pane(&w), self.heading(&w), format!("Rename window {}", w.index)),
+                };
+                let mut d = Dialog::new(title, Purpose::RenamePane { pane, was: was.clone() });
                 d.fields.push(Field::new("Name", was));
                 d.message = vec!["Every client shows this name, and nothing running in the window can change it until you restore its title.".into()];
                 d.confirm = "Rename".into();

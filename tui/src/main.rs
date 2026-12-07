@@ -97,7 +97,8 @@ enum Exit {
 /// from a stale copy.
 #[derive(Clone, Debug)]
 pub enum Action {
-    RenameWindow { window: String },
+    /// Renames `pane`, else the pane the window is named after.
+    RenameWindow { window: String, pane: Option<String> },
     /// Gives a renamed pane's title back to the program in it.
     RestoreTitle { pane: String },
     ToggleTag { window: String, tag: String },
@@ -149,7 +150,9 @@ pub enum Purpose {
 
 #[derive(Clone)]
 pub enum MenuFor {
-    Window { session: String, window: String },
+    /// `pane`: the agent's line it was opened on, in a window with agents
+    /// in several panes; Rename and Restore Title are then that pane's.
+    Window { session: String, window: String, pane: Option<String> },
     Session { session: String },
     /// A right-click on tmux itself: the current window's menu, plus a way
     /// to hand that click back to tmux. `col`/`row` are where it was, in
@@ -1674,7 +1677,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 if let Some((_, window)) = current {
-                    self.run_action(Action::RenameWindow { window });
+                    self.run_action(Action::RenameWindow { window, pane: None });
                 }
             }
             KeyCode::Char('h') => {
@@ -1698,7 +1701,7 @@ impl App {
                         .position(|(r, h)| *r == Row::Window(session.clone(), window.clone()) && *h == front);
                     let y = row.map(|r| (r as u16).saturating_sub(self.rail_scroll)).unwrap_or(2);
                     let mut menu = Menu::new(Position { x: 4, y });
-                    let target = MenuFor::Window { session, window };
+                    let target = MenuFor::Window { session, window, pane: None };
                     let items = self.menu_items(&target);
                     menu.on_key(&items, &KeyEvent::from(KeyCode::Down));
                     self.overlay = Some(Overlay::Menu(menu, target, None));
