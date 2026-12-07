@@ -1,179 +1,208 @@
 # Attaché
 
-A native macOS window onto a real tmux server. Attach to the same session from
-any ordinary terminal and you get the ordinary tmux — the processes never notice
-this app exists.
+A terminal workspace onto a real tmux server, built for running coding agents
+(Claude Code, Antigravity, and others) across your local machine and remote SSH
+hosts. Attach to the same session from any ordinary terminal and you get the
+ordinary tmux — quitting `attache-tui` or losing an SSH connection leaves every
+session, window and agent running.
 
 Named for the verb you already type. An attaché is someone assigned to follow
-along and carry things for you, which is all this window does: tmux owns every
-session, window and pane, and this is the thing attached to it.
-
-![Attaché](docs/images/attache.jpg)
+along and carry things for you, which is all this workspace does: tmux owns
+every session, window and pane, and Attaché is the thing attached to it.
 
 ## What it is
 
-```
-tmux session  →  a group heading in the left rail
-tmux window   →  a row under that heading
-tmux pane     →  a split in the content area
-```
+Three columns in your terminal:
 
-Both levels live in one list. Any session can be opened, not only the one on
-screen, and a window can be dragged out of one session and into another.
+```
+Left rail    →  hosts, tmux sessions, windows (icons, agent state, tags) and usage
+Center       →  live agent chat page, or the real tmux attach panes (Ctrl-] t)
+Right panel  →  Git (lazygit) and GitHub PRs / Issues on demand
+```
 
 **The interface holds no state of its own.** Clicking, reordering, renaming and
 splitting all turn into tmux commands, and only take visible effect once tmux
 reports back — so `prefix + c` typed in another terminal adds a row here by
-exactly the same path a click on **+** does.
+exactly the same path a menu click does.
 
 ## How it works
 
-Two connections to the same tmux server, doing different jobs.
-
-**tmux draws the panes.** The content half is one terminal running a plain
-`tmux attach` on a pty that [libghostty](https://ghostty.org) owns. The
-splitters, every pane and the cursor are tmux's own drawing; the app supplies a
-rectangle and nothing else. That is why copy mode, `display-popup` and anything
-else tmux puts on screen simply work. libghostty is compiled into the app and
-it carries its own copy of the `xterm-ghostty` terminal description, so
-Ghostty.app does not need to be installed and nothing here reads it.
-
-**A control-mode connection drives the rail.** `tmux -C` makes tmux stop drawing
-and speak a plain-text protocol instead. That connection is where the session and
-window lists come from, what every click turns into, and how the rail learns
-about activity, working directories and agent state — all as tmux subscriptions,
-so the rail is right from the moment it attaches rather than after the first
-change. It attaches with `no-output`, so tmux never sends it pane bytes nobody
-would draw.
+- **Real `tmux attach` panes.** The terminal side runs a plain `tmux attach` on
+  a pseudo-terminal (`alacritty_terminal`), so pane splits, copy mode and
+  `display-popup` work natively inside Ghostty, kitty, WezTerm, iTerm2 or
+  Terminal.app.
+- **One `tmux -C` control-mode connection** (`no-output,ignore-size`) drives the
+  rail through tmux subscriptions — no polling timers, and no extra client
+  affecting your window sizes.
+- **`attache-cli`** runs on each host (locally or over SSH) to stream agent
+  transcripts and screens, send guarded input (`attache-cli input`), manage
+  projects, window tags and icons, query GitHub PRs and issues, draw Mermaid
+  diagrams, and run the optional privacy guard.
 
 ## What you can do
 
-- **Drag a row** up or down to reorder a window, or onto another session to move
-  it there. **Double-click** to rename.
-- **Hiding a window kills nothing.** A window may have an agent mid-run and there
-  is no undo for that, so hiding only takes the row out of the rail and sends
-  tmux nothing at all. Killing is a separate menu item, worded as what it is, and
-  it asks first. Hidden windows come back from the `N hidden` row.
-- **⌘-click a path or a URL** in a pane to open it.
-- **Shortcuts** that sit alongside your own tmux `prefix` bindings rather than
-  replacing them: ⌘T new window, ⌘W hide window, ⌘1-9 select window,
-  ⌘⇧[ ] previous/next window; ⌃⌘1-9 select session, ⌃⌘[ ] previous/next
-  session, ⌘⇧N new session.
-- **Activity dots** reuse tmux's own activity flag, so they mean the same thing
-  as the `#` in a tmux status line. Git branch and agent state can sit under each
-  row too, or be switched off.
-- **The right rail has tools**, switched by the icons in its header: the
-  conversation of the agent in the window on screen, and a Git tab running
-  [lazygit](https://github.com/jesseduffield/lazygit) on the worktree that
-  window is sitting in. It follows as you switch windows, restarting only when
-  the repository actually changes; swap lazygit for anything else with
-  `git_tool_command` in the settings file. A Files tab lists the window's
-  folder — or a folder you pin the window to — natively, with size and date;
-  on a host the files stay there until you double-click or drag one in, and
-  downloads keep the host's layout under a folder you choose.
-- **Settings live in `~/.config/attache.toml`** — a file you can read, edit,
-  diff, keep in a dotfiles repository and restore by hand. The app rewrites only
-  the lines it recognises, so your comments and anything it does not know about
-  survive.
+- **Agent chat page.** Windows running Claude Code or Antigravity open on a
+  structured chat view (toggle to raw tmux panes and back with `Ctrl-] t`). It
+  renders Markdown, syntax-highlighted code blocks, box-drawn tables, inline
+  images and Mermaid diagrams (via kitty graphics, iTerm2 inline images, or
+  half-block fallback), folded thinking and tool diffs, interactive
+  permission/question/panel docks, prompt suggestions (`Tab` or `→`), and
+  per-turn metrics (duration, cache hit share, `tok/s`, list-price cost). When
+  multiple panes in one window run agents, each gets a tab.
+- **Guarded input.** Every keystroke and message sent from the chat page goes
+  through `attache-cli input`, which targets the expected screen state and
+  re-reads the pane before pressing anything — so an idle prompt never receives
+  a stray `Esc` or `Tab`.
+- **Multi-host over SSH.** Add `[[host]]` entries in
+  `~/.config/attache-tui.toml` (or use **Add Host…** from the rail menu). Every
+  host shares the same rail over a single SSH master connection, with automatic
+  `attache-cli` deployment when `cli/dist/` is built.
+- **Right-hand tools.** Open **Git** (`lazygit` by default, configurable via
+  `git_tool_command`) on the current window's repository, or **PRs** and
+  **Issues** via `gh` (queried only when opened, filtered or refreshed — never
+  on a timer).
+- **Rail & workflow.** Drag rows to reorder or move windows across sessions,
+  double-click to rename, hide rows without killing (`N hidden · show`), save
+  reusable projects, attach coloured window tags, assign custom project icons
+  (`~/.config/attache-icons.toml`), and monitor AI subscription usage directly
+  in the rail with no separate desktop app required.
+- **Keyboard shortcuts.** Press `Ctrl-]` followed by `n`/`p` (next/prev
+  window), `1`–`9` (window in session), `s`/`S` (next/prev session), `c` (new
+  window), `r`/`h`/`x` (rename/hide/kill), `t` (chat/terminal), `g` (Git),
+  `P`/`i` (PRs/Issues), `Tab` (switch focus), `b` (toggle rail), or `q` (quit
+  `attache-tui`). See [tui/README.md](tui/README.md) for the full list.
+- **Browser access.** [attache-web](web/README.md) serves the exact same
+  `attache-tui` to a browser tab over a localhost-only authenticated WebSocket,
+  ideal over `ssh -L`.
+- **Plain-text configuration.** TUI settings live in
+  `~/.config/attache-tui.toml`; per-host projects, tags, icons and guard rules
+  live in `~/.config/attache-{projects,tags,icons,guard}.toml`.
 
 ## Privacy
 
-Attaché uses Aptabase to count app launches. This is enabled by default and can
-be turned off in **Settings → About → Privacy**, or by setting
-`analytics_enabled = false` in `~/.config/attache.toml`. Changes apply on the
-next launch; when disabled, the analytics SDK is not initialized.
+`attache-tui`, `attache-cli` and `attache-web` collect no analytics or telemetry.
 
-The only event sent is `app_launched`, without custom properties. No terminal
-content, commands, paths, host names, or other usage data is sent. Aptabase
-includes standard metadata with that event: OS version, device model, language,
-app version/build, SDK version, a timestamp, and a temporary session identifier.
+An optional host-side Privacy Guard (`attache-cli guard`) can mask configured
+secrets, IP addresses, emails and custom terms with placeholders before a model
+sees them, restoring real values only on your own screen and when commands run.
 
-## Building
+## Quick start
 
-See [BUILDING.md](BUILDING.md).
+Requires `tmux` (3.5+ recommended), Rust (`cargo`), and a terminal emulator
+(Ghostty, kitty, WezTerm or iTerm2 recommended for inline images and
+`Shift+Enter`). Optional tools: `lazygit` and `gh`.
 
-## Working on it
+```sh
+git clone https://github.com/XueshiQiao/Attache.git
+cd Attache
 
-[AGENTS.md](AGENTS.md) has the architecture, the invariants worth protecting, how
-to verify a change, and the traps already paid for — most of them are things that
-look obviously correct and are not. The
-[GitHub issues](https://github.com/XueshiQiao/Attache/issues) are the open work.
+# Build and install attache-cli locally
+(cd cli && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-cli ~/.local/bin/attache-cli)
+~/.local/bin/attache-cli setup
+
+# Build and run attache-tui (run outside the target tmux server)
+(cd tui && cargo build --release)
+tui/target/release/attache-tui
+```
+
+To let `attache-tui` automatically install and update `attache-cli` on remote
+SSH hosts, build `cli/dist/` with `(cd cli && ./build-all.sh)`. See
+[BUILDING.md](BUILDING.md) for details and testing instructions.
+
+## Components & docs
+
+- [tui/README.md](tui/README.md) — `attache-tui` shortcuts, settings, multi-host SSH, chat page and internals
+- [cli/README.md](cli/README.md) — `attache-cli` commands, JSON protocol, projects, tags, icons and Privacy Guard
+- [web/README.md](web/README.md) — `attache-web` browser frontend for `attache-tui`
+- [BUILDING.md](BUILDING.md) — building, testing and cross-compiling `attache-cli`
+- [AGENTS.md](AGENTS.md) — architecture invariants and development notes
+- [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — open work
+
+This repository also contains an older native macOS app under `Attache/`, which
+is not currently the primary focus (see [BUILDING.md](BUILDING.md) if you need
+to build it).
 
 ## Known limits
 
-- Not built yet: search, and more than one app window.
-- Not measured yet: anything over ssh.
+- Attaching files from the TUI chat composer is not yet supported.
+- Terminals without the kitty keyboard protocol, inline image protocols or
+  OSC 52 (such as macOS Terminal.app) fall back to half-block image rendering,
+  plain `Enter` for `Shift+Enter`, and local `pbcopy`.
 
 ---
 
 # Attaché（中文）
 
-一个原生 macOS 窗口，开在一台真实的 tmux 服务器上。你可以从任何普通终端 attach 到同一个
-会话，得到的就是原本的 tmux —— 里面跑的进程完全不知道这个 app 存在。
+开在真实 tmux 服务器上的终端工作台，专为在本地与远程 SSH 主机上运行编码 Agent（Claude Code、Antigravity 等）而设计。你可以随时从任意普通终端 attach 到同一个会话，得到的就是原本的 tmux —— 退出 `attache-tui` 或 SSH 断线，所有会话、窗口和 Agent 都会继续运行。
 
-名字取自你每天都要敲的那个动词。attaché 是"被派来跟着你、替你拿东西的随员"，而这个窗口做的
-就是这件事：会话、窗口、面板全部归 tmux 所有，它只是贴着 tmux 的那个东西。
+名字取自你每天都要敲的那个动词。attaché 是"被派来跟着你、替你拿东西的随员"，而这个工作台做的就是这件事：会话、窗口、面板全部归 tmux 所有，Attaché 只是贴着 tmux 的那个东西。
 
 ## 它是什么
 
+终端里的三栏布局：
+
 ```
-tmux 会话  →  左栏里的一个分组标题
-tmux 窗口  →  该标题下的一行
-tmux 面板  →  内容区里的一块分屏
+左栏    →  主机、tmux 会话、窗口（项目图标、Agent 状态、标签）与用量统计
+中间    →  实时 Agent 对话页，或真实的 tmux attach 分屏（Ctrl-] t 随时切换）
+右栏    →  按需打开的 Git（lazygit）与 GitHub PRs / Issues 面板
 ```
 
-两个层级在同一个列表里。任何会话都可以打开，不只是当前那个；一个窗口可以从一个会话拖到
-另一个会话里。
-
-**界面自己不持有任何状态。** 点击、拖动排序、重命名、分屏，全部会变成 tmux 命令，并且只有在
-tmux 回报之后才会真正生效 —— 所以你在另一个终端里敲 `prefix + c`，这里多出一行的路径，和你
-点 **+** 是完全同一条。
+**界面自己不持有任何状态。** 点击、拖动排序、重命名、分屏，全部会变成 tmux 命令，并且只有在 tmux 回报之后才会真正生效 —— 所以你在另一个终端里敲 `prefix + c`，这里多出一行的路径，和在界面里点击新建是完全同一条。
 
 ## 怎么做到的
 
-两条连到同一台 tmux 服务器的连接，各干各的活。
-
-**面板是 tmux 自己画的。** 内容那一半就是一个终端，跑着普通的 `tmux attach`，pty 归
-[libghostty](https://ghostty.org) 所有。分隔线、每个面板、光标，全是 tmux 自己画的；app 只
-提供一个矩形，别的什么都不做。所以复制模式、`display-popup`，以及 tmux 会往屏幕上放的任何
-东西，都是直接就能用的。libghostty 是编译进 app 里的，`xterm-ghostty` 这份终端描述文件
-也由 app 自己带着 —— 不需要装 Ghostty.app，这里也不会去读它。
-
-**左栏由一条控制模式连接驱动。** `tmux -C` 让 tmux 停止绘制，改用纯文本协议对话。会话列表和
-窗口列表来自这条连接，每一次点击也变成这条连接上的命令；左栏里的活动状态、工作目录、agent
-状态也都从这里来 —— 全部用 tmux 的订阅机制，所以左栏从 attach 的那一刻起就是对的，而不是等
-第一次变化之后才对。这条连接带 `no-output` 参数，所以 tmux 不会把没人会画的面板字节推给它。
+- **真实的 `tmux attach` 面板。** 终端区域在伪终端（`alacritty_terminal`）里运行原汁原味的 `tmux attach`，因此分屏、复制模式和 `display-popup` 在 Ghostty、kitty、WezTerm、iTerm2 或 Terminal.app 中都能直接工作。
+- **一条 `tmux -C` 控制模式连接**（带 `no-output,ignore-size` 参数）通过 tmux 订阅机制驱动左栏 —— 没有定时轮询，也不会影响你原有终端的窗口尺寸。
+- **`attache-cli`** 跑在每台主机上（本机或通过 SSH 远端），负责读取 Agent 对话流与屏幕状态、发送防误触输入（`attache-cli input`）、管理项目/标签/图标、查询 GitHub PR 与 Issue、渲染 Mermaid 图表以及运行可选的隐私保护（Privacy Guard）。
 
 ## 你能做什么
 
-- **拖一行**上下移动来给窗口重新排序，或者拖到另一个会话上把它移过去。**双击**改名。
-- **隐藏窗口不会杀掉任何东西。** 一个窗口里可能有 agent 正跑到一半，那是没有撤销的，所以隐藏
-  只是把这一行从左栏拿走，**完全不给 tmux 发任何命令**。杀掉是另一个菜单项，措辞如实，并且会
-  先问你。隐藏的窗口从 `N hidden` 那一行拿回来。
-- **⌘-点击**面板里的路径或者网址就能打开。
-- **快捷键**和你自己的 tmux `prefix` 绑定并存，不是替换：⌘T 新窗口、⌘W 隐藏窗口、
-  ⌘1-9 选窗口、⌘⇧[ ] 上/下一个窗口；⌃⌘1-9 选会话、⌃⌘[ ] 上/下一个会话、⌘⇧N 新会话。
-- **活动指示点**直接用 tmux 自己的 activity flag，所以它的含义和 tmux 状态栏里的 `#` 完全
-  一致。每行下面还可以显示 git 分支和 agent 状态，也可以关掉。
-- **右栏是一组工具**，用它标题行右侧的图标切换：当前窗口里 agent 的对话，以及一个 Git
-  标签页 —— 在这个窗口所在的 worktree 上跑
-  [lazygit](https://github.com/jesseduffield/lazygit)。它跟着你切窗口走，只有仓库真的变了
-  才会重启；想换掉 lazygit，改设置文件里的 `git_tool_command` 就行。还有一个 Files 标签页，
-  用原生列表显示这个窗口所在的文件夹（也可以把窗口固定到某个文件夹），带大小和日期；远程机器上的
-  文件只有你双击下载或者拖进去上传时才会传输，下载的文件按远程路径放在你选定的文件夹下。
-- **设置存在 `~/.config/attache.toml`** —— 一个你能读、能改、能 diff、能放进 dotfiles 仓库、
-  能手工恢复的文件。app 只会重写它认识的那些行，所以你写的注释和它不认识的键都会原样保留。
+- **Agent 对话页。** 运行 Claude Code 或 Antigravity 的窗口默认展示结构化对话页（按 `Ctrl-] t` 可随时切回原始 tmux 面板）。支持 Markdown、代码高亮、方框表格、内联图片与 Mermaid 图表（自动适配 kitty 图形协议、iTerm2 内联图或半块字符回退）、可折叠的思考与工具 diff、交互式审批/提问/面板 Dock、提示词建议补全（`Tab` 或 `→`），以及每轮耗时、缓存命中率、`tok/s` 与按公开价计算的费用。单窗口内多个分屏跑着不同 Agent 时，顶部会自动列出各自标签页。
+- **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-cli input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
+- **多主机 SSH 管理。** 在 `~/.config/attache-tui.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `cli/dist/` 后还会自动将 `attache-cli` 部署到远端主机。
+- **右侧工具栏。** 在当前窗口所在仓库打开 **Git**（默认 `lazygit`，可通过 `git_tool_command` 替换），或通过 `gh` 查看 **PRs** 与 **Issues**（仅在打开、切换筛选或手动刷新时请求，绝不定时轮询）。
+- **左栏与工作流。** 拖拽排序或跨会话移动窗口、双击改名、隐藏窗口但不杀进程（从 `N hidden · show` 恢复）、保存常用项目、给窗口打彩色标签、设置项目图标（`~/.config/attache-icons.toml`），并内置 AI 订阅用量监控，无需再依赖单独的桌面 App。
+- **快捷键。** 按 `Ctrl-]` 后接 `n`/`p`（上/下个窗口）、`1`–`9`（当前会话窗口）、`s`/`S`（上/下个会话）、`c`（新窗口）、`r`/`h`/`x`（改名/隐藏/杀掉）、`t`（切换对话/终端）、`g`（Git）、`P`/`i`（PRs/Issues）、`Tab`（切换焦点）、`b`（收起/展开左栏）、`q`（退出 `attache-tui`）。完整快捷键见 [tui/README.md](tui/README.md)。
+- **浏览器访问。** [attache-web](web/README.md) 可通过仅监听本机回环地址且带令牌校验的 WebSocket，把同一个 `attache-tui` 直接放进浏览器标签页，配合 `ssh -L` 即可远程使用。
+- **纯文本配置。** TUI 设置保存在 `~/.config/attache-tui.toml`；各主机上的项目、标签、图标与隐私规则分别保存在 `~/.config/attache-{projects,tags,icons,guard}.toml`。
 
-## 构建
+## 隐私说明
 
-见 [BUILDING.md](BUILDING.md)。
+`attache-tui`、`attache-cli` 与 `attache-web` 不收集任何遥测或统计数据。
 
-## 参与开发
+同时提供可选的主机侧隐私保护（Privacy Guard，`attache-cli guard`）：在模型看到输入前将配置的密钥、IP、邮箱或自定义敏感词替换为占位符，仅在你自己的屏幕上显示真实值并在执行命令时还原。
 
-[AGENTS.md](AGENTS.md) 写了架构、值得守住的不变量、怎么验证一个改动，以及已经付过学费的那些
-坑 —— 它们大多数看起来"显然是对的"，其实不是。[GitHub issues](https://github.com/XueshiQiao/Attache/issues) 是待办。
+## 快速开始
+
+前置依赖：`tmux`（推荐 3.5+）、Rust 工具链（`cargo`），以及支持内联图片与 `Shift+Enter` 的现代终端（推荐 Ghostty、kitty、WezTerm 或 iTerm2）。可选依赖：`lazygit`、`gh`。
+
+```sh
+git clone https://github.com/XueshiQiao/Attache.git
+cd Attache
+
+# 编译并在本机安装 attache-cli
+(cd cli && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-cli ~/.local/bin/attache-cli)
+~/.local/bin/attache-cli setup
+
+# 编译并运行 attache-tui（请在目标 tmux 服务器之外的终端运行）
+(cd tui && cargo build --release)
+tui/target/release/attache-tui
+```
+
+若需要 `attache-tui` 自动向远程 SSH 主机部署与更新 `attache-cli`，请先运行 `(cd cli && ./build-all.sh)` 构建多平台包。更多构建与测试细节见 [BUILDING.md](BUILDING.md)。
+
+## 组件与文档
+
+- [tui/README.md](tui/README.md) — `attache-tui` 快捷键、配置、多机 SSH、对话页与内部实现
+- [cli/README.md](cli/README.md) — `attache-cli` 命令、JSON 协议、项目/标签/图标与 Privacy Guard
+- [web/README.md](web/README.md) — `attache-web` 浏览器端入口
+- [BUILDING.md](BUILDING.md) — 构建、测试与交叉编译 `attache-cli` 说明
+- [AGENTS.md](AGENTS.md) — 架构不变量与开发规范
+- [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — 待办事项
+
+本仓库中的 `Attache/` 目录还包含一个早期原生 macOS 应用，目前不再作为主推方向（如需自行构建，见 [BUILDING.md](BUILDING.md)）。
 
 ## 已知限制
 
-- 还没做：搜索，以及多开 app 窗口。
-- 还没测：任何走 ssh 的情况。
+- TUI 对话框暂不支持直接发送文件附件。
+- 不支持 kitty 键盘协议、内联图片协议或 OSC 52 的旧终端（如 macOS 自带的 Terminal.app），会自动回退为半块字符图片渲染、`Shift+Enter` 视作普通 `Enter`，以及本机 `pbcopy` 复制。

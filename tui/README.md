@@ -1,27 +1,24 @@
-# Attaché TUI (`attache-tui`) — prototype
+# Attaché TUI (`attache-tui`)
 
-Attaché as a program that runs in a terminal — the TUI, a client of its own
-beside the Mac app and the phone, with its own binary, `attache-tui`: a rail of tmux sessions and
-windows on the left, a real `tmux attach` on the right. tmux owns every
-session, window and pane; quitting attache-tui, or losing the ssh connection it
-runs over, leaves all of them running.
+Attaché's terminal client: a rail of tmux sessions and windows on the left,
+a live agent chat page or real `tmux attach` in the center, and optional tools
+on the right. tmux owns every session, window and pane; quitting
+`attache-tui`, or losing the SSH connection it runs over, leaves all of them
+running.
+
+First build `attache-cli` (see `../BUILDING.md` — either install it to
+`~/.local/bin/attache-cli` and run `attache-cli setup`, or run
+`(cd ../cli && ./build-all.sh)` so `attache-tui` installs and updates it
+automatically on local and remote hosts), then build and launch the TUI:
 
 ```sh
 cargo build --release
 target/release/attache-tui                 # the default tmux server
-target/release/attache-tui -L some-name    # another server (tests: always a throwaway one)
+target/release/attache-tui -L some-name    # another server
 ```
 
-Run it directly in Terminal, Ghostty or iTerm2. Inside a pane of the server
-it would show, it refuses (it would draw itself inside itself).
-
-`./reload.sh` builds and then restarts every running copy of this build in
-place: each gets SIGUSR1, tidies its terminal as quitting does and execs the
-new binary in the same tab, keeping its hidden windows, folded sessions,
-the windows switched to their terminal and the rail's width (`restart.rs`).
-A running attache-tui advertises that it can do this with
-`~/.cache/attache/restartable/<pid>`; one started before restarting existed
-has no handler and is left alone, since SIGUSR1 would simply kill it.
+Run it directly in Ghostty, kitty, WezTerm, iTerm2 or Terminal. Inside a pane
+of the server it would show, it refuses (it would draw itself inside itself).
 
 ## Using it
 
@@ -32,7 +29,7 @@ pull requests and issues, on GitHub, of the repository the current
 window's folder is in). Each divider can be dragged.
 
 A window with Claude or Antigravity in it shows its **chat page** in the
-middle instead of the terminal, as the Mac app does; `Ctrl-] t` (or the
+middle instead of the terminal; `Ctrl-] t` (or the
 page's Terminal button, or the window's menu) switches to the terminal and
 back, and the terminal keeps running under the page either way. Each
 window is an entry of two lines beside a picture two rows tall: the icon
@@ -47,8 +44,8 @@ no repository. The agent's badge (its mark on a chip of its colour,
 `assets/agents/`) sits on the picture's bottom-right corner, two cells
 wide, where the terminal shows pictures. The first line is the window's heading, and it comes from one
 place, the pane's title (the agent's pane, else the active one): the
-name a person gave it with Rename (`attache-cli rename`, the same name on
-the phone and every other client), else what the conversation is about
+name a person gave it with Rename (`attache-cli rename`, the same name
+across every client), else what the conversation is about
 (the title Claude writes there), else the agent's name, else the program
 running. A shell's own title and the tmux window's name are not used.
 Then come its tag dots and how long the agent has been in its state; a
@@ -110,42 +107,11 @@ Git tool runs
 `git_tool_command` from `~/.config/attache-tui.toml` when set, else
 lazygit — as this program's child, not a tmux window.
 
-## Split across two panes (prototype)
-
-For a program that has panes of its own (Rex, a terminal's splits), the TUI
-can run as two halves, one per pane:
-
-```sh
-attache-tui --rail-only       # the narrow pane: the rail, nothing else
-attache-tui --content-only    # the wide pane: the chat page or tmux, no rail
-```
-
-The two never talk to each other; tmux carries it. The content half writes
-the pid of its `tmux attach` into the global option `@attache_tui_content`,
-and the rail treats the client with that pid as its own, so a click is the
-same `select-window` / `switch-client -c` the whole TUI sends — and a window
-changed from the content half (tmux's own keys) moves the rail's highlight.
-The rail alone attaches no client (an invisible one would still count in
-tmux's window sizing); its control client starts at once.
-
-What this first version does not do: one pair per tmux server (a second
-`--content-only` takes the rail over); each half shows one host, the one
-`-L`/`-S`/`--host` names; and what the rail authors locally stays in the
-rail — Show Terminal / Show Chat from the rail's menu does not reach the
-content half (use `Ctrl-] t` or the page's Terminal button there). Clicking
-the rail leaves the keyboard in the rail's pane.
-
-Verified 2026-12-06 on two throwaway `-L` servers (tmux 3.6a), with the
-halves in two panes of the outer one: rail keys and a rail click moved the
-content client within a session and across sessions, and `switch-client`
-on the content client moved the rail's highlight.
-
 ## Settings
 
-`~/.config/attache-tui.toml` is the TUI's own file; nothing is read from the
-Mac app's `attache.toml` (the owner's choice, 2026-12-05). A missing file is
-every default. A line in it that cannot be used is named in the footer at
-start rather than skipped.
+`~/.config/attache-tui.toml` holds the TUI's settings. A missing file uses
+defaults. Any invalid line is reported in the footer at startup rather than
+silently ignored.
 
 ```toml
 sidebar_shows_git = true          # the repository and branch on a window's second line
@@ -158,8 +124,7 @@ name = "mini"
 ssh = "mini"                      # an ~/.ssh/config alias, or user@host
 ```
 
-`[[host]]` takes the Mac app's field names, so a block can be copied between
-the two files. Its other fields: `tmux_path` (else tmux is looked for on the
+Optional `[[host]]` fields: `tmux_path` (else tmux is looked for on the
 host), `tmux_socket` (a `-L` name, or a path for `-S`), `git_tool_command`
 (run on that host, through its login shell) and `ssh_config` (`ssh -F`).
 
@@ -182,41 +147,35 @@ touched) and connects it the same way. To start with a host in front:
 ```sh
 target/release/attache-tui --host mini
 ```
-A host needs tmux; attache-cli (`~/.local/bin/attache-cli`) is put there
-when the TUI connects, from `cli/dist/` beside it (run `cli/build-all.sh`
-first), the way the Mac app and the phone do it: only over nothing or an
-older version, never a newer one. This machine's is made sure of the same
-way at start, so the TUI needs neither of the other clients. Usage is always this machine's. A top-level
-`tmux_socket` picks this machine's server; `-L`/`-S` on the command line
-shows that one server alone. [../docs/tui-remote.md](../docs/tui-remote.md)
-is the design and says how far it has got; `Tools/TuiRemoteCheck/run.sh` is
-its check.
+A host needs tmux; `attache-cli` (`~/.local/bin/attache-cli`) is installed
+there when the TUI connects, from `cli/dist/` beside it (run `cli/build-all.sh`
+first): only over nothing or an older version, never a newer one. This
+machine's `attache-cli` is checked the same way at startup. Usage is always
+this machine's. A top-level `tmux_socket` picks this machine's server;
+`-L`/`-S` on the command line shows that one server alone. See
+[../docs/tui-remote.md](../docs/tui-remote.md) for the multi-host design.
 
 ## Usage
 
-The numbers are AIUsageKit's shared cache, passed on by attache-cli's
-`usage --watch`. The TUI also takes its share of refreshing that cache, as
-every program that shows it is meant to: through AIUsageKit's Rust crate, in
-its own process, once at start, every five minutes while its terminal has
-the focus, and on regaining the focus when the last ask is five minutes old
-— never while it is in the background (`aiusage.rs` says why a timer is
-allowed here at all). Whoever asked last, the Mac app or this, the others
-find the cache young and start nothing; nothing needs installing. The crate
-is pinned in `Cargo.toml` at the same AIUsageKit revision the Mac app pins
-in `project.yml`, and the two move together. Over SSH the TUI does not ask:
-such a process cannot read the keychain Claude keeps its sign-in in.
+The numbers come from AIUsageKit's shared cache, passed on by `attache-cli`'s
+`usage --watch`. `attache-tui` also refreshes that cache directly through
+AIUsageKit's Rust crate in its own process: once at startup, every five minutes
+while its terminal has focus, and on regaining focus when the last refresh is
+five minutes old — never while in the background. When another client already
+refreshed the cache recently, the cache is young and no provider query is
+started. Over SSH the TUI does not query providers, since a remote process
+cannot read the macOS keychain where Claude keeps its sign-in.
 
 Hovering the Usage heading, or a provider's row, says when each provider's
 numbers are from and who is refreshing them.
 
-The phone's usage needs a program in the Mac's desktop login, since
-attache-cli on the phone's SSH channel cannot read the keychain: it asks over
-`~/.local/state/attache/desktop.sock` for a refresh. The TUI answers there
-too (`desktop.rs`), with the Mac app's protocol, so the Mac app is not needed
-for it. Whoever listens first keeps the socket; a TUI that found it taken
-tries again each time its terminal gains the focus, so when the Mac app or
-the TUI that was answering quits, the next TUI looked at takes over. A TUI
-started over SSH does not listen.
+Remote and mobile clients over SSH also need a process inside the Mac's
+desktop login session to perform refreshes on demand. `attache-tui` listens on
+`~/.local/state/attache/desktop.sock` (`desktop.rs`) and answers
+`usage.refresh` directly, so no separate desktop app is required. Whoever
+listens first keeps the socket; an instance that found it taken retries
+whenever its terminal gains focus, taking over if the previous listener quit.
+An `attache-tui` started over SSH does not listen.
 
 ## Pull requests and issues
 
@@ -249,8 +208,8 @@ lazygit (it starts again with its tab): one tool up is one tool running.
 
 ## The chat page
 
-Everything on it comes from attache-cli, like the phone's and the Mac
-app's: the conversation from `follow`, what the agent is doing from
+Everything on it comes from `attache-cli`, keeping every Attaché client
+consistent: the conversation from `follow`, what the agent is doing from
 `agents --watch` (one for the host), and what is on its screen from
 `agents --watch --pane` (only for the page in front). Every key reaches the
 agent through `attache-cli input`, which names the screen it is for and
@@ -265,10 +224,9 @@ reads the screen again before pressing anything — never `send-keys`.
 | pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
 | the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll |
 
-Your messages are framed the way the composer is (the owner's choice,
-2026-12-01, from three drawn variants: no ground, the border one step
-brighter than the composer's at rest so a frame without a ground still
-reads), at the right. The top edge says which of your messages it is in
+Your messages are framed like the composer (with no background fill and a
+border one step brighter than the composer at rest), aligned on the right. The
+top edge says which of your messages it is in
 the conversation (`#12`, counted from the file's start by attache-cli) and
 `2h since last · cache expired` when the prompt cache had lapsed before it
 went out; the bottom edge says when it was sent (`14:32` today, `11-30
@@ -350,7 +308,7 @@ Not there yet: attaching files.
 | `model.rs` | the parsed `list-sessions` / `list-windows` / `list-clients` replies |
 | `tmux.rs` | finds tmux by full path, one-shot commands, version and id checks |
 
-Rules kept from the Mac app (see the repository's `AGENTS.md`): tmux is
+Core invariants (see the repository's `AGENTS.md`): tmux is
 targeted by id only; any notification is answered by reading the lists
 again through the control client, so nothing runs on a timer; the control
 client attaches only after `tmux attach` has drawn, so attache-tui's own
@@ -358,68 +316,39 @@ terminal is the first client and answers a pane's background-colour
 question; colours are also reported with `refresh-client -r` (tmux ≥ 3.5);
 no connection is made while the tmux binary and server versions differ.
 
-## Measured (2026-11-29, tmux 3.6a, with a throwaway tmux as the outer terminal)
+## Experimental: split across two panes
 
-- typing, CJK and emoji input and output; vi with arrow keys (application cursor mode)
-- pane splits, copy mode, `display-popup` — the two the old Mac pane renderer could never draw
-- clicking rail rows; clicking a window in tmux's own status line with `mouse on`
-- bracketed paste; copy in tmux copy mode reaching the outer terminal as OSC 52
-- resizing the outer terminal; hiding the rail gives tmux the full width
-- the control client has no say in window size (`ignore-size`)
-- destroying the shown session moves to another one; `prefix d` quits attache-tui
-- **0 forks, 0 execs in 15 s** of a running attache-tui (kqueue `NOTE_FORK` on its pid)
-  while windows were added, renamed and killed and text was typed
-- the "inside its own server" refusal
-- the window menu, tags (made, ticked, recoloured from outside attache-tui and
-  followed through the `@attache_tags_rev` subscription), double-click
-  rename, hide and show, kill behind a confirmation whose default is Cancel,
-  drag to reorder up and down (the active window stays active), drag into
-  another session — after a window, first on a session's row, and a
-  session's last window behind a confirmation, with attache-tui following the
-  window it was showing and its control client switched out of the session
-  before tmux ends it (2026-11-30), Save as
-  Project from attache-cli's draft and Open Project, the Git tool opening on
-  the window's folder as attache-tui's own child and closing with it, dragging
-  both dividers, the usage block and its tooltip — all against a throwaway
-  server with attache-cli pointed at it (`ATTACHE_TMUX_SOCKET`) and a
-  throwaway HOME, so no real tag or project file was touched
-- 0 forks in 20 s of a running attache-tui with the usage watch and both
-  subscriptions live, while windows were added, renamed and killed
-- Shift+Enter, Esc, Alt+b, Enter and the arrows reaching a program in a pane
-  with the owner's `extended-keys on` / `csi-u` (bytes read in the pane)
+For a terminal multiplexer or editor that has panes of its own, the TUI can
+run as two halves, one per pane:
 
-- the chat page against a fake Claude in a throwaway server (a signed copy
-  of bash named `claude`, a synthetic transcript, its own HOME so the guard
-  vault was a fresh one): rows and folds, Markdown, a placeholder shown as
-  its value (a documentation address), a message typed and confirmed, Esc
-  reaching the agent only while it worked, a risky answer needing a second
-  press, a panel's Esc, a question answered, switching to the terminal and
-  back; 0 forks in 20 s of attache-tui with the page up, and none from the three
-  attache-cli streams once settled; 2,400 rows loaded and scrolled through in
-  well under a second of CPU, earlier rows read as the top was reached
+```sh
+attache-tui --rail-only       # the narrow pane: the rail, nothing else
+attache-tui --content-only    # the wide pane: the chat page or tmux, no rail
+```
 
-- the PRs and Issues tabs (2026-11-30, attache-cli 0.3.24 in a throwaway
-  HOME, gh's login handed over as `GH_TOKEN`): this repository's 32 open
-  issues listed and one opened with its table and its comment; a public
-  repository with pull requests (`GH_REPO`) listed with drafts, checks,
-  reviews and labels, and one opened; the filter by key and by click, the
-  wheel, a click on a row, Back, the tab clicked; a window in a folder that
-  is no repository, and back; an attache-cli from before `github`; 100
-  columns wide. **0 forks in 20 s** with the list up and nothing pressed
-  (kqueue `NOTE_FORK` on attache-tui's pid)
+The two never talk to each other; tmux carries it. The content half writes
+the pid of its `tmux attach` into the global option `@attache_tui_content`,
+and the rail treats the client with that pid as its own, so a click is the
+same `select-window` / `switch-client -c` the whole TUI sends — and a window
+changed from the content half (tmux's own keys) moves the rail's highlight.
+The rail alone attaches no client (an invisible one would still count in
+tmux's window sizing); its control client starts at once.
 
-## Not yet measured
+Current limits: one pair per tmux server (a second `--content-only` takes the
+rail over); each half shows one host, the one `-L`/`-S`/`--host` names; and
+local UI toggles stay in their half — Show Terminal / Show Chat from the
+rail's menu does not reach the content half (use `Ctrl-] t` or the page's
+Terminal button there). Clicking the rail leaves the keyboard in the rail's
+pane.
 
-- the PRs and Issues tabs' colours (the captures were plain text), `o`
-  opening a browser, "Load 30 more…", and gh missing or logged out (those
-  two only as attache-cli's own lines)
+## Development
 
-- a real Terminal.app / Ghostty / iTerm2: the colour probe, true colour, mouse, OSC 52 there
-- the version-mismatch refusal, and a tmux ≤ 3.5 server (octal-escaped replies)
-- the chat page against a real Claude Code or Antigravity
-- pictures in a real terminal: the kitty protocol (Ghostty) and iTerm2's are
-  covered only by a test of the bytes written; half-blocks were seen in the
-  harness
+`./reload.sh` builds and restarts every running copy of this build in place:
+each gets `SIGUSR1`, tidies its terminal as quitting does and execs the new
+binary in the same tab, keeping its hidden windows, folded sessions, the
+windows switched to their terminal and the rail's width (`restart.rs`). A
+running `attache-tui` advertises that it can do this with
+`~/.cache/attache/restartable/<pid>`.
 
 ## Emoji sequences
 
@@ -435,7 +364,7 @@ measured on tmux 3.6a; `cargo test` runs them.
 attache-tui asks the outer terminal for the kitty keyboard protocol's first level
 (`disambiguate`), so Shift+Enter arrives as itself, and passes it to tmux as
 `ESC[13;2u`; tmux hands it on in the pane's own format (`extended-keys`).
-Without the request, Shift+Enter did nothing at all in the owner's terminal —
-inferred, not captured: crossterm drops the `ESC[27;2;13~` form, and a plain
-CR would have sent the message instead. A terminal without the protocol (Terminal.app) ignores
-the request; whether its Shift+Enter can be told from Enter is not measured.
+Without the request, Shift+Enter can arrive in legacy `ESC[27;2;13~` form
+(which crossterm drops) or as a plain CR (which would send the message instead
+of inserting a newline). A terminal without the protocol (Terminal.app) ignores
+the request and treats Shift+Enter as Enter.

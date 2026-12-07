@@ -1,8 +1,9 @@
 # attache-cli
 
-The host side of Attaché. The phone, and later the desktop app, read agents
-through it: one binary, installed by whichever client connects first (never
-downgraded), so neither client depends on the other having set anything up.
+The host side of Attaché. Clients — primarily `attache-tui`, as well as
+mobile and other clients — read agents, projects, tags, GitHub data and
+usage through it: one binary, installed by whichever client connects first
+(never downgraded), so neither client depends on another having set anything up.
 
 It reads only what the agents write for themselves: Claude Code's session
 files and transcripts, Antigravity's (`agy`) transcripts, presence locks and
@@ -24,8 +25,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `rename <%pane> --name <base64>` | clients | makes the name the pane's title, which the program in it can then no longer change; an empty name gives the title back |
 | `follow <claude\|agy> <transcript> [--before <offset>]` | clients | a conversation as rows, then every change |
 | `input <%pane> --text <base64> [--enter]` / `--key <name> --if <condition>` | clients | types into an agent, one message at a time per pane, only after reading the screen again itself |
-| `usage` | clients | the AI subscriptions' usage (Claude, Antigravity, Grok), refreshed by the desktop app on request |
-| `usage --watch` | clients | the same, pushed whenever it changes; asks the desktop app every 5 minutes |
+| `usage` | clients | the AI subscriptions' usage (Claude, Antigravity, Grok), refreshed via the local desktop listener (`attache-tui`) on request |
+| `usage --watch` | clients | the same, pushed whenever it changes; asks the local desktop listener (`attache-tui`) every 5 minutes |
 | `projects` | clients | the saved projects, one JSON object a line |
 | `project save [--id <id>] --name <base64> --path <base64> --command <base64>` | clients | keeps a project (a folder and the command to start in it); with `--id`, changes that one |
 | `project remove <id>` | clients | forgets it |
@@ -72,9 +73,9 @@ agent's name for people, `Claude`, `Antigravity`, …).
 
 ### A window's name
 
-Every client names a window the same way, so the phone, the Mac app and
-the TUI show the same words for it (the owner's rule, 2026-12-04). The
-pane it is named after is the agent's pane, else the window's active pane:
+Every client names a window the same way, so every client shows the same
+title for it. The pane it is named after is the agent's pane, else the
+window's active pane:
 
 1. the pane's title, when tmux says the person renamed it
    (`#{@attache_renamed}` is `1` — read from tmux, not from `agents`, so a
@@ -93,7 +94,7 @@ by subscribing to the global option `@attache_names_rev`.
 then whenever it changed.
 
 `usage` and `usage --watch`: `{"t":"usage_desktop","state","why"}`
-(`state` is `ok`, `not_running` when the desktop app is not listening,
+(`state` is `ok`, `not_running` when no desktop listener is running,
 `failed` with `why`, or `unsupported` off macOS), and one
 `{"t":"usage","provider",…}` per provider whose file holds an answer or a
 failure; under `--watch` each is sent again when it changes, in no fixed
@@ -154,13 +155,15 @@ any session.
 
 Nothing in it is worked out or asked here. AIUsageKit
 (github.com/XueshiQiao/AIUsageKit) asks each provider's own CLI and keeps
-the answers in `~/Library/Caches/AIUsageKit/v1/`; the desktop app does the
-asking, on request: `usage` calls the app's `usage.refresh` over the Unix
+the answers in `~/Library/Caches/AIUsageKit/v1/`; a local desktop listener
+running inside the user's macOS desktop login session (such as `attache-tui`)
+does the asking on request: `usage` calls `usage.refresh` over the Unix
 socket `~/.local/state/attache/desktop.sock` (one line of JSON each way)
-and passes the files on. It cannot ask itself, because Claude keeps its
-login in the macOS login keychain and a process that came in over SSH
-cannot read it (XueshiQiao/Attache#39). Usage is the one thing the phone
-may depend on the desktop app for; its core never does.
+and passes the files on. An SSH-side `attache-cli` cannot ask itself,
+because Claude keeps its login in the macOS login keychain and a process
+that came in over SSH cannot read it (XueshiQiao/Attache#39). Usage is the
+one thing remote clients rely on a desktop-session listener for; their core
+never depends on it.
 
 `screen`: `pane`, `kind`, `prompt` (Claude's input box is showing),
 `approval` (`subject`, `question`, `options` of `number`, `label`, `risk`,
@@ -377,9 +380,8 @@ Under `~/.local/state/attache/` (`$XDG_STATE_HOME/attache`):
 kept it. `usage` reads, never writes, AIUsageKit's
 `~/Library/Caches/AIUsageKit/v1/`, and logs to `usage/usage.log` under the
 state folder: every watch's start and end with where it came from, and
-every call to the desktop app with each provider's answer, errors word for
-word. The app logs its side of each call to
-`~/Library/Logs/Attache/desktop-calls.log`.
+every call to the desktop listener with each provider's answer, errors word for
+word.
 
 Projects are the person's own and live with their settings, not here:
 `~/.config/attache-projects.toml`, one `[[project]]` block each (`id`,
@@ -415,8 +417,7 @@ Not the Keychain: its access list names the binary, which every upgrade
 replaces, so each upgrade would raise a dialog in front of whichever agent
 ran first — on a host over SSH, one nobody can answer.
 
-How each agent is wired, measured 2026-11-15 on Claude Code 2.1.325, Codex
-0.164 and agy 1.5.9: Claude Code gets a mod (`guard-mod/`, embedded in this
+How each agent is wired (Claude Code 2.1.325, Codex 0.164 and agy 1.5.9): Claude Code gets a mod (`guard-mod/`, embedded in this
 binary, written to `~/.local/share/attache/claude-guard/` and named in
 `env.CLAUDE_CODE_PLUGIN_DIRS` of `~/.claude/settings.json`) that masks the
 prompt, every stored row and every tool result (whose structured record a
@@ -457,6 +458,6 @@ cargo test
 ```
 
 The tests that need tmux start their own server with `-L` on every command
-and never touch the owner's. `ATTACHE_TMUX` (another tmux binary) and
+and never touch your default server. `ATTACHE_TMUX` (another tmux binary) and
 `ATTACHE_TMUX_SOCKET` (`-L <name>`) are how they point this program at it:
 tmux finds its server by user id, not by `HOME`.

@@ -15,11 +15,14 @@ sends `resize <cols> <rows>` as a text message beside it and attache-web
 turns that into a `TIOCSWINSZ` on the pty, which the TUI receives as
 SIGWINCH.
 
+Ensure `attache-cli` is built and installed first (see
+[../BUILDING.md](../BUILDING.md)), then build `attache-tui` and `attache-web`:
+
 ```sh
 (cd ../tui && cargo build --release)
 cargo build --release
 target/release/attache-web                    # prints the address to open
-target/release/attache-web -- -L some-name    # the TUI on another tmux server (tests: always a throwaway one)
+target/release/attache-web -- -L some-name    # the TUI on another tmux server
 ```
 
 From another machine, through ssh — attache-web listens on 127.0.0.1 only:
@@ -78,10 +81,9 @@ that is not done: ssh already brings encryption and a login.
 `assets/vendor/` (from npm, licences in `LICENSES.txt`). Nothing is fetched
 from a CDN, so the page works on a network that cannot reach one.
 
-- xterm.js's **DOM renderer** is the default. The WebGL renderer left whole
-  rows undrawn in headless Chrome (software GL) while `term.buffer` held
-  them — measured 2026-12-01 — and has not been tried in a GPU browser;
-  `?renderer=webgl` turns it on.
+- xterm.js's **DOM renderer** is the default. The WebGL renderer can drop
+  rows under software GL (while `term.buffer` holds them), so it is opt-in
+  via `?renderer=webgl`.
 - OSC 52 (the TUI's copy) writes the system clipboard; reading it back is
   refused, so nothing in a pane can read the clipboard through the page.
 - Wide characters use the Unicode 11 table, the one closest to how the TUI
