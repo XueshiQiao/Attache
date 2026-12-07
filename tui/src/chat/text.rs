@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use alacritty_terminal::vte::ansi::Rgb;
 use ratatui::style::{Color, Modifier, Style};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// What a click on a run does.
 #[derive(Clone, PartialEq, Debug)]
@@ -108,7 +108,7 @@ impl Line {
 }
 
 pub fn str_width(s: &str) -> usize {
-    s.chars().map(|c| c.width().unwrap_or(0)).sum()
+    UnicodeWidthStr::width(s)
 }
 
 /// The page's colours, from the outer terminal's text and background:

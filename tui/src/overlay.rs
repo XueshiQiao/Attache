@@ -807,18 +807,87 @@ fn draw_frame(buf: &mut Buffer, r: Rect, title: Option<&str>) {
     }
 }
 
+const VISIBLE_ON_BLANK: Modifier = Modifier::REVERSED
+    .union(Modifier::UNDERLINED)
+    .union(Modifier::SLOW_BLINK)
+    .union(Modifier::RAPID_BLINK)
+    .union(Modifier::CROSSED_OUT);
+
+fn set_trailing(buf: &mut Buffer, x: u16, y: u16, style: Style) {
+    if let Some(cell) = buf.cell_mut((x, y)) {
+        cell.reset();
+        if let Some(bg) = style.bg {
+            cell.set_bg(bg);
+        }
+        let vis = style.add_modifier & VISIBLE_ON_BLANK;
+        if !vis.is_empty() {
+            cell.set_style(Style::new().add_modifier(vis));
+        }
+    }
+}
+
 /// Write `text` on row `y` from `*x`, stopping before `limit`, and move
-/// `*x` past it. A zero-width character joins the cell before it.
+/// `*x` past it. Zero-width characters, VS16, ZWJ sequences, and skin-tone
+/// modifiers fold into the preceding cell; wide cells stamp their trailing
+/// columns with the background so `ratatui` diffs and VT terminals agree.
 pub fn put(buf: &mut Buffer, x: &mut u16, y: u16, limit: u16, text: &str, style: Style) {
+    if *x > 0 && *x < limit && !text.is_empty() {
+        if buf.cell((*x - 1, y)).is_some_and(|cell| cell.symbol().width() > 1) {
+            if let Some(cell) = buf.cell_mut((*x - 1, y)) {
+                cell.set_symbol(" ");
+            }
+        }
+    }
+    let mut last: Option<(u16, u16)> = None;
     for c in text.chars() {
+        if c.is_control() {
+            continue;
+        }
         let w = c.width().unwrap_or(0) as u16;
         if w == 0 {
-            if let Some(cell) = buf.cell_mut((x.saturating_sub(1), y)) {
-                let mut s = cell.symbol().to_string();
-                s.push(c);
+            let target = last.or_else(|| {
+                (*x > 0).then(|| {
+                    if *x >= 2 && buf.cell((*x - 2, y)).is_some_and(|cell| cell.symbol().width() > 1) {
+                        (*x - 2, 2)
+                    } else {
+                        (*x - 1, 1)
+                    }
+                })
+            });
+            let Some((cx, old_w)) = target else { continue };
+            let Some(s) = buf.cell((cx, y)).map(|cell| format!("{}{c}", cell.symbol())) else {
+                continue;
+            };
+            let new_w = s.width().max(1) as u16;
+            if new_w > old_w {
+                if cx + new_w <= limit {
+                    if let Some(cell) = buf.cell_mut((cx, y)) {
+                        cell.set_symbol(&s);
+                    }
+                    for dx in old_w..new_w {
+                        set_trailing(buf, cx + dx, y, style);
+                    }
+                    *x = cx + new_w;
+                    last = Some((cx, new_w));
+                }
+            } else if let Some(cell) = buf.cell_mut((cx, y)) {
                 cell.set_symbol(&s);
             }
             continue;
+        }
+        if let Some((cx, old_w)) = last {
+            let joins = ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
+                || buf.cell((cx, y)).is_some_and(|cell| cell.symbol().ends_with('\u{200D}'));
+            if joins {
+                if let Some(s) = buf.cell((cx, y)).map(|cell| format!("{}{c}", cell.symbol())) {
+                    if s.width() as u16 <= old_w {
+                        if let Some(cell) = buf.cell_mut((cx, y)) {
+                            cell.set_symbol(&s);
+                        }
+                        continue;
+                    }
+                }
+            }
         }
         if *x + w > limit {
             break;
@@ -826,6 +895,131 @@ pub fn put(buf: &mut Buffer, x: &mut u16, y: u16, limit: u16, text: &str, style:
         if let Some(cell) = buf.cell_mut((*x, y)) {
             cell.set_symbol(c.encode_utf8(&mut [0u8; 4])).set_style(style);
         }
+        for dx in 1..w {
+            set_trailing(buf, *x + dx, y, style);
+        }
+        last = Some((*x, w));
         *x += w;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line};
+    use alacritty_terminal::term::Config;
+    use alacritty_terminal::term::Term;
+    use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor, StdSyncHandler};
+    use ratatui::backend::{Backend, CrosstermBackend};
+
+    struct TermSize {
+        cols: usize,
+        rows: usize,
+    }
+    impl Dimensions for TermSize {
+        fn total_lines(&self) -> usize {
+            self.rows
+        }
+        fn screen_lines(&self) -> usize {
+            self.rows
+        }
+        fn columns(&self) -> usize {
+            self.cols
+        }
+    }
+
+    #[test]
+    fn wide_char_trailing_cell_clears_on_overlapping_wide_overwrite() {
+        let area = Rect::new(0, 0, 10, 1);
+        let card = Style::new().bg(Color::Rgb(56, 59, 65));
+
+        let mut buf1 = Buffer::empty(area);
+        let mut x1 = 0;
+        put(&mut buf1, &mut x1, 0, 10, "a中文", card);
+        assert_eq!(buf1[(2, 0)].bg, Color::Rgb(56, 59, 65));
+
+        let mut buf2 = Buffer::empty(area);
+        let mut x2 = 0;
+        put(&mut buf2, &mut x2, 0, 10, "字", Style::new());
+
+        let diff = buf1.diff(&buf2);
+        assert!(
+            diff.iter().any(|&(dx, dy, cell)| dx == 2 && dy == 0 && cell.bg == Color::Reset),
+            "expected diff to clear (2, 0) bg to Reset, got: {diff:?}"
+        );
+    }
+
+    #[test]
+    fn wide_char_and_vs16_leave_no_stale_bg_in_terminal() {
+        let area = Rect::new(0, 0, 20, 1);
+        let card = Style::new().bg(Color::Rgb(56, 59, 65));
+
+        let buf0 = Buffer::empty(area);
+        let mut buf1 = Buffer::empty(area);
+        let mut x1 = 0;
+        put(&mut buf1, &mut x1, 0, 20, "a中 ⚠\u{FE0F}   ", card);
+
+        let mut buf2 = Buffer::empty(area);
+        let mut x2 = 0;
+        put(&mut buf2, &mut x2, 0, 20, "字", Style::new());
+
+        let buf3 = Buffer::empty(area);
+
+        let mut term = Term::new(Config::default(), &TermSize { cols: 20, rows: 1 }, VoidListener);
+        let mut parser: Processor<StdSyncHandler> = Processor::new();
+
+        for (prev, next) in [(&buf0, &buf1), (&buf1, &buf2), (&buf2, &buf3)] {
+            let mut bytes = Vec::new();
+            let mut backend = CrosstermBackend::new(&mut bytes);
+            backend.draw(prev.diff_iter(next)).unwrap();
+            backend.flush().unwrap();
+            parser.advance(&mut term, &bytes);
+        }
+
+        let row = &term.grid()[Line(0)];
+        for col in 0..20 {
+            assert_eq!(
+                row[Column(col)].bg,
+                AnsiColor::Named(NamedColor::Background),
+                "stale bg at col {col}: {:?}",
+                row[Column(col)]
+            );
+        }
+    }
+
+    #[test]
+    fn put_handles_vs16_zwj_combining_and_controls() {
+        let area = Rect::new(0, 0, 20, 1);
+        let card = Style::new().bg(Color::Rgb(56, 59, 65));
+
+        let mut buf = Buffer::empty(area);
+        let mut x = 0;
+        put(&mut buf, &mut x, 0, 20, "⚠\u{FE0F} ok", card);
+        assert_eq!(x, 5);
+        assert_eq!(buf[(0, 0)].symbol(), "⚠\u{FE0F}");
+        assert_eq!(buf[(1, 0)].bg, Color::Rgb(56, 59, 65));
+        assert_eq!(buf[(3, 0)].symbol(), "o");
+        assert_eq!(crate::chat::text::str_width("⚠\u{FE0F} ok"), 5);
+
+        let mut buf = Buffer::empty(area);
+        let mut x = 0;
+        put(&mut buf, &mut x, 0, 20, "中\u{0301}a", Style::new());
+        assert_eq!(buf[(0, 0)].symbol(), "中\u{0301}");
+        assert_eq!(buf[(1, 0)].symbol(), " ");
+        assert_eq!(buf[(2, 0)].symbol(), "a");
+
+        let mut buf = Buffer::empty(area);
+        let mut x = 0;
+        put(&mut buf, &mut x, 0, 20, "👨‍💻a", Style::new());
+        assert_eq!(buf[(0, 0)].symbol(), "👨‍💻");
+        assert_eq!(buf[(2, 0)].symbol(), "a");
+
+        let mut buf = Buffer::empty(area);
+        let mut x = 0;
+        put(&mut buf, &mut x, 0, 20, "a\rb", Style::new());
+        assert_eq!(buf[(0, 0)].symbol(), "a");
+        assert_eq!(buf[(1, 0)].symbol(), "b");
     }
 }
