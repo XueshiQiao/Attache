@@ -23,6 +23,13 @@ impl App {
         match target {
             MenuFor::Window { session, window, pane } => self.window_menu(session, window, pane.as_deref()),
             MenuFor::Session { session } => self.session_menu(session),
+            MenuFor::Host { name } => {
+                let folded = self.host_ref(name).is_some_and(|h| h.folded);
+                vec![
+                    MenuItem::action("Rename…", Action::RenameHost { name: name.clone() }),
+                    MenuItem::action(if folded { "Unfold" } else { "Fold" }, Action::FoldHost { name: name.clone() }),
+                ]
+            }
             MenuFor::Rail => self.rail_menu(),
             MenuFor::Chat { session, window, pane, selected, message } => {
                 let mut items = Vec::new();
@@ -470,6 +477,22 @@ impl App {
                 self.status = Some(("Copied the message".into(), false));
             }
             Action::ShowKeys => self.prefix_pending = true,
+            Action::FoldHost { name } => {
+                self.with_host(&name, |app| app.h.folded = !app.h.folded);
+                self.rail_scroll = 0;
+            }
+            Action::RenameHost { name } => {
+                let Some(title) = self.host_ref(&name).map(|h| h.title()) else { return };
+                let mut d = Dialog::new("Rename host", Purpose::RenameHost { name: name.clone() });
+                d.fields.push(Field::new("Name", title));
+                let key = if name == "local" { "local_label".to_string() } else { format!("label in the [[host]] block named {name}") };
+                d.message = vec![
+                    "Only the rail's heading changes; ssh and the host itself are not touched.".into(),
+                    format!("Saved in ~/.config/attache-tui.toml as {key}. An empty name gives the default back."),
+                ];
+                d.confirm = "Rename".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
             Action::AddHost => {
                 let mut d = Dialog::new("Add a host", Purpose::AddHost);
                 d.message = vec![
@@ -543,6 +566,7 @@ impl App {
                 );
             }
             Purpose::DeleteTag { tag } => self.cli_run(vec!["tag", "remove", &tag], Request::TagRemove),
+            Purpose::RenameHost { name: host } => self.rename_host(&host, name.trim()),
             Purpose::AddHost => {
                 let destination = dialog.field(1).trim().to_string();
                 if let Err(why) = self.add_host(name.trim(), &destination) {

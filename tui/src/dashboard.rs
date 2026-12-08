@@ -216,7 +216,8 @@ struct Column {
 }
 
 struct HostLine {
-    name: String,
+    /// What the rail's heading calls it (`HostState::title`).
+    title: String,
     link: Link,
 }
 
@@ -262,10 +263,6 @@ fn heading(h: &HostState, agent: &AgentRow) -> String {
 
 fn folder(path: &str) -> String {
     path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("~").to_string()
-}
-
-fn host_label(name: &str) -> String {
-    if name == "local" { "This machine".into() } else { name.to_string() }
 }
 
 /// A tag's colour name as the rail draws it (`host::tag_color`), as RGB.
@@ -634,7 +631,7 @@ impl App {
         let mut hosts = Vec::new();
         for name in self.host_names() {
             let Some(h) = self.host_ref(&name) else { continue };
-            hosts.push(HostLine { name: name.clone(), link: h.link.clone() });
+            hosts.push(HostLine { title: h.title(), link: h.link.clone() });
             for t in &h.tags {
                 if !columns.iter().any(|c| c.name == t.name) {
                     columns.push(Column { name: t.name.clone(), colour: Some(tag_rgb(&t.color)), cards: Vec::new() });
@@ -923,7 +920,7 @@ impl App {
                     Link::Connecting => pal.amber(),
                     Link::Down(_) => pal.red(),
                 };
-                (host_label(&h.name), colour)
+                (h.title.clone(), colour)
             })
             .collect();
         let width: u16 = labels.iter().map(|(l, _)| l.width() as u16 + 4).sum();
@@ -1073,8 +1070,8 @@ impl App {
         let mut notes: Vec<(String, Rgb)> = Vec::new();
         for h in &board.hosts {
             match &h.link {
-                Link::Down(why) => notes.push((format!("{} · not connected · {why}", host_label(&h.name)), pal.red())),
-                Link::Connecting => notes.push((format!("{} · connecting…", host_label(&h.name)), pal.amber())),
+                Link::Down(why) => notes.push((format!("{} · not connected · {why}", h.title.clone()), pal.red())),
+                Link::Connecting => notes.push((format!("{} · connecting…", h.title.clone()), pal.amber())),
                 Link::Up => {}
             }
         }

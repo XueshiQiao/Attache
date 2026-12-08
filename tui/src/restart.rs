@@ -106,6 +106,8 @@ pub struct Carried {
     pub tag_filter: HashMap<String, crate::tag_filter::TagFilter>,
     /// The rail's order of windows per host, kept in order.
     pub order: HashMap<String, Vec<String>>,
+    /// The hosts folded under their headings on the rail.
+    pub folded: HashSet<String>,
 }
 
 /// A host's name as one word of the carried text: its bytes in hex, so a
@@ -144,6 +146,11 @@ impl Carried {
         for host in hosts {
             out += &format!("tag_filter {} {}\n", hex(host), self.tag_filter[host].encode());
         }
+        if !self.folded.is_empty() {
+            let mut hosts: Vec<String> = self.folded.iter().map(|h| hex(h)).collect();
+            hosts.sort();
+            out += &format!("folded {}\n", hosts.join(" "));
+        }
         if let Some(front) = &self.front {
             out += &format!("front {}\n", hex(front));
         }
@@ -174,6 +181,10 @@ impl Carried {
             let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
             match key {
                 "front" => c.front = unhex(rest.trim()),
+                "folded" => {
+                    c.folded = rest.split(' ').filter_map(unhex).collect();
+                    continue;
+                }
                 "show_rail" => c.show_rail = rest.parse().ok(),
                 "rail_width" => c.rail_width = rest.parse().ok(),
                 "rail_look" => c.rail_look = rest.parse().ok().filter(|n: &u8| *n < 4),
@@ -274,6 +285,7 @@ mod tests {
             ]
             .into(),
             order: [("local".to_string(), vec!["@12".to_string(), "@3".to_string(), "@40".to_string()])].into(),
+            folded: ["my mini".to_string(), "local".to_string()].into(),
         };
         assert_eq!(Carried::decode(&c.encode()), c);
         let hostile = Carried::decode("hidden 6d696e69 @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");

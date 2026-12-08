@@ -26,6 +26,9 @@ pub struct HostConfig {
     pub git_tool_command: Option<String>,
     /// `ssh -F <file>`: for a scratch config in a test.
     pub ssh_config: Option<String>,
+    /// What the rail's heading says instead of `name` (`label`). Only a
+    /// word on screen: `name` stays the host's identity everywhere else.
+    pub label: Option<String>,
 }
 
 #[derive(Debug)]
@@ -38,6 +41,9 @@ pub struct Settings {
     /// default one.
     pub local_server: Vec<String>,
     pub hosts: Vec<HostConfig>,
+    /// What the rail's heading calls this machine instead of "This
+    /// machine" (`local_label`).
+    pub local_label: Option<String>,
     /// What could not be used, each completing "attache-tui.toml …". Said
     /// out loud, never skipped quietly: a host that silently fails to
     /// appear reads as data loss to whoever wrote its block.
@@ -52,6 +58,7 @@ impl Default for Settings {
             git_tool_command: None,
             local_server: Vec::new(),
             hosts: Vec::new(),
+            local_label: None,
             problems: Vec::new(),
         }
     }
@@ -101,6 +108,14 @@ pub fn parse(text: &str) -> Settings {
         }
         Some(Some(s)) => out.local_server = server_args(s),
         Some(None) => out.problems.push("has a tmux_socket that is not text".into()),
+    }
+    match table.get("local_label") {
+        None => {}
+        Some(toml::Value::String(s)) if s.chars().any(char::is_control) => {
+            out.problems.push("has a local_label with a control character in it".into())
+        }
+        Some(toml::Value::String(s)) => out.local_label = Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Some(_) => out.problems.push("has a local_label that is not text".into()),
     }
     match table.get("host") {
         None => {}
@@ -156,6 +171,11 @@ fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
     refuse(&git, "git_tool_command").map_err(within)?;
     let ssh_config = text("ssh_config")?;
     refuse(&ssh_config, "ssh_config").map_err(within)?;
+    // Never reaches a shell, so a quote is fine ("Joey's Mac").
+    let label = text("label")?;
+    if label.chars().any(char::is_control) {
+        return Err(within("with a control character in its label".into()));
+    }
     let some = |s: String| (!s.is_empty()).then_some(s);
     Ok(HostConfig {
         name: name.clone(),
@@ -164,7 +184,51 @@ fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
         tmux_server,
         git_tool_command: some(git),
         ssh_config: some(ssh_config),
+        label: some(label),
     })
+}
+
+/// Writes what the rail calls `host` — "local" for this machine — into the
+/// settings file: `local_label` at the top, or `label` in the host's
+/// `[[host]]` block. An empty label removes the key, giving the default
+/// back. Everything else in the file, comments included, stays as it was.
+pub fn save_label(host: &str, label: &str) -> Result<(), String> {
+    let path = path().ok_or("There is no home folder.")?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+    };
+    let out = with_label(&text, host, label)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, out).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+/// `save_label` on the file's text.
+pub fn with_label(text: &str, host: &str, label: &str) -> Result<String, String> {
+    let label = label.trim();
+    if label.chars().any(char::is_control) {
+        return Err("A name cannot have a control character in it.".into());
+    }
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e: toml_edit::TomlError| format!("The settings file could not be read: {}", e.message()))?;
+    let table = if host == "local" {
+        doc.as_table_mut()
+    } else {
+        doc.get_mut("host")
+            .and_then(|h| h.as_array_of_tables_mut())
+            .and_then(|blocks| blocks.iter_mut().find(|b| b.get("name").and_then(|n| n.as_str()).map(str::trim) == Some(host)))
+            .ok_or_else(|| format!("There is no [[host]] block named {host}."))?
+    };
+    let key = if host == "local" { "local_label" } else { "label" };
+    if label.is_empty() {
+        table.remove(key);
+    } else {
+        table.insert(key, toml_edit::value(label));
+    }
+    Ok(doc.to_string())
 }
 
 /// `tmux_socket` as tmux's arguments: a path for `-S`, a name for `-L`.
@@ -192,6 +256,26 @@ fn refuse(value: &str, field: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_is_written_and_nothing_else_moves() {
+        let text = "# my settings\nsidebar_shows_git = false # note\n\n[[host]]\nname = \"M1\" # the studio\nssh = \"m1\"\n\n[[host]]\nname = \"mini\"\nssh = \"mini\"\n";
+        let one = with_label(text, "M1", "Joey's Studio").unwrap();
+        assert_eq!(
+            one,
+            "# my settings\nsidebar_shows_git = false # note\n\n[[host]]\nname = \"M1\" # the studio\nssh = \"m1\"\nlabel = \"Joey's Studio\"\n\n[[host]]\nname = \"mini\"\nssh = \"mini\"\n"
+        );
+        let s = parse(&with_label(&one, "local", "MacBook").unwrap());
+        assert_eq!(s.local_label.as_deref(), Some("MacBook"));
+        assert_eq!(s.hosts[0].label.as_deref(), Some("Joey's Studio"));
+        assert_eq!(s.hosts[1].label, None);
+        assert!(!s.rail_git && s.problems.is_empty());
+        // Empty gives the default back, byte for byte.
+        assert_eq!(with_label(&one, "M1", "  ").unwrap(), text);
+        assert_eq!(with_label("", "local", "Air").unwrap(), "local_label = \"Air\"\n");
+        assert!(with_label(text, "nope", "x").is_err());
+        assert!(with_label(text, "M1", "a\nb").is_err());
+    }
 
     #[test]
     fn an_empty_file_is_every_default() {

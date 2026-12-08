@@ -491,7 +491,7 @@ impl App {
             _ => (0.35, 0.7),
         };
         let ground = self.surface(buf, y, Surface { rgb: tint, x: rail.x, cols: rail.width, from: line as u16, total: 2, radius, ix, iy: 0.08, z: CARD_Z });
-        let (label, icon) = if name == "local" { ("This machine".to_string(), "💻") } else { (name.to_string(), "🌐") };
+        let (label, icon) = (self.h.title(), if name == "local" { "💻" } else { "🌐" });
         let fg = self.rgb(t.fg);
         let dim = self.rgb(lerp(tint, t.fg, 0.6));
         // Looks 2 and 3: the picture on a tile two rows tall, as a window's.
@@ -515,6 +515,15 @@ impl App {
                 let mut ix = rail.x + 2;
                 put(buf, &mut ix, y, right, icon, ground);
             }
+            // Whether the host is folded, at the heading's right end; not on
+            // a host that is down, whose click connects it.
+            let edge = if matches!(self.h.link, crate::hosts::Link::Down(_)) {
+                edge
+            } else {
+                let mut ax = right.saturating_sub(3);
+                put(buf, &mut ax, y, right, if self.h.folded { "›" } else { "⌄" }, ground.fg(dim));
+                right.saturating_sub(4)
+            };
             let mut x = text_x;
             let name_text = if look == 1 { label.to_uppercase() } else { label };
             put(buf, &mut x, y, edge, &name_text, ground.fg(fg).add_modifier(Modifier::BOLD));

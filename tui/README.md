@@ -154,6 +154,7 @@ sidebar_shows_git = true          # the repository and branch on a window's seco
 sidebar_shows_agent_text = true   # what the agent is doing, at its right
 git_tool_command = "lazygit"      # the Git tool
 tmux_socket = ""                  # this machine's server: a -L name, or a path for -S
+local_label = ""                  # the rail's heading for this machine, instead of "This machine"
 
 [[host]]                          # another machine, reached over ssh
 name = "mini"
@@ -162,7 +163,9 @@ ssh = "mini"                      # an ~/.ssh/config alias, or user@host
 
 Optional `[[host]]` fields: `tmux_path` (else tmux is looked for on the
 host), `tmux_socket` (a `-L` name, or a path for `-S`), `git_tool_command`
-(run on that host, through its login shell) and `ssh_config` (`ssh -F`).
+(run on that host, through its login shell), `ssh_config` (`ssh -F`) and
+`label` (the rail's heading instead of `name`; `name` stays the host's
+identity everywhere else).
 
 ## Other machines
 
@@ -176,6 +179,11 @@ without asking anything, so one that needs a password or an answer about
 its key says so under its heading (hover it for all of what ssh said).
 Clicking that heading runs ssh in the middle, where it asks the ordinary
 way; once it has connected the terminal comes back and the host is listed.
+Clicking the heading of a host that is connected folds its windows away
+under it, and clicking it again brings them back; a restart keeps the fold.
+**Rename…** on a heading's right-click menu changes what the heading says —
+`local_label` for this machine, `label` in the host's block — and nothing
+else: an empty name gives the default back.
 **Add Host…** on the rail's right-click menu takes a name and an ssh
 destination, appends the block to `attache-tui.toml` (nothing above it is
 touched) and connects it the same way. To start with a host in front:

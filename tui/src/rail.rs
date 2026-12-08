@@ -153,6 +153,10 @@ impl App {
                 rows.push(Row::HostInfo(name.clone()));
                 hosts.push(name.clone());
                 hosts.push(name.clone());
+                // A folded host is its heading and nothing under it.
+                if self.host_ref(&name).is_some_and(|h| h.folded) {
+                    continue;
+                }
                 // The tag chips keep a row away from the heading, as they
                 // do from the title (the owner's ask, 2026-12-08).
                 if look::rail_look() != 0 || matches!(theirs.first(), Some((Row::Chips(_), _))) {
@@ -551,15 +555,24 @@ impl App {
     fn draw_host_heading(&self, buf: &mut Buffer, rail: Rect, y: u16, name: &str, line: u8) {
         let paint = self.paint();
         let right = rail.right();
-        let edge = right.saturating_sub(1);
+        let mut edge = right.saturating_sub(1);
         let band = Style::new().bg(paint.selection());
         let mut x = rail.x;
         while x < right {
             put(buf, &mut x, y, right, " ", band);
         }
         x = rail.x;
+        let down = matches!(self.h.link, crate::hosts::Link::Down(_));
+        if line == 0 && !down {
+            // Whether the host is folded, at the heading's right end. Not on
+            // a host that is down: a click there connects it, and the room
+            // is the reason's.
+            edge = right.saturating_sub(4);
+            let mut ax = right.saturating_sub(3);
+            put(buf, &mut ax, y, right, if self.h.folded { "›" } else { "⌄" }, band.fg(paint.dim()));
+        }
         if line == 0 {
-            let (label, icon) = if name == "local" { ("This machine".to_string(), "💻") } else { (name.to_string(), "🌐") };
+            let (label, icon) = (self.h.title(), if name == "local" { "💻" } else { "🌐" });
             put(buf, &mut x, y, edge, &format!(" {icon}  "), band);
             put(buf, &mut x, y, edge, &label.to_uppercase(), band.fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
             if let crate::hosts::Link::Down(why) = &self.h.link {
@@ -795,7 +808,8 @@ impl App {
             let i = (at.y - rail.y + self.rail_scroll) as usize;
             if let Some(Row::Host(name) | Row::HostInfo(name)) = self.rows.get(i) {
                 if let Some(crate::hosts::Link::Down(why)) = self.host_ref(name).map(|h| &h.link) {
-                    return vec![(format!("{name} is not connected"), Style::new().add_modifier(Modifier::BOLD)), (why.clone(), Style::new()), ("Click to connect again.".into(), Style::new().fg(DIM))];
+                    let title = self.host_ref(name).map(|h| h.title()).unwrap_or_default();
+                    return vec![(format!("{title} is not connected"), Style::new().add_modifier(Modifier::BOLD)), (why.clone(), Style::new()), ("Click to connect again.".into(), Style::new().fg(DIM))];
                 }
             }
         }
@@ -977,6 +991,7 @@ impl App {
                         MenuFor::Window { session: session.clone(), window: window.clone(), pane: Some(pane.clone()) }
                     }
                     Some(Row::Session(session)) => MenuFor::Session { session: session.clone() },
+                    Some(Row::Host(name) | Row::HostInfo(name)) => MenuFor::Host { name: name.clone() },
                     _ => MenuFor::Rail,
                 };
                 self.reload_projects();

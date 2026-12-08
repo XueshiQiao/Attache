@@ -24,3 +24,4 @@ serde_json = "1"
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
 toml = "1"
 unicode-width = "0.2"
+toml_edit = "0.25.21"

@@ -130,11 +130,42 @@ impl App {
     /// A click on a host's heading: one that is down is connected again,
     /// with ssh in the content half so it can ask what it needs to. Never on
     /// a timer — only when the person asks (AGENTS.md).
+    /// A click on a host's heading: a host that is down is connected
+    /// again, any other is folded or unfolded under its heading.
     pub fn click_host(&mut self, name: &str) {
         let down = self.host_ref(name).is_some_and(|h| matches!(h.link, Link::Down(_)));
         if down {
             self.start_signin(name);
+        } else {
+            self.with_host(name, |app| app.h.folded = !app.h.folded);
+            // Rows above the scroll position may have gone; never leave the
+            // rail scrolled past its end.
+            self.rail_scroll = 0;
         }
+    }
+
+    /// What the rail calls `name`, written to the settings file on a
+    /// thread (the main thread waits on no IO) and shown once it is saved.
+    /// The default's own words, or nothing, remove the person's name.
+    pub fn rename_host(&mut self, name: &str, label: &str) {
+        let Some(title) = self.host_ref(name).map(|h| h.title()) else { return };
+        if label == title {
+            return;
+        }
+        let label = if label == crate::default_title(name) { String::new() } else { label.to_string() };
+        let (host, saved) = (name.to_string(), label.clone());
+        self.off_main(
+            move || crate::settings::save_label(&host, &saved),
+            {
+                let name = name.to_string();
+                move |app, result| match result {
+                    Ok(()) => {
+                        app.with_host(&name, |a| a.h.label = (!label.is_empty()).then_some(label));
+                    }
+                    Err(why) => app.status = Some((why, true)),
+                }
+            },
+        );
     }
 
     /// The connection to `name` made where the person can answer ssh: its

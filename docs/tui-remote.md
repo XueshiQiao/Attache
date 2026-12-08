@@ -27,10 +27,12 @@ from `~/.config/attache.toml` any more, and nothing is imported from it.
 sidebar_shows_git = true
 sidebar_shows_agent_text = true
 git_tool_command = "lazygit"
+local_label = ""         # optional; the rail's heading for this machine
 
 [[host]]
-name = "mini"            # what the rail calls it
+name = "mini"            # the host's identity; the rail's heading unless label says otherwise
 ssh = "mini"             # an ~/.ssh/config alias, or user@host
+label = ""               # optional; the rail's heading, and nothing else
 tmux_path = ""           # optional; found on the first connection otherwise
 tmux_socket = ""         # optional; a -L name on that host
 git_tool_command = ""    # optional; runs on that host
@@ -42,10 +44,12 @@ two files. What a host *holds* — tags, projects, icons, the privacy guard —
 stays on the host and is read through attache-cli, so every client still sees
 the same lists; those are not settings of any client.
 
-The TUI writes this file only to add a host, and only by appending a
-`[[host]]` block at its end, so everything above — comments included — stays
-byte for byte. Removing a host, and everything else in the file, is done by
-hand.
+The TUI writes this file in two places: Add Host appends a `[[host]]` block
+at its end, and Rename on a host's heading sets or removes one key —
+`local_label`, or `label` in that host's block — through `toml_edit`, which
+keeps every other byte, comments included (`settings::with_label`'s test
+asserts the exact bytes). Removing a host, and everything else in the file,
+is done by hand.
 
 ## ssh
 

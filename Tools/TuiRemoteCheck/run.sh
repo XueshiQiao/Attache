@@ -207,6 +207,26 @@ prefix n
 prefix p
 [ "$(clients | awk '$1==0{print $2}')" = "北京:1" ] && [ "$(local_clients)" = "1 here:0" ] && pass "and Ctrl-] p comes back" || fail "and Ctrl-] p comes back (remote: $(clients | tr '\n' ' '))"
 
+# Clicking a host's heading folds its windows away under it; a restart
+# keeps it folded, and a second click brings them back.
+open_rows=$(screen | grep -c " zsh")
+click 0 5 "$(row_of 'TESTHOST')"
+folded_rows=$(screen | grep -c " zsh")
+[ "$folded_rows" -lt "$open_rows" ] && screen | grep -q "TESTHOST.*›" && pass "clicking a heading folds the host ($open_rows → $folded_rows)" || fail "clicking a heading folds the host ($open_rows → $folded_rows)"
+kill -USR1 "$(tui_pid)"; sleep 6
+[ "$(screen | grep -c " zsh")" = "$folded_rows" ] && pass "a restart keeps the host folded" || fail "a restart keeps the host folded ($(screen | grep -c " zsh"))"
+click 0 5 "$(row_of 'TESTHOST')"
+[ "$(screen | grep -c " zsh")" = "$open_rows" ] && pass "and a second click unfolds it" || fail "and a second click unfolds it ($(screen | grep -c " zsh"))"
+
+# Rename on the heading's menu names the host on the rail only, as
+# `label` in its block; the person's comment above stays.
+click 2 5 "$(row_of 'TESTHOST')"
+click 0 8 "$(row_of 'Rename…')"
+driver send-keys -t drv C-u; driver send-keys -t drv -l "Studio 甲"; driver send-keys -t drv Enter; sleep 1
+screen | grep -q "STUDIO 甲" && grep -q '^label = "Studio 甲"$' "$RUN/home/.config/attache-tui.toml" \
+    && head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" \
+    && pass "Rename names the host on the rail and in its block" || fail "Rename names the host on the rail and in its block"
+
 # A host whose key ssh has not seen is refused in batch mode; clicking its
 # heading puts ssh's question in the content half, and answering it
 # connects the host and gives the content half back.

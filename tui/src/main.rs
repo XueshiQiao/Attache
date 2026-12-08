@@ -132,6 +132,10 @@ pub enum Action {
     ShowTool(sidebar::Tool),
     ShowKeys,
     AddHost,
+    /// What the rail calls a host, kept in the settings file.
+    RenameHost { name: String },
+    /// Folds or unfolds a host under its heading.
+    FoldHost { name: String },
     PassRightClick { col: u16, row: u16 },
     ToggleChat { window: String },
     CopySelection { pane: String },
@@ -162,6 +166,7 @@ pub enum Purpose {
     /// Moving a session's only window into another, which ends the session.
     NewSession,
     AddHost,
+    RenameHost { name: String },
 }
 
 #[derive(Clone)]
@@ -170,6 +175,8 @@ pub enum MenuFor {
     /// in several panes; Rename and Restore Title are then that pane's.
     Window { session: String, window: String, pane: Option<String> },
     Session { session: String },
+    /// A host's heading, when there are several.
+    Host { name: String },
     /// A right-click on tmux itself: the current window's menu, plus a way
     /// to hand that click back to tmux. `col`/`row` are where it was, in
     /// the content's own cells.
@@ -299,6 +306,12 @@ pub struct HostState {
     /// which sessions are folded and which windows are hidden from the rail.
     pub collapsed: HashSet<String>,
     pub hidden: HashSet<String>,
+    /// The whole host folded under its heading on the rail: its chips and
+    /// windows are not listed. The client's own, like a folded session.
+    pub folded: bool,
+    /// What the rail's heading calls this host, when the person named it
+    /// (`settings::save_label`); else `title` falls back to the default.
+    pub label: Option<String>,
     /// Which windows the rail lists, by their tags (`tag_filter`).
     pub tag_filter: tag_filter::TagFilter,
     /// The rail's order of windows, by id, as the person dragged them.
@@ -324,8 +337,23 @@ pub struct HostState {
     pub control_started: Option<Instant>,
 }
 
+/// A host's title when the person has not named it.
+pub fn default_title(name: &str) -> String {
+    if name == "local" { "This machine".into() } else { name.to_string() }
+}
+
 impl HostState {
+    /// What the rail and the dashboard call this host: the person's name
+    /// for it, else "This machine" or the `[[host]]` block's name.
+    pub fn title(&self) -> String {
+        match &self.label {
+            Some(label) => label.clone(),
+            None => default_title(&self.name),
+        }
+    }
+
     pub fn new(name: String, config: Option<settings::HostConfig>, tmux: Tmux) -> HostState {
+        let label = config.as_ref().and_then(|c| c.label.clone());
         HostState {
             name,
             config,
@@ -350,6 +378,8 @@ impl HostState {
             repos_asked: 0,
             collapsed: HashSet::new(),
             hidden: HashSet::new(),
+            folded: false,
+            label,
             tag_filter: tag_filter::TagFilter::All,
             order: Vec::new(),
             order_loaded: false,
@@ -851,6 +881,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         app.start_control();
     }
 
+    if let Some(label) = settings.local_label.clone() {
+        app.with_host("local", |a| a.h.label = Some(label));
+    }
     if let Some(mut c) = carried {
         for name in app.host_names() {
             // "" is a build from before hosts: its sets were the front's.
@@ -860,7 +893,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             let (hidden, collapsed, terminal) = (mine(&mut c.hidden), mine(&mut c.collapsed), mine(&mut c.terminal));
             let filter = c.tag_filter.remove(&name).unwrap_or_default();
             let order = c.order.remove(&name).unwrap_or_default();
+            let folded = c.folded.contains(&name);
             app.with_host(&name, |a| {
+                a.h.folded = folded;
                 a.h.tag_filter = filter;
                 a.h.order = order;
                 a.h.hidden = hidden;
@@ -895,6 +930,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         };
         for name in app.host_names() {
             app.with_host(&name, |a| {
+                if a.h.folded {
+                    c.folded.insert(name.clone());
+                }
                 c.hidden.insert(name.clone(), std::mem::take(&mut a.h.hidden));
                 c.collapsed.insert(name.clone(), std::mem::take(&mut a.h.collapsed));
                 c.tag_filter.insert(name.clone(), std::mem::take(&mut a.h.tag_filter));
