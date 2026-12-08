@@ -467,7 +467,11 @@ impl App {
                     let active = window.pane == *pane;
                     let last = k + 1 == children.len();
                     let edge = right.saturating_sub(1);
-                    x = rail.x + 6;
+                    // The branch hangs from the centre of the picture above
+                    // (columns 1-4), not from the title's column: four more
+                    // cells for each agent's name (the owner's ask,
+                    // 2026-12-08).
+                    x = rail.x + 2;
                     let branch = match (last, active) {
                         (false, false) => "├ ",
                         (false, true) => "├▸",
@@ -1340,6 +1344,8 @@ impl App {
     fn draw_badge(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, ground: Option<(u8, u8, u8)>) -> bool {
         let Some(key) = self.badge_key(window) else { return false };
         let key = match ground {
+            // A drawn glyph takes what it is laid on as a field of its own.
+            Some((r, g, b)) if key.starts_with(look::GLYPH_PREFIX) => format!("{key}:{r:02x}{g:02x}{b:02x}"),
             Some((r, g, b)) => format!("{key}{GROUNDED}{r:02x}{g:02x}{b:02x}"),
             None => key,
         };
@@ -1414,11 +1420,25 @@ impl App {
             }
             if let Some(rest) = p.key.strip_prefix(look::GLYPH_PREFIX) {
                 let f: Vec<&str> = rest.split(':').collect();
-                let [name, ink, ground, cols, rows] = f[..] else { continue };
+                // An optional sixth field: the colour it is laid on, filled
+                // in under its rounded corners (`draw_badge`).
+                let (name, ink, ground, cols, rows, under) = match f[..] {
+                    [n, i, g, c, r] => (n, i, g, c, r, None),
+                    [n, i, g, c, r, u] => (n, i, g, c, r, Some(u)),
+                    _ => continue,
+                };
                 let (Some(ink), Some(ground), Ok(cols), Ok(rows)) = (hex(ink), hex(ground), cols.parse::<u32>(), rows.parse::<u32>()) else {
                     continue;
                 };
-                self.chat.images.made(p.key.clone(), look::glyph_image(name, cols * cw, rows * ch, ink, ground));
+                let mut image = look::glyph_image(name, cols * cw, rows * ch, ink, ground);
+                if let Some(under) = under.and_then(hex) {
+                    for px in image.pixels_mut() {
+                        let a = px[3] as f32 / 255.0;
+                        let mix = |top: u8, bottom: u8| (bottom as f32 + (top as f32 - bottom as f32) * a).round() as u8;
+                        *px = image::Rgba([mix(px[0], under.0), mix(px[1], under.1), mix(px[2], under.2), 255]);
+                    }
+                }
+                self.chat.images.made(p.key.clone(), image);
             } else if let Some(rest) = p.key.strip_prefix(SHAPE_PREFIX) {
                 let f: Vec<&str> = rest.split(':').collect();
                 let [colour, cols, rows, radius, ix, iy] = f[..] else { continue };
@@ -1476,6 +1496,12 @@ impl App {
     fn badge_key(&self, window: &Window) -> Option<String> {
         if self.outer.graphics == crate::outer::Graphics::Blocks {
             return None;
+        }
+        // Several agents: no one agent speaks for the window, so the badge
+        // says "panes" rather than whichever agent's pane is active (the
+        // owner's ask, 2026-12-08). Drawn at the cell size when placed.
+        if self.child_panes(window).len() > 1 {
+            return Some(PANES_BADGE.to_string());
         }
         let agent = self.window_agent(&window.id)?;
         let key = badge_key(&agent.kind)?;
@@ -1925,6 +1951,10 @@ const BADGES: [(&str, &[u8]); 5] = [
 fn badge_key(kind: &str) -> Option<String> {
     BADGES.iter().any(|(k, _)| *k == kind).then(|| format!("badge:{kind}"))
 }
+
+/// The badge of a window with several agents: the panes glyph, white on
+/// slate, two cells by one.
+const PANES_BADGE: &str = "glyph:panes:ffffff:5a6478:2:1";
 
 /// Between a badge's key and the colour its copy is laid on
 /// (`badge:claude:on:6c3483`).

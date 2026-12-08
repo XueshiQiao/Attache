@@ -54,7 +54,8 @@ pub fn set_rail_look(look: u8) {
 pub const GLYPH_PREFIX: &str = "glyph:";
 
 /// A small drawing on a rounded tile, made at the cell size: a laptop
-/// (this machine), a server (a host over ssh) or the brand's diamond.
+/// (this machine), a server (a host over ssh), a window split in panes (the
+/// badge of a window with several agents) or the brand's diamond.
 /// Shapes are signed distances, so every edge is antialiased at any size.
 pub fn glyph_image(name: &str, w: u32, h: u32, ink: Rgb, ground: Rgb) -> image::RgbaImage {
     let side = w.min(h) as f32;
@@ -82,6 +83,14 @@ pub fn glyph_image(name: &str, w: u32, h: u32, ink: Rgb, ground: Rgb) -> image::
                 let b = stroke(sd_box(px, py, 0.5, 0.615, 0.24, 0.085, 0.035), 0.04);
                 let dot = |cy: f32| cover(((px - 0.36).powi(2) + (py - cy).powi(2)).sqrt() - 0.026);
                 a.max(b).max(dot(0.385)).max(dot(0.615))
+            }
+            "panes" => {
+                // tmux's own picture of itself: a frame split down the
+                // middle, its right half split across.
+                let frame = stroke(sd_box(px, py, 0.5, 0.5, 0.25, 0.22, 0.04), 0.07);
+                let down = cover(sd_box(px, py, 0.5, 0.5, 0.035, 0.22, 0.0));
+                let across = cover(sd_box(px, py, 0.625, 0.5, 0.125, 0.035, 0.0));
+                frame.max(down).max(across)
             }
             _ => cover((px - 0.5).abs() + (py - 0.5).abs() - 0.2),
         };
@@ -720,7 +729,10 @@ impl App {
         let last = children.last().map(String::as_str) == Some(pane);
         let active = window.pane == pane;
         let edge = rail.right().saturating_sub(2);
-        let mut x = rail.x + if look == 1 { 6 } else { 7 };
+        // From the centre of the picture above (`ox` + 1), not the title's
+        // column: more room for each agent's name (the owner's ask,
+        // 2026-12-08).
+        let mut x = rail.x + if look == 1 { 2 } else { 3 };
         let _ = t;
         put(buf, &mut x, y, edge, if last { "└ " } else { "├ " }, ink.base.fg(self.rgb(ink.dim)));
         let (mark, colour) = kind_mark(&agent.kind);
