@@ -145,6 +145,17 @@ remote new-session -d -s 北京 -x 120 -y 40
 remote new-window -t 北京 -n second
 remote select-window -t 北京:0
 local_ new-session -d -s here -x 120 -y 40
+# The rail has no sessions (2026-12-08): a window is listed by its pane's
+# title when a person renamed it, so three panes are renamed the way
+# attache-cli does it — one per session — and the rail is read by those.
+named() {
+    local server=$1 pane=$2 title=$3
+    "$server" set-option -p -t "$pane" allow-set-title off \; \
+        set-option -p -t "$pane" @attache_renamed 1 \; select-pane -t "$pane" -T "$title"
+}
+named remote alpha:0 "alpha-pane"
+named remote 北京:0 "北京窗口"
+named local_ here:0 "here-pane"
 driver new-session -d -s drv -x 160 -y 45 \
     "/bin/sh -c 'echo \$\$ > $RUN/tui.pid; exec env HOME=$RUN/home TERM=xterm-256color $BIN --host testhost'"
 screen() { driver capture-pane -p -t drv; }
@@ -152,15 +163,15 @@ screen() { driver capture-pane -p -t drv; }
 click() { driver send-keys -t drv -l $'\e[<'"$1;$2;$3"'M'; sleep 0.1; driver send-keys -t drv -l $'\e[<'"$1;$2;$3"'m'; sleep 1; }
 row_of() { screen | grep -n "$1" | head -1 | cut -d: -f1; }
 prefix() { driver send-keys -t drv C-]; sleep 0.3; driver send-keys -t drv "$1"; sleep 1.5; }
-for _ in $(seq 1 30); do screen | grep -q "alpha" && break; sleep 0.5; done
+for _ in $(seq 1 30); do screen | grep -q "alpha-pane" && break; sleep 0.5; done
 
 # The rail is read from a control client over ssh. Without `-u` the far
 # side's tmux writes the \x01 separators as `_` and the rail stays empty;
 # the Chinese session name is the other half of the same rule.
 [ -x "$RUN/home/.local/bin/attache-cli" ] && "$RUN/home/.local/bin/attache-cli" version | grep -q '"protocol"' \
     && pass "attache-cli is installed on a machine that had none" || fail "attache-cli is installed on a machine that had none"
-screen | grep -q "▼  alpha" && pass "the rail lists the remote sessions" || fail "the rail lists the remote sessions"
-screen | grep -q "▼  北京" && pass "a non-ASCII session name survives" || fail "a non-ASCII session name survives"
+screen | grep -q "alpha-pane" && pass "the rail lists the remote windows" || fail "the rail lists the remote windows"
+screen | grep -q "北京窗口" && pass "a non-ASCII title survives" || fail "a non-ASCII title survives"
 
 clients() { remote list-clients -F '#{client_control_mode} #{session_name}:#{window_index}'; }
 local_clients() { local_ list-clients -F '#{client_control_mode} #{session_name}:#{window_index}'; }
@@ -168,7 +179,7 @@ local_clients() { local_ list-clients -F '#{client_control_mode} #{session_name}
 
 # The other hosts of the settings file are in the rail too: this machine
 # (through its tmux_socket) and the one nothing answers for.
-screen | grep -q "▼  here" && pass "this machine's sessions are listed beside it" || fail "this machine's sessions are listed beside it"
+screen | grep -q "here-pane" && pass "this machine's windows are listed beside it" || fail "this machine's windows are listed beside it"
 [ "$(local_clients)" = "1 here:0" ] && pass "this machine has a control client and no terminal" || fail "this machine's clients: $(local_clients | tr '\n' ' ')"
 for _ in $(seq 1 20); do screen | grep -q "DEADHOST · " && break; sleep 0.5; done
 screen | grep -q "DEADHOST · ssh" && pass "a host that cannot be reached says ssh's own words" || fail "a host that cannot be reached says ssh's own words"
@@ -199,11 +210,12 @@ zombies=$(ps -o stat=,ppid= -A | awk -v p="$pid" '$2==p && $1 ~ /^Z/' | wc -l | 
 # Past a host's last window Ctrl-] n goes on to the next host's first:
 # the terminal moves to this machine, testhost keeps its control client.
 # A window made on testhost meanwhile reaches the rail by its notification.
+shells_before=$(screen | grep -c " zsh")
 remote new-window -d -t alpha -n made-while-away
 prefix n
 [ "$(local_clients | awk '$1==0{print $2}')" = "here:0" ] && pass "Ctrl-] n crosses into the next host" || fail "Ctrl-] n crosses into the next host (local: $(local_clients | tr '\n' ' '))"
 [ -z "$(clients | awk '$1==0')" ] && [ -n "$(clients | awk '$1==1')" ] && pass "the host left behind keeps only its control client" || fail "the host left behind: $(clients | tr '\n' ' ')"
-[ "$(remote list-windows -a | wc -l | tr -d ' ')" = 4 ] && [ "$(screen | grep -c " zsh")" -ge 5 ] && pass "a window made on a host not in front is listed" || fail "a window made on a host not in front is listed"
+[ "$(remote list-windows -a | wc -l | tr -d ' ')" = 4 ] && [ "$(screen | grep -c " zsh")" = $((shells_before + 1)) ] && pass "a window made on a host not in front is listed" || fail "a window made on a host not in front is listed"
 prefix p
 [ "$(clients | awk '$1==0{print $2}')" = "北京:1" ] && [ "$(local_clients)" = "1 here:0" ] && pass "and Ctrl-] p comes back" || fail "and Ctrl-] p comes back (remote: $(clients | tr '\n' ' '))"
 
