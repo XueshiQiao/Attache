@@ -12,9 +12,15 @@
   window itself, so a rail beside it would say everything twice, and the
   workshop needs the width.
 - **The workshop metaphor**, chosen over a map of islands and over pets: host,
-  then tmux session, then one card per window with an agent in it.
-- **Sessions are shown.** The first mockup grouped cards by host only and the
-  owner asked for the session level.
+  then tag, then one card per window with an agent in it.
+- **Grouped by tag, not by tmux session** (later the same day). The first
+  mockup grouped cards by host only and the owner asked for the session
+  level; then the owner decided to move to one tmux session per host with
+  tags telling windows apart, so the session's name is not shown anywhere.
+  A window with several tags sits under the first in the host's tag order,
+  once, with a dot in each of its tags' colours; one with none is under
+  Untagged, last. The dashboard shows every agent whatever chips the rail's
+  tag filter has lit.
 - **The shelf can be turned off** (`d`): the owner was not sure it is needed,
   so both are there to try. Off, finished cards are found in place and `n`
   goes to the newest.
@@ -32,7 +38,7 @@
   Antigravity, Gemini and Grok are their marks with the chip taken off
   (`tui/assets/agents/marks/`), Codex its own cloud.
 - **The look** (second pass, "ten times better"): on a terminal with kitty's
-  picture protocol every card, session panel, pill and usage bar is a
+  picture protocol every card, tag panel, pill and usage bar is a
   rounded picture under the text, in colours worked out from the terminal's
   own text and background, so it reads on a light scheme and a dark one; a
   card has a band down its left edge in its state's colour and the selected

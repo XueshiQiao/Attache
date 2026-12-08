@@ -1,7 +1,7 @@
 //! The agents dashboard (Ctrl-] a): every agent on every host at once, drawn
 //! over the rail and the content half. The owner's design, 2026-12-08: a
-//! workshop — host, then tmux session, then one card per window with an
-//! agent in it — under a band of the agents that are waiting on the person,
+//! workshop — host, then tag, then one card per window with an agent in
+//! it — under a band of the agents that are waiting on the person,
 //! beside a shelf of the ones that finished and have not been looked at, and
 //! the subscriptions' usage.
 //!
@@ -14,6 +14,14 @@
 //! While it is up, nothing behind it counts as looked at: `sync_chat` does
 //! not tell attache-cli a finished agent was seen just because its window
 //! happens to be the current one under the dashboard.
+//!
+//! Windows are grouped by their tags, never by tmux session: the owner is
+//! moving to one session per host with tags telling windows apart
+//! (2026-12-08), so a session's name says nothing and is not shown. A
+//! window with several tags is under the first of them in the host's tag
+//! order, once, with a dot for each of its tags; one with none is under
+//! Untagged, last. The tmux session id is still carried, only to select the
+//! window.
 //!
 //! How it looks (the owner's second pass, same day: "ten times better", and
 //! an agent is its icon, never its name, with no square behind it): on a
@@ -163,9 +171,11 @@ enum Hit {
 /// One window with an agent in it.
 struct Card {
     host: String,
+    /// The tmux session's id, to select the window by; never shown.
     session: String,
-    session_name: String,
     window: String,
+    /// The window's tags, by name and colour, in the host's tag order.
+    tags: Vec<(String, Rgb)>,
     /// The repository's folder, else the window's folder.
     project: String,
     /// The window's name by `cli/README.md`'s rule, as the rail shows it.
@@ -173,15 +183,17 @@ struct Card {
     agent: AgentRow,
 }
 
-struct SessionGroup {
+/// The cards under one tag, or under none (`colour` None: Untagged).
+struct TagGroup {
     name: String,
+    colour: Option<Rgb>,
     cards: Vec<Card>,
 }
 
 struct HostGroup {
     name: String,
     link: Link,
-    sessions: Vec<SessionGroup>,
+    tags: Vec<TagGroup>,
     /// Windows with no agent in them, which get no card.
     plain: usize,
 }
@@ -189,9 +201,10 @@ struct HostGroup {
 /// What the bottom-right of a card says.
 #[derive(Clone, Copy, PartialEq)]
 enum Corner {
-    /// The model, on the floor, where the session and host are around it.
+    /// The model, and a dot for each tag, on the floor, where the tag and
+    /// the host are around the card.
     Model,
-    /// The session and the host, in the band and on the shelf.
+    /// The tag and the host, in the band and on the shelf.
     Place,
 }
 
@@ -221,6 +234,17 @@ fn folder(path: &str) -> String {
 
 fn host_label(name: &str) -> String {
     if name == "local" { "This machine".into() } else { name.to_string() }
+}
+
+/// A tag's colour name as the rail draws it (`host::tag_color`), as RGB.
+fn tag_rgb(name: &str) -> Rgb {
+    match crate::host::tag_color(name) {
+        ratatui::style::Color::Indexed(n) => {
+            let c = crate::embed::xterm_palette(n as usize);
+            (c.r, c.g, c.b)
+        }
+        _ => (150, 150, 150),
+    }
 }
 
 fn now() -> i64 {
@@ -317,7 +341,7 @@ impl Pal {
             Phase::Idle => self.tone(0.42),
         }
     }
-    /// A panel: the session groups, the usage, the shelf.
+    /// A panel: the tag groups, the usage, the shelf.
     fn panel(&self) -> Rgb {
         self.tone(if self.dark { 0.045 } else { 0.035 })
     }
@@ -545,13 +569,15 @@ impl App {
         let mut out = Vec::new();
         for name in self.host_names() {
             let Some(h) = self.host_ref(&name) else { continue };
-            let mut sessions = Vec::new();
+            let mut groups: Vec<TagGroup> =
+                h.tags.iter().map(|t| TagGroup { name: t.name.clone(), colour: Some(tag_rgb(&t.color)), cards: Vec::new() }).collect();
+            let mut untagged = TagGroup { name: "Untagged".into(), colour: None, cards: Vec::new() };
             let mut plain = 0;
+            // Windows in the order the rail lists them.
             for s in &h.sessions {
                 let mut windows: Vec<&crate::model::Window> =
                     h.windows.iter().filter(|w| w.session == s.id && !h.hidden.contains(&w.id)).collect();
                 windows.sort_by_key(|w| w.index);
-                let mut cards = Vec::new();
                 for w in windows {
                     let Some(agent) = window_agent(h, &w.id) else {
                         plain += 1;
@@ -561,21 +587,29 @@ impl App {
                         Some(repo) => repo.name.clone(),
                         None => folder(agent.cwd.as_deref().unwrap_or(&w.path)),
                     };
-                    cards.push(Card {
+                    // Tags the host's list knows, in its order; an id it does
+                    // not know (a tag removed elsewhere) is left out.
+                    let known: Vec<usize> = h.tags.iter().enumerate().filter(|(_, t)| w.tags.contains(&t.id)).map(|(i, _)| i).collect();
+                    let card = Card {
                         host: name.clone(),
                         session: s.id.clone(),
-                        session_name: s.name.clone(),
                         window: w.id.clone(),
+                        tags: known.iter().map(|&i| (h.tags[i].name.clone(), tag_rgb(&h.tags[i].color))).collect(),
                         project,
                         heading: heading(h, agent),
                         agent: agent.clone(),
-                    });
-                }
-                if !cards.is_empty() {
-                    sessions.push(SessionGroup { name: s.name.clone(), cards });
+                    };
+                    match known.first() {
+                        Some(&i) => groups[i].cards.push(card),
+                        None => untagged.cards.push(card),
+                    }
                 }
             }
-            out.push(HostGroup { name: name.clone(), link: h.link.clone(), sessions, plain });
+            groups.retain(|g| !g.cards.is_empty());
+            if !untagged.cards.is_empty() {
+                groups.push(untagged);
+            }
+            out.push(HostGroup { name: name.clone(), link: h.link.clone(), tags: groups, plain });
         }
         out
     }
@@ -706,7 +740,7 @@ impl App {
         }
         let mut pics = Vec::new();
         let groups = self.dash_model();
-        let all: Vec<&Card> = groups.iter().flat_map(|g| g.sessions.iter().flat_map(|s| s.cards.iter())).collect();
+        let all: Vec<&Card> = groups.iter().flat_map(|g| g.tags.iter().flat_map(|t| t.cards.iter())).collect();
         if !self.dash.selected.as_ref().is_some_and(|(h, w)| all.iter().any(|c| &c.host == h && &c.window == w)) {
             self.dash.selected = all.first().map(|c| (c.host.clone(), c.window.clone()));
         }
@@ -926,14 +960,14 @@ impl App {
     }
 
     fn draw_floor(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, floor: Rect, groups: &[HostGroup], pal: &Pal) {
-        let n: usize = groups.iter().map(|g| g.sessions.iter().map(|s| s.cards.len()).sum::<usize>()).sum();
-        let sessions: usize = groups.iter().map(|g| g.sessions.len()).sum();
+        let n: usize = groups.iter().map(|g| g.tags.iter().map(|t| t.cards.len()).sum::<usize>()).sum();
+        let tags: usize = groups.iter().map(|g| g.tags.iter().filter(|t| t.colour.is_some()).count()).sum();
         let end = self.section_title(buf, pics, floor.x, floor.y, floor.right(), "Workshop", None, pal.blue(), pal);
         let mut x = end + 2;
         let summary = format!(
-            "{n} agent{} · {sessions} session{} · {} host{}",
+            "{n} agent{} · {tags} tag{} · {} host{}",
             if n == 1 { "" } else { "s" },
-            if sessions == 1 { "" } else { "s" },
+            if tags == 1 { "" } else { "s" },
             groups.len(),
             if groups.len() == 1 { "" } else { "s" }
         );
@@ -951,7 +985,7 @@ impl App {
         enum Item<'a> {
             Host(&'a HostGroup),
             Note(String, Rgb),
-            Session(&'a SessionGroup, Rect, u16),
+            Group(&'a TagGroup, Rect, u16),
         }
         let mut items: Vec<(u16, Item)> = Vec::new();
         let mut cards: Vec<((String, String), Rect)> = Vec::new();
@@ -959,7 +993,7 @@ impl App {
         for g in groups {
             items.push((y, Item::Host(g)));
             y += 2;
-            if g.sessions.is_empty() {
+            if g.tags.is_empty() {
                 let (text, colour) = match &g.link {
                     Link::Down(why) => (format!("Not connected · {why}"), pal.red()),
                     Link::Connecting => ("Connecting…".to_string(), pal.amber()),
@@ -971,7 +1005,7 @@ impl App {
             }
             let mut x: u16 = 0;
             let mut row_h: u16 = 0;
-            for s in &g.sessions {
+            for s in &g.tags {
                 let count = s.cards.len() as u16;
                 let cols = count.min(per_row);
                 let rows = count.div_ceil(cols);
@@ -988,7 +1022,7 @@ impl App {
                     let cr = Rect { x: x + 1 + (i % cols) * CARD_W, y: y + 1 + (i / cols) * CARD_H, width: CARD_W, height: CARD_H };
                     cards.push(((c.host.clone(), c.window.clone()), cr));
                 }
-                items.push((y, Item::Session(s, r, cols)));
+                items.push((y, Item::Group(s, r, cols)));
                 x += w + 1;
                 row_h = row_h.max(h);
             }
@@ -1010,10 +1044,17 @@ impl App {
                     let mut x = 3;
                     put(&mut vbuf, &mut x, *y, vw, &truncate_end(text, (vw - 4) as usize), self.ink(Style::new(), *colour));
                 }
-                Item::Session(s, r, cols) => {
+                Item::Group(s, r, cols) => {
                     let ground = self.shape(&mut vbuf, &mut vpics, *r, Shape::new(pal.panel(), 0.7, 0.25, 0.0, PANEL_Z));
                     let mut tx = r.x + 2;
-                    put(&mut vbuf, &mut tx, r.y, r.right() - 2, &truncate_end(&s.name, (r.width as usize).saturating_sub(10)), self.ink(ground, pal.fg).add_modifier(Modifier::BOLD));
+                    let name = truncate_end(&s.name, (r.width as usize).saturating_sub(12));
+                    match s.colour {
+                        Some(c) => {
+                            put(&mut vbuf, &mut tx, r.y, r.right() - 2, "● ", self.ink(ground, c));
+                            put(&mut vbuf, &mut tx, r.y, r.right() - 2, &name, self.ink(ground, pal.fg).add_modifier(Modifier::BOLD));
+                        }
+                        None => put(&mut vbuf, &mut tx, r.y, r.right() - 2, &name, self.ink(ground, pal.dim()).add_modifier(Modifier::BOLD)),
+                    }
                     put(&mut vbuf, &mut tx, r.y, r.right() - 2, &format!("  {}", s.cards.len()), self.ink(ground, pal.faint()));
                     for (i, c) in s.cards.iter().enumerate() {
                         let i = i as u16;
@@ -1044,7 +1085,7 @@ impl App {
             put_right(buf, floor.right(), floor.x + 2, floor.bottom(), &format!("↓ {} more", total - scroll - view_h), self.ink(Style::new(), pal.faint()));
         }
         // A click on a card is a click on its window, wherever it shows.
-        let all: Vec<&Card> = groups.iter().flat_map(|g| g.sessions.iter().flat_map(|s| s.cards.iter())).collect();
+        let all: Vec<&Card> = groups.iter().flat_map(|g| g.tags.iter().flat_map(|t| t.cards.iter())).collect();
         for ((host, window), r) in self.dash.cards.clone() {
             let top = r.y.max(scroll);
             let bottom = r.bottom().min(scroll + view_h);
@@ -1077,7 +1118,7 @@ impl App {
             Link::Down(_) => ("Offline", pal.red()),
         };
         x = self.dash_pill(buf, pics, x + 2, y, vw, &format!("● {state}"), pal.pill(colour), colour, false);
-        let n: usize = g.sessions.iter().map(|s| s.cards.len()).sum();
+        let n: usize = g.tags.iter().map(|t| t.cards.len()).sum();
         let mut about = format!("  {n} agent{}", if n == 1 { "" } else { "s" });
         if g.plain > 0 {
             about.push_str(&format!(" · {} other window{}", g.plain, if g.plain == 1 { "" } else { "s" }));
@@ -1143,10 +1184,26 @@ impl App {
         let corner_text = match corner {
             _ if selected && corner == Corner::Place => "↵ open".to_string(),
             Corner::Model => a.model.as_deref().map(short_model).unwrap_or_default(),
-            Corner::Place => format!("{} · {}", c.session_name, host_label(&c.host)),
+            Corner::Place => match c.tags.first() {
+                Some((tag, _)) => format!("{tag} · {}", host_label(&c.host)),
+                None => host_label(&c.host),
+            },
         };
         let corner_ink = if selected && corner == Corner::Place { pal.blue() } else { pal.faint() };
-        put_right(buf, end, px + 1, r.y + 3, &truncate_end(&corner_text, end.saturating_sub(px + 1) as usize), self.ink(ground, corner_ink));
+        let text = truncate_end(&corner_text, end.saturating_sub(px + 1) as usize);
+        put_right(buf, end, px + 1, r.y + 3, &text, self.ink(ground, corner_ink));
+        // On the floor, a dot in each of the window's tags' colours before
+        // the model, so a window under one tag shows the others it carries.
+        if corner == Corner::Model && !c.tags.is_empty() {
+            let dots = c.tags.len() as u16;
+            let start = end.saturating_sub(text.width() as u16 + if text.is_empty() { 0 } else { 1 } + dots);
+            if start > px {
+                let mut dx = start;
+                for (_, colour) in &c.tags {
+                    put(buf, &mut dx, r.y + 3, end, "●", self.ink(ground, *colour));
+                }
+            }
+        }
     }
 
     fn draw_shelf(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, shelf: Rect, all: &[&Card], pal: &Pal) {

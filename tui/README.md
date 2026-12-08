@@ -110,7 +110,7 @@ one are gone the children go too, and the entry is that agent's again.
 
 The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
 the ones waiting on you in a band at the top, a workshop below — host, then
-tmux session, then a card per window with an agent in it — and on the right
+tag, then a card per window with an agent in it — and on the right
 the subscriptions' usage above a shelf of the ones that finished and that
 you have not looked at yet. Each agent is shown by its icon: Claude is
 Claude Code's pixel crab, which walks while it works, waves when it needs
