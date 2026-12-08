@@ -96,11 +96,13 @@ chip "Daily"
 chip "All"
 [ "$(titles)" = "GrokBot daily;FunnyDog;menupeek;Truss;" ] && ok "All lists every window: $(titles)" || bad "All lists every window: $(titles)"
 
-# The title is the dashboard's button. The dashboard covers the whole
-# screen, rail included, so it is put away with its own Esc.
+# The title switches between the windows and the dashboard: the dashboard
+# draws the same title in the same cells, and clicking it there goes back.
 click 5 1
 screen | grep -q 'Shelf' && ok "clicking the title opens the dashboard" || bad "clicking the title opens the dashboard"
-driver send-keys -t drv Escape; sleep 1
+click 5 1
+screen | grep -q 'Shelf' && bad "clicking the dashboard's title goes back" || ok "clicking the dashboard's title goes back"
+click 5 1; driver send-keys -t drv Escape; sleep 1
 screen | grep -q 'Shelf' && bad "Esc puts the dashboard away" || ok "Esc puts the dashboard away"
 
 # Drag Truss onto the first entry: the rail's order changes, tmux's not.

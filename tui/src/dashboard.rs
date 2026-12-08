@@ -172,6 +172,8 @@ impl Default for Dash {
 #[derive(Clone, PartialEq, Debug)]
 enum Hit {
     Open { host: String, session: String, window: String },
+    /// The briefcase and the name: back to the windows.
+    Brand,
     Shelf,
     Close,
 }
@@ -877,15 +879,18 @@ impl App {
     fn draw_dash_header(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, r: Rect, all: &[&Card], hosts: &[HostLine], pal: &Pal) {
         let y = r.y;
         let mut x = r.x;
-        if self.dash_shapes() {
-            let key = format!("{}brand:{}:{}:2:1", crate::rail::look::GLYPH_PREFIX, hex(pal.bg), hex(pal.blue()));
-            pics.push(Placement { key, x, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: MARK_Z });
+        // The rail's title, in the same cells it has there: the briefcase and
+        // the name, and a click on them goes back to the windows — one spot
+        // that switches between the two screens (the owner's ask, 2026-12-08).
+        if self.dash_shapes() && self.chat.images.ready(crate::rail::BRAND_KEY).is_some() {
+            pics.push(Placement { key: crate::rail::BRAND_KEY.into(), x, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: MARK_Z });
         } else {
             let mut bx = x;
             put(buf, &mut bx, y, r.right(), "◆", self.ink(Style::new(), pal.blue()));
         }
         x += 3;
-        put(buf, &mut x, y, r.right(), "Agents", self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
+        put(buf, &mut x, y, r.right(), "Attaché", self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
+        self.dash.hits.push((Rect { x: r.x, y, width: x - r.x, height: 1 }, Hit::Brand));
         x += 3;
         let count = |p: Phase| all.iter().filter(|c| c.agent.phase == p).count();
         for (p, word) in [(Phase::NeedsYou, "need you"), (Phase::Working, "working"), (Phase::Done, "done"), (Phase::Idle, "idle")] {
@@ -1474,7 +1479,7 @@ impl App {
                         self.with_host(&host, |app| app.select(&session, Some(&window)));
                     }
                     Some(Hit::Shelf) => self.dash.shelf = !self.dash.shelf,
-                    Some(Hit::Close) => self.toggle_dashboard(),
+                    Some(Hit::Close | Hit::Brand) => self.toggle_dashboard(),
                     None => {}
                 }
             }

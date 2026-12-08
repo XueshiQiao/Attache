@@ -122,7 +122,9 @@ card that is working, waiting or done carries a colour. On a terminal with kitty
 they are coloured cells.
 
 The rail's title — the Mac app's briefcase and "Attaché" — is the
-dashboard's button: click it to open the dashboard. From outside the terminal, `attache-tui --dashboard` opens it
+dashboard's button: click it to open the dashboard. The dashboard draws the
+same title in the same place, and clicking it there goes back to the
+windows, so that one spot switches between the two. From outside the terminal, `attache-tui --dashboard` opens it
 in the attache-tui you looked at last (or puts it away if it is up in front
 of you) and brings that terminal app forward — bind it to a global shortcut
 in whatever runs commands on a key (HyperCapsLock, Raycast, skhd…). It finds

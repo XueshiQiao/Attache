@@ -42,7 +42,7 @@ const TITLE_END: u16 = 11;
 
 /// The Mac app's briefcase: the icon's own layer, without its blue plate
 /// (the owner asked for no ground behind it, 2026-12-08).
-const BRAND_KEY: &str = "brand:attache";
+pub(crate) const BRAND_KEY: &str = "brand:attache";
 const BRAND_PNG: &[u8] = include_bytes!("../assets/attache-bag.png");
 
 /// The tools' buttons on the title row: where each starts, right-aligned,
