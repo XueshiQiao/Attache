@@ -102,6 +102,7 @@ pub struct Carried {
     pub front: Option<String>,
     pub show_rail: Option<bool>,
     pub rail_width: Option<u16>,
+    pub rail_look: Option<u8>,
 }
 
 /// A host's name as one word of the carried text: its bytes in hex, so a
@@ -139,6 +140,9 @@ impl Carried {
         if let Some(width) = self.rail_width {
             out += &format!("rail_width {width}\n");
         }
+        if let Some(look) = self.rail_look {
+            out += &format!("rail_look {look}\n");
+        }
         out
     }
 
@@ -158,6 +162,7 @@ impl Carried {
                 "front" => c.front = unhex(rest.trim()),
                 "show_rail" => c.show_rail = rest.parse().ok(),
                 "rail_width" => c.rail_width = rest.parse().ok(),
+                "rail_look" => c.rail_look = rest.parse().ok().filter(|n: &u8| *n < 4),
                 _ => {}
             }
             let mut words = rest.split(' ').filter(|w| !w.is_empty()).peekable();
@@ -234,6 +239,7 @@ mod tests {
             front: Some("my mini".into()),
             show_rail: Some(false),
             rail_width: Some(36),
+            rail_look: Some(2),
         };
         assert_eq!(Carried::decode(&c.encode()), c);
         let hostile = Carried::decode("hidden 6d696e69 @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");

@@ -24,6 +24,7 @@ mod pty;
 mod outer;
 mod overlay;
 mod rail;
+mod snapshot;
 mod remote;
 mod restart;
 mod settings;
@@ -394,6 +395,8 @@ pub struct App {
     /// Where the rail put its pictures this frame, gathered while drawing
     /// (which borrows the app immutably) and placed after it.
     rail_pictures: std::cell::RefCell<Vec<chat::images::Placement>>,
+    /// DESIGN STUDY (`snapshot.rs`): the last frame's cells.
+    snapshot_buf: Option<ratatui::buffer::Buffer>,
     /// Each picture's average colour, for a terminal that cannot show it.
     icon_colours: std::cell::RefCell<std::collections::HashMap<String, (u8, u8, u8)>>,
     usage: host::Usage,
@@ -730,6 +733,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         refresher: aiusage::Refresher::new(),
         desktop: None,
         rail_pictures: Default::default(),
+        snapshot_buf: None,
         icon_colours: Default::default(),
         usage: host::Usage::default(),
         show_rail: split != Split::Content,
@@ -820,6 +824,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         }
         app.show_rail = c.show_rail.unwrap_or(app.show_rail);
         app.rail_width = c.rail_width.unwrap_or(app.rail_width);
+        if let Some(look) = c.rail_look {
+            rail::look::set_rail_look(look);
+        }
         // Back to the host the person was on: at once for this machine,
         // once its connection is made for another.
         if let Some(front) = c.front.filter(|f| *f != app.front) {
@@ -837,6 +844,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             front: Some(app.front.clone()),
             show_rail: Some(app.show_rail),
             rail_width: Some(app.rail_width),
+            rail_look: Some(rail::look::rail_look()),
             ..Default::default()
         };
         for name in app.host_names() {
@@ -1725,6 +1733,14 @@ impl App {
                 self.show_rail = !self.show_rail;
                 self.relayout();
             }
+            KeyCode::Char('L') => {
+                // DESIGN STUDY: the next of the rail's candidate looks, live.
+                let look = (rail::look::rail_look() + 1) % 4;
+                rail::look::set_rail_look(look);
+                self.build_all_rows();
+                let name = rail::look::LOOK_NAMES[look as usize];
+                self.status = Some((format!("Rail: {name} · Ctrl-] L next"), false));
+            }
             KeyCode::Char('g') => self.show_tool(sidebar::Tool::Git),
             KeyCode::Char('P') => self.show_tool(sidebar::Tool::Prs),
             KeyCode::Char('i') => self.show_tool(sidebar::Tool::Issues),
@@ -1986,6 +2002,10 @@ impl App {
         if !hidden {
             now.extend(rail_pictures);
         }
+        if let (Some(dir), Some(buf)) = (snapshot::dir(), self.snapshot_buf.take()) {
+            let (f, b) = (self.outer.foreground, self.outer.background);
+            snapshot::write(&dir, &buf, &now, &self.chat.images, (f.r, f.g, f.b), (b.r, b.g, b.b));
+        }
         let mut out = Vec::new();
         if self.chat.images.emit(self.outer.graphics, now.clone(), &mut out) {
             // iTerm2's pictures are in the cells: the old ones stay until
@@ -2024,7 +2044,7 @@ impl App {
         }
         let mut cursor: Option<Position> = None;
         let mut frame_result = None;
-        let _ = screen.draw(|frame: &mut Frame| {
+        let drawn = screen.draw(|frame: &mut Frame| {
             let area = frame.area();
             let buf = frame.buffer_mut();
             let dim = Color::Indexed(240);
@@ -2089,6 +2109,11 @@ impl App {
             }
             frame_result = Some(());
         });
+        if snapshot::dir().is_some() {
+            if let Ok(done) = drawn {
+                self.snapshot_buf = Some(done.buffer.clone());
+            }
+        }
         // The cursor's shape is the focused program's choice, passed on as
         // it made it.
         let style = match self.focus {

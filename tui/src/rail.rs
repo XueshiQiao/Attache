@@ -18,6 +18,9 @@ use crate::overlay::{Menu, put};
 use crate::sidebar::{TOOLS, Tool};
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
 
+#[path = "rail_look.rs"]
+pub mod look;
+
 pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 n / p    next / previous window      1-9   that window of this session\n\
     \x20 s / S    next / previous session     c     new window\n\
@@ -26,7 +29,7 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 g        the Git tool on the right   Tab   move the keyboard between tmux and the tool\n\
     \x20 P        pull requests on the right  i     issues on the right (the folder's GitHub repository)\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
-    \x20 t        this window's chat / its terminal\n\
+    \x20 t        this window's chat / its terminal  L  next rail style (design study)\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
     Mouse: click a window to open it, double-click to rename it, drag it to reorder\n\
     or into another session, right-click a window or a session for everything else.\n\
@@ -141,6 +144,10 @@ impl App {
                 rows.push(Row::HostInfo(name.clone()));
                 hosts.push(name.clone());
                 hosts.push(name.clone());
+                if look::rail_look() != 0 {
+                    rows.push(Row::Blank);
+                    hosts.push(name.clone());
+                }
             }
             hosts.extend(std::iter::repeat_n(name, theirs.len()));
             rows.extend(theirs.into_iter().map(|(r, _)| r));
@@ -207,6 +214,10 @@ impl App {
     }
 
     fn draw_rail_rows(&self, buf: &mut Buffer, rail: Rect) {
+        let rail_look = look::rail_look();
+        if rail_look != 0 {
+            return self.draw_rail_rows_look(buf, rail, rail_look);
+        }
         let hl = self.highlight();
         let current_session = self.current_session();
         let current_window = self.current_window().map(|w| w.id.clone());
@@ -502,6 +513,10 @@ impl App {
     }
 
     fn draw_rail_tail(&self, buf: &mut Buffer, rail: Rect) {
+        let rail_look = look::rail_look();
+        if rail_look != 0 {
+            return self.draw_rail_tail_look(buf, rail, rail_look);
+        }
         let list_h = self.list_height(rail);
         // The usage block, above the footer.
         let block = self.usage_block();
@@ -1289,7 +1304,24 @@ impl App {
             if self.chat.images.ready(&p.key).is_some() {
                 continue;
             }
-            if let Some((base, colour)) = p.key.split_once(GROUNDED) {
+            if let Some(rest) = p.key.strip_prefix(look::GLYPH_PREFIX) {
+                let f: Vec<&str> = rest.split(':').collect();
+                let [name, ink, ground, cols, rows] = f[..] else { continue };
+                let (Some(ink), Some(ground), Ok(cols), Ok(rows)) = (hex(ink), hex(ground), cols.parse::<u32>(), rows.parse::<u32>()) else {
+                    continue;
+                };
+                self.chat.images.made(p.key.clone(), look::glyph_image(name, cols * cw, rows * ch, ink, ground));
+            } else if let Some(rest) = p.key.strip_prefix(SHAPE_PREFIX) {
+                let f: Vec<&str> = rest.split(':').collect();
+                let [colour, cols, rows, radius, ix, iy] = f[..] else { continue };
+                let (Some(colour), Ok(cols), Ok(rows), Ok(radius), Ok(ix), Ok(iy)) =
+                    (hex(colour), cols.parse::<u32>(), rows.parse::<u32>(), radius.parse::<f32>(), ix.parse::<f32>(), iy.parse::<f32>())
+                else {
+                    continue;
+                };
+                let image = rounded_rect(cols * cw, rows * ch, (ix * cw as f32) as u32, (iy * ch as f32) as u32, radius * ch as f32, colour);
+                self.chat.images.made(p.key.clone(), image);
+            } else if let Some((base, colour)) = p.key.split_once(GROUNDED) {
                 let Some(ground) = hex(colour) else { continue };
                 let base = base.to_string();
                 self.chat.images.derive(&base, p.key.clone(), |image| flatten(image, ground));
@@ -1762,6 +1794,9 @@ fn badge_key(kind: &str) -> Option<String> {
 const GROUNDED: &str = ":on:";
 /// The selection's card: `card:<colour>:<columns>`.
 const CARD_PREFIX: &str = "card:";
+/// DESIGN STUDY (`rail_look.rs`): a rounded shape — colour, columns, rows,
+/// radius in rows, insets in columns and rows.
+const SHAPE_PREFIX: &str = "shape:";
 /// A letters picture's tile: `tile:<colour>`.
 const TILE_PREFIX: &str = "tile:";
 

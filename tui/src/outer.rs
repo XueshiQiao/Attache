@@ -59,6 +59,9 @@ pub fn probe() -> Outer {
     // attache-web names itself: xterm.js in a browser cannot be asked, and
     // its image addon draws iTerm2's OSC 1337 (web/assets/app.js).
     let iterm = term_program == "iTerm.app" || env("LC_TERMINAL") == "iTerm2" || term_program == "attache-web";
+    // DESIGN STUDY: pictures for `snapshot.rs` are drawn as on kitty even
+    // where the terminal cannot show them.
+    let kitty = kitty || std::env::var_os("ATTACHE_TUI_FORCE_KITTY").is_some();
     let graphics = if kitty {
         Graphics::Kitty
     } else if iterm {
