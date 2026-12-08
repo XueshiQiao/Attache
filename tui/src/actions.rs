@@ -587,6 +587,7 @@ impl App {
         match request {
             Request::Tags => {
                 if let Some(tags) = host::parse_tags(&lines) {
+                    self.h.tag_filter.keep_known(&tags);
                     self.h.tags = tags;
                 }
             }

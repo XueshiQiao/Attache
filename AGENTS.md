@@ -154,6 +154,13 @@ timer. Whoever changes a window's tags also sets the global
 one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
+Tags are also how the rail is grouped now, instead of tmux sessions
+(issue #50): the TUI draws a row of chips under the title — All, each
+tag, Untagged — and lists only the windows they let through, by the
+owner's rule in `tui/src/tag_filter.rs` (All clears the rest, several
+tags show the union, the last tag off is All again). Which chips are lit
+is the client's own state, like a folded session; each window's entry is
+drawn exactly as without them.
 
 **A window's name is its pane's title, by one rule on every client.** The
 rail does not show the tmux window name (the owner's rule, 2026-12-04): the

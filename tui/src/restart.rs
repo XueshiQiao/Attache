@@ -103,6 +103,7 @@ pub struct Carried {
     pub show_rail: Option<bool>,
     pub rail_width: Option<u16>,
     pub rail_look: Option<u8>,
+    pub tag_filter: HashMap<String, crate::tag_filter::TagFilter>,
 }
 
 /// A host's name as one word of the carried text: its bytes in hex, so a
@@ -130,6 +131,11 @@ impl Carried {
                 v.sort();
                 out += &format!("{key} {} {}\n", hex(host), v.join(" "));
             }
+        }
+        let mut hosts: Vec<&String> = self.tag_filter.keys().collect();
+        hosts.sort();
+        for host in hosts {
+            out += &format!("tag_filter {} {}\n", hex(host), self.tag_filter[host].encode());
         }
         if let Some(front) = &self.front {
             out += &format!("front {}\n", hex(front));
@@ -163,6 +169,13 @@ impl Carried {
                 "show_rail" => c.show_rail = rest.parse().ok(),
                 "rail_width" => c.rail_width = rest.parse().ok(),
                 "rail_look" => c.rail_look = rest.parse().ok().filter(|n: &u8| *n < 4),
+                "tag_filter" => {
+                    let (host, words) = rest.split_once(' ').unwrap_or((rest, ""));
+                    if let Some(host) = unhex(host) {
+                        c.tag_filter.insert(host, crate::tag_filter::TagFilter::decode(words));
+                    }
+                    continue;
+                }
                 _ => {}
             }
             let mut words = rest.split(' ').filter(|w| !w.is_empty()).peekable();
@@ -240,6 +253,11 @@ mod tests {
             show_rail: Some(false),
             rail_width: Some(36),
             rail_look: Some(2),
+            tag_filter: [
+                ("local".to_string(), crate::tag_filter::TagFilter::Tags(["74759900".to_string(), "cc6b1a1f".to_string()].into())),
+                ("my mini".to_string(), crate::tag_filter::TagFilter::Untagged),
+            ]
+            .into(),
         };
         assert_eq!(Carried::decode(&c.encode()), c);
         let hostile = Carried::decode("hidden 6d696e69 @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");

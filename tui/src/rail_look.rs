@@ -266,6 +266,7 @@ impl App {
             match row {
                 Row::Title => self.look_title(buf, rail, y, look, &t),
                 Row::Blank => {}
+                Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) | Row::HostInfo(name) => {
                     let line = if matches!(row, Row::Host(_)) { 0 } else { 1 };
                     self.look_host(buf, rail, y, name, line, look, &t);
