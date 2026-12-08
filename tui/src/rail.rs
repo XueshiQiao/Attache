@@ -245,8 +245,11 @@ impl App {
             let x0 = rail.x + placed.x;
             let end = x0 + placed.width;
             let (dot, name, count) = if self.h.tag_filter.is_lit(&placed.chip) {
-                let ground = colour.and_then(colour_rgb).unwrap_or_else(|| self.chip_accent());
-                let base = self.chip_ground(buf, x0, y, placed.width, ground).fg(Color::White);
+                let ground = for_white_text(colour.and_then(colour_rgb).unwrap_or_else(|| self.chip_accent()));
+                // White by value: a scheme may define its "white" as
+                // anything — Solar Flare's is a dark grey (#46443e), which
+                // put dark text on every lit chip.
+                let base = self.chip_ground(buf, x0, y, placed.width, ground).fg(self.rgb((255, 255, 255)));
                 (base, base.add_modifier(Modifier::BOLD), base.add_modifier(Modifier::BOLD))
             } else {
                 (Style::new().fg(colour.unwrap_or(paint.dim())), Style::new(), Style::new().fg(paint.dim()))
@@ -1909,6 +1912,29 @@ fn rounded_rect(w: u32, h: u32, ix: u32, iy: u32, radius: f32, (r, g, b): (u8, u
 /// The colour a cell drawn in `colour` shows, when that is known: an exact
 /// colour, or an entry of the 256-colour cube or grey ramp, which every
 /// terminal draws as xterm does. The first sixteen are the scheme's own.
+/// A colour white text reads on: the colour itself when white already
+/// stands out from it by 3:1 (WCAG's bar for bold text), else the colour
+/// darkened just until it does — an orange or a yellow tag gets a deeper
+/// shade of itself rather than dark text.
+pub(crate) fn for_white_text(rgb: (u8, u8, u8)) -> (u8, u8, u8) {
+    let luminance = |(r, g, b): (u8, u8, u8)| {
+        let lin = |c: u8| {
+            let c = c as f64 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    };
+    let mut shade = rgb;
+    for step in 0..=20 {
+        let t = 1.0 - step as f64 * 0.04;
+        shade = ((rgb.0 as f64 * t) as u8, (rgb.1 as f64 * t) as u8, (rgb.2 as f64 * t) as u8);
+        if 1.05 / (luminance(shade) + 0.05) >= 3.0 {
+            break;
+        }
+    }
+    shade
+}
+
 pub(crate) fn colour_rgb(colour: Color) -> Option<(u8, u8, u8)> {
     match colour {
         Color::Rgb(r, g, b) => Some((r, g, b)),
@@ -2034,6 +2060,16 @@ pub fn truncate_end(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lit_chips_are_dark_enough_for_white_text() {
+        // Purple already is; orange and yellow are deepened, not changed.
+        assert_eq!(for_white_text((175, 95, 215)), (175, 95, 215));
+        for tag in [(255, 135, 0), (215, 175, 0), (95, 175, 95), (0, 175, 175), (255, 135, 175)] {
+            let shade = for_white_text(tag);
+            assert!(shade != tag && shade.0 <= tag.0 && shade.1 <= tag.1 && shade.2 <= tag.2, "{tag:?} -> {shade:?}");
+        }
+    }
 
     #[test]
     fn initials_take_the_first_two_words() {
