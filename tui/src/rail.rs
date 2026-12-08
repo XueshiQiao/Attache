@@ -545,7 +545,7 @@ impl App {
     /// The usage block's lines: a message, or one bar per window — each with
     /// the provider it is about, for its tooltip. Empty when there is no
     /// attache-cli to ask.
-    fn usage_block(&self) -> Vec<UsageLine> {
+    pub(crate) fn usage_block(&self) -> Vec<UsageLine> {
         if self.usage_child.is_none() {
             return Vec::new();
         }
@@ -621,7 +621,7 @@ impl App {
     /// pace is a problem is the number's colour instead — amber when the
     /// fill is past the diamond (the window runs out before it resets at
     /// this rate), red from 90%.
-    fn draw_usage_line(&self, buf: &mut Buffer, rail: Rect, y: u16, line: &UsageLine) {
+    pub(crate) fn draw_usage_line(&self, buf: &mut Buffer, rail: Rect, y: u16, line: &UsageLine) {
         let mut x = rail.x;
         let right = rail.right();
         match line {

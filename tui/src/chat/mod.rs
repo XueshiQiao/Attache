@@ -458,7 +458,8 @@ impl App {
     pub fn sync_chat(&mut self) {
         // The person is looking at this window: an agent in it that
         // finished becomes Idle (attache-cli keeps that).
-        if let Some(window) = self.current_window().map(|w| w.id.clone()) {
+        // Not while the dashboard covers the window: nobody is looking at it.
+        if let Some(window) = self.current_window().map(|w| w.id.clone()).filter(|_| !self.dash.open) {
             // On a chat page only its own agent is in view; the terminal
             // shows every pane.
             let page = self.chat_pane();

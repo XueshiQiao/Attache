@@ -11,6 +11,7 @@ mod agents;
 mod chat;
 mod cluster;
 mod control;
+mod dashboard;
 mod desktop;
 mod embed;
 mod github;
@@ -411,6 +412,8 @@ pub struct App {
     /// attache-cli's last answers about the repository on GitHub.
     github: github::GitHub,
     chat: chat::Chat,
+    /// The agents dashboard (Ctrl-] a, `dashboard.rs`).
+    dash: dashboard::Dash,
     focus: Focus,
     rail_scroll: u16,
     /// What a window row's second line shows: `sidebar_shows_git` and
@@ -743,6 +746,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         side: sidebar::Sidebar::default(),
         github: github::GitHub::default(),
         chat: chat::Chat::default(),
+        dash: dashboard::Dash::default(),
         focus: Focus::Tmux,
         rail_scroll: 0,
         rail_git: settings.rail_git,
@@ -1034,6 +1038,7 @@ impl App {
                     let _ = events.send(AppEvent::RailTick);
                 });
             }
+            self.arm_dashboard_tick();
             let wanted = std::mem::take(&mut self.chat.wanted);
             if !wanted.is_empty() {
                 self.want_values(wanted);
@@ -1431,6 +1436,9 @@ impl App {
     /// iTerm2, where pictures are in the cells, the pictures are hidden
     /// while it is open.
     pub fn pictures_hidden(&self) -> bool {
+        if self.dash.open {
+            return true;
+        }
         let covered = self.overlay.is_some() || self.prefix_pending;
         covered && (self.outer.graphics == outer::Graphics::Iterm || !overlay::has_ground())
     }
@@ -1541,6 +1549,9 @@ impl App {
             Event::Key(key) => self.on_key(key),
             Event::Mouse(mouse) => self.on_mouse(mouse),
             Event::Paste(text) => {
+                if self.dash.open && self.overlay.is_none() {
+                    return;
+                }
                 if let Some(Overlay::Dialog(dialog)) = self.overlay.as_mut() {
                     dialog.on_paste(&text);
                     return;
@@ -1683,6 +1694,9 @@ impl App {
             self.status = None;
             return;
         }
+        if self.dash.open {
+            return self.dash_key(&key);
+        }
         if self.focus == Focus::Tmux {
             if let Some(pane) = self.chat_pane() {
                 return self.chat_key(&pane, &key);
@@ -1720,6 +1734,7 @@ impl App {
         let current = self.current_window().map(|w| (w.session.clone(), w.id.clone()));
         match key.code {
             KeyCode::Char('q') => self.quit = Some(String::new()),
+            KeyCode::Char('a') => self.toggle_dashboard(),
             KeyCode::Char('n') | KeyCode::Down => self.step_window(true),
             KeyCode::Char('p') | KeyCode::Up => self.step_window(false),
             KeyCode::Char('s') => self.step_session(true),
@@ -1853,6 +1868,9 @@ impl App {
             None => {}
         }
 
+        if self.dash.open {
+            return self.dash_mouse(mouse);
+        }
         let layout = self.layout();
         // A held button keeps going where it started.
         match self.drag.clone() {
@@ -2083,6 +2101,10 @@ impl App {
             if self.focus == Focus::Side && layout.side.is_none() {
                 cursor = None;
             }
+            if self.dash.open {
+                self.draw_dashboard(buf, area);
+                cursor = None;
+            }
             let screen_rect = area;
             match &self.overlay {
                 Some(Overlay::Menu(menu, _, _)) => {
@@ -2095,7 +2117,7 @@ impl App {
                     cursor = None;
                 }
                 None => {
-                    if let Some(hover) = self.hover {
+                    if let Some(hover) = self.hover.filter(|_| !self.dash.open) {
                         let lines = self.tooltip_at(hover, &layout);
                         self.tooltip_shown = !lines.is_empty();
                         if !lines.is_empty() {

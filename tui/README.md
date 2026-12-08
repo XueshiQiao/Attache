@@ -93,6 +93,7 @@ one are gone the children go too, and the entry is that agent's again.
 
 | key | does |
 |---|---|
+| `a` | the agents dashboard, over the rail and the content half (below) |
 | `n` / `p` (or ↓ / ↑) | next / previous window, across sessions in rail order |
 | `1`–`9` | that window of the current session |
 | `s` / `S` | next / previous session |
@@ -106,6 +107,16 @@ one are gone the children go too, and the entry is that agent's again.
 | `b` | hide / show the rail (tmux gets the width) |
 | `q` | quit attache-tui; tmux and everything in it keep running |
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
+
+The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
+the ones waiting on you in a band at the top, the subscriptions' usage beside
+them, a workshop below — host, then tmux session, then a card per window
+with an agent in it — and a shelf of the ones that finished and that you
+have not looked at yet. Click a card (or select one with the arrow keys and
+press Enter) to go to its window; `n` goes to the newest finished one, `d`
+turns the shelf off and on, Esc puts the dashboard away. Every word on it is
+attache-cli's, the same `agents --watch` the rail reads; a window under the
+dashboard does not count as looked at.
 
 Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
 which the TUI installs at start from `cli/dist/` — see "Other machines");

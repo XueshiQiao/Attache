@@ -654,6 +654,7 @@ impl Dialog {
 /// What each key does after Ctrl-], as the panel lists them: the key's
 /// label, what it does, and the key itself for a click on the row.
 pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
+    ("a", "agents dashboard", KeyCode::Char('a')),
     ("n", "next window", KeyCode::Char('n')),
     ("p", "previous window", KeyCode::Char('p')),
     ("s", "next session", KeyCode::Char('s')),
