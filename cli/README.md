@@ -36,6 +36,9 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
+| `restore` | clients | the cards `restore` keeps for each pane (`here` when the card is on a pane of the running tmux) and the report of the last restore |
+| `restore record` | clients, tests | one look as `agents --watch` takes it: restores if tmux restarted, else brings the cards up to date, and snapshots the newest resurrect save if it has none |
+| `restore resume <card>` | clients | resumes the card's conversation in its pane (`claude --resume`, `agy --conversation=`), only when the agent there has not had a turn, or the pane is a shell |
 | `icons [--data]` | clients | the pictures the person chose for their projects' folders, one JSON object a line; never looks for one itself |
 | `mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]` | clients | draws a Mermaid diagram as a PNG, for a ```` ```mermaid ```` block in a reply |
 | `github prs\|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]` | clients | a page of the pull requests or issues of the GitHub repository that folder belongs to, newest change first |
@@ -445,6 +448,39 @@ used copies are kept. A command is left unwrapped only when it is exactly
 the wrapper the hook would write — the wrapper, then one quoted word, and
 nothing after it; anything else (a command chained after a wrapper, a
 wrapper naming another copy) is wrapped again, for Codex too.
+
+Restoring after a restart (`restore`, issue #49) keeps its own files
+under `restore/` in the state folder, and only reads tmux-resurrect's:
+
+- `restore/cards.json`: a card per pane, `{"version":1,"restored":<server>,
+  "last_restore":{…},"cards":[…]}`. A card is `id`, the `server`
+  (`#{start_time}-#{pid}`) and `pane` it is on while that server lives, its
+  `session`, `window_index`, `pane_index`, `path` and `command`, the
+  `agent` (`kind`, `pid`, `conversation`), and what the person set: `name`
+  (a renamed title), `tags`, `files_dir`, `session_order`. Keys this
+  version does not know are kept as they are, so later versions can add
+  their own. A card of an earlier server that no restore matched is
+  `orphaned` (with `orphan_reason`) and kept two weeks; a matched one
+  carries `restored_from` and, until its conversation is resumed or the
+  pane's own agent has had a turn, `resume_pending`.
+- `restore/saves/<resurrect save>.json`: which line of that save was which
+  card, written by `agents --watch` two seconds after resurrect's folder
+  last changed, and only for lines whose place and folder agree with
+  `list-panes` then.
+
+After a restart (the running server is not the cards' server), the first
+look takes the last save written before the server's `#{start_time}` —
+not `last`, which moves on with each later save — pairs line k with the
+k-th pane the new server made (resurrect rebuilds in the save's order),
+and line k with a card (its snapshot, else the one card that was at that
+place). A card is put back only when its folder and program agree with
+the line's and the pane's folder with the line's: tags, title, Files pin
+and session order are written into tmux (never over one set since the
+restart), and the card moves to the new pane. Clients keep reading and
+writing the tmux options as before; the cards are the copy that survives.
+resurrect's folder is its `@resurrect-dir` (with `~`, `$HOME` and
+`$HOSTNAME` expanded as resurrect does), else `~/.tmux/resurrect` when it
+exists, else `$XDG_DATA_HOME/tmux/resurrect`.
 
 Processes never talk to each other, only through these files: each is
 replaced by rename, never edited in place, and every read-modify-write takes

@@ -32,6 +32,18 @@ pub struct Pane {
     /// The person renamed the pane (`attache-cli rename`): its title is
     /// theirs, and the program in it can no longer change it.
     pub renamed: bool,
+    /// The pane's place in its window (`#{pane_index}`); with the session
+    /// name and the window index, what tmux-resurrect writes and rebuilds.
+    pub pane_index: String,
+    /// The tmux server this pane belongs to, `<start_time>-<pid>`: a pane id
+    /// names one pane only for as long as one server lives (`restore`).
+    pub server: String,
+    /// The window's `@attache_tags`: tag ids joined by commas.
+    pub tags: String,
+    /// The session's `@attache_order`, the rail's order for it.
+    pub order: String,
+    /// The window's `@attache_files_dir`, the Files tool's pin.
+    pub files_dir: String,
     pub title: String,
 }
 
@@ -74,14 +86,32 @@ impl Host for RealHost {
             "#{pane_current_path}",
             "#{pane_tty}",
             "#{@attache_renamed}",
+            "#{pane_index}",
+            "#{start_time}-#{pid}",
+            "#{@attache_tags}",
+            "#{@attache_order}",
+            // Last: a title is anyone's text and may hold the separator.
             "#{pane_title}",
         ]
         .join(&SEP.to_string());
-        tmux::lines(&["list-panes", "-a", "-F", &format])
+        // The Files pins come from the same tmux, one command later: a pin
+        // is the person's text and may hold the separator, so it goes last
+        // on a line of its own (`@7<TAB>pin`) where it cannot shift a field.
+        // tmux's `q:` would not have helped: it leaves a tab as it is.
+        let lines = tmux::lines(&[
+            "list-panes", "-a", "-F", &format, ";",
+            "list-windows", "-a", "-F", "#{window_id}\t#{@attache_files_dir}",
+        ]);
+        let pins: std::collections::HashMap<&str, &str> = lines
+            .iter()
+            .filter(|l| l.starts_with('@'))
+            .filter_map(|l| l.split_once('\t'))
+            .collect();
+        lines
             .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(11, SEP).collect();
-                if f.len() != 11 || !f[0].starts_with('%') {
+                let f: Vec<&str> = line.splitn(15, SEP).collect();
+                if f.len() != 15 || !f[0].starts_with('%') {
                     return None;
                 }
                 Some(Pane {
@@ -95,7 +125,12 @@ impl Host for RealHost {
                     path: f[7].into(),
                     tty: f[8].into(),
                     renamed: !f[9].is_empty(),
-                    title: f[10].into(),
+                    pane_index: f[10].into(),
+                    server: f[11].into(),
+                    tags: f[12].into(),
+                    order: f[13].into(),
+                    files_dir: pins.get(f[3]).copied().unwrap_or("").into(),
+                    title: f[14].into(),
                 })
             })
             .collect()

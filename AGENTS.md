@@ -210,6 +210,26 @@ names commands; it does not call GitHub, parse `gh` or keep a token. There is
 no watch on purpose: each ask starts a `gh`, so a client asks when the person
 opens the list, filters, opens an item or asks again, and never on a timer.
 
+**What survives a restart of tmux is attache-cli's cards, not tmux.**
+tmux keeps every option in the server's memory and starts its ids again
+with a new server, so a reboot took every window's tags, every renamed
+title, the Files pins, the rail's session order — and, because
+tmux-resurrect re-runs `claude …` as a new conversation, which
+conversation each pane held (2026-12-08, issue #49). attache-cli keeps a
+card per pane in `~/.local/state/attache/restore/cards.json` (JSON,
+unknown keys kept), refreshed by `agents --watch` with every pane list it
+reads; when resurrect writes a save, the watch writes down which line is
+which card. After a restart it takes the last save written before the
+server's `#{start_time}`, pairs line k with the k-th pane the new server
+made (resurrect rebuilds in the save's order; measured: 23 lines,
+`%1`…`%23`), checks folder and program, and only then puts the options
+back. Conversations are resumed only when asked (`restore resume`), into a
+pane whose agent has not had a turn. Clients still read and write the tmux
+options; the cards are the copy that survives. Nothing is configured:
+resurrect's files are only read, no hook is installed. `cli/README.md` has
+the file format and every rule; `docs/restore-after-restart.html` walks
+through the real timeline.
+
 **The privacy guard is attache-cli's too, per host.** It keeps IP
 addresses, email addresses, keys and words the owner names out of every
 agent's conversation: values become placeholders (`⟦ip:7f3a9c⟧`) before a
@@ -749,6 +769,27 @@ swiftc -O -o /tmp/attachecliccheck Attache/Agents/AttacheCliProtocol.swift \
 /tmp/attachecliccheck
 ```
 
+**`restore` has one, and it reboots a tmux server of its own.**
+`cli/tests/step8_restore.rs` starts an `-L` server with fake agents (bash
+copies named `claude` and `agy`, made-up conversation ids, a throwaway
+HOME), sets tags, titles, a Files pin and a session order, lets
+`agents --watch` write the cards and snapshot a save written the way
+resurrect writes one, kills the server, rebuilds a second one line by line
+the way resurrect does (a pane of its own first), closes a window so the
+ones after it move, adds a later save the rebuild did not use, and checks
+that the watch puts everything back on the right windows and that
+`restore resume` hands each agent its conversation — and refuses a pane
+whose agent has had a turn. Every tmux command in it carries `-L` and
+`-f /dev/null`. Mutation, measured 2026-12-08: reading the newest save
+instead of the one before the server started fails it, so does dropping
+the `resume_pending` guard, moving the line→pane base by one, or dropping
+the trailing-`;` escape. Run after touching `cli/src/restore.rs`, the
+pane list in `host.rs`, or the recorder in `watch.rs`:
+
+```sh
+(cd cli && cargo test --test step8_restore)
+```
+
 **The embedded Tailscale node has one, and it runs the app's own files against
 a tailnet that exists only on this Mac.** `Tools/TailscaleCheck/run.sh`
 compiles `EmbeddedTailscale` and `TailscaleBridge` as they ship, with
@@ -1152,6 +1193,13 @@ one of them presents as "the code is obviously correct and yet".
   tmux 3.6a against an isolated `-L` server, and a hook fired by *another*
   client sends no block here — only the connection that issued the command gets
   the extra one, which is why it looked like clicking was the trigger.
+- **tmux drops a trailing `;` from an argument, even one passed as its
+  own argv word.** It reads it as the end of a command: measured on 3.6a,
+  `set-option @v 'a;'` stored `a`, `'a\;'` stored `a;`, and `a;b` was
+  kept whole. So a title, a Files pin or a folder name that ends in `;`
+  lost it on its way into tmux. `agents::tmux_arg` (and `tmux_literal`,
+  which uses it) escape it; any value handed to tmux as an argument goes
+  through one of them.
 - **`%client-session-changed` starts with a client name**, not a session id, and
   it is broadcast to every client on the server. Parsing it like
   `%session-changed` points every connection at whichever client moved last.

@@ -1,0 +1,1104 @@
+//! What Attaché knows about each pane, kept so that a restart of tmux (a
+//! reboot) does not lose it, and put back on the panes tmux-resurrect
+//! rebuilds.
+//!
+//! tmux keeps everything in the server's memory: its ids (`$N`, `@N`, `%N`)
+//! start again with a new server, and every user option — a window's tags,
+//! a pane's renamed title, the Files tool's pin, the rail's session order —
+//! goes with the old one. tmux-resurrect brings sessions, windows, panes,
+//! folders and commands back, but none of those options, and re-running a
+//! pane's saved `claude …` starts a new, empty conversation.
+//!
+//! So this keeps a **card** per pane in `~/.local/state/attache/restore/
+//! cards.json`. JSON, and every key this program does not know is kept as
+//! it was, so more can be added later. While a server lives a card follows
+//! its pane by `%N`; it holds the pane's place, folder and command, the
+//! agent's conversation, and what the person set.
+//!
+//! The bridge across a restart is resurrect's save, which this only reads:
+//!
+//! ```text
+//! when resurrect writes a save    agents --watch hears its folder, waits for it to be
+//!                                 written, lists the panes once and checks the save
+//!                                 against them line by line; where they agree it
+//!                                 writes down "line k is card X" (a snapshot)
+//! after a restart                 the save the rebuild used is the last one written
+//!                                 before the server's start_time (not `last`, which
+//!                                 moves on with every later save)
+//!                                 resurrect makes panes in the save's order, so line k
+//!                                 is the k-th pane the new server made (measured
+//!                                 2026-12-08: 23 lines, %1…%23, one for one)
+//!                                 line k → card: the snapshot, else the card that was
+//!                                 at that place; then folder and command are checked
+//!                                 and only a card that checks out is put back
+//! ```
+//!
+//! Clients go on reading and writing the tmux options as before; the card is
+//! the copy that survives. A card that does not check out is never guessed
+//! at: it stays, marked `orphaned`, and is listed, for two weeks.
+
+use crate::agents::{self, command_kind, discover, Agent};
+use crate::fsutil::{safe_id, write_atomic, Lock};
+use crate::host::{Host, Pane, RealHost};
+
+use crate::{paths, tmux};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// An orphaned card is kept this long, then forgotten.
+const ORPHAN_KEPT: u64 = 14 * 24 * 3600;
+/// The window option clients set when any window's tags change.
+const WINDOW_TAGS_REV: &str = "@attache_window_tags_rev";
+const FILES_OPTION: &str = "@attache_files_dir";
+const ORDER_OPTION: &str = "@attache_order";
+
+pub fn dir() -> PathBuf {
+    paths::state_dir().join("restore")
+}
+
+fn cards_path() -> PathBuf {
+    dir().join("cards.json")
+}
+
+fn lock_path() -> PathBuf {
+    dir().join("cards.lock")
+}
+
+fn snapshot_path(save: &str) -> PathBuf {
+    dir().join("saves").join(format!("{save}.json"))
+}
+
+// ------------------------------------------------------------------ cards
+
+/// The whole file: `{"version":1,"restored":"<server>","cards":[…]}`, and
+/// whatever else a later version put there.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Doc {
+    pub root: Map<String, Value>,
+    pub cards: Vec<Map<String, Value>>,
+}
+
+impl Doc {
+    pub fn parse(text: &str) -> Doc {
+        let mut root = match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(m)) => m,
+            _ => Map::new(),
+        };
+        let cards = match root.remove("cards") {
+            Some(Value::Array(a)) => a
+                .into_iter()
+                .filter_map(|c| match c {
+                    Value::Object(m) if m.get("id").and_then(Value::as_str).is_some() => Some(m),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Doc { root, cards }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut root = self.root.clone();
+        root.insert("version".into(), json!(1));
+        root.insert(
+            "cards".into(),
+            Value::Array(self.cards.iter().cloned().map(Value::Object).collect()),
+        );
+        serde_json::to_string_pretty(&Value::Object(root)).unwrap_or_default() + "\n"
+    }
+
+    fn load() -> Doc {
+        Doc::parse(&fs::read_to_string(cards_path()).unwrap_or_default())
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        write_atomic(&cards_path(), self.to_text().as_bytes())
+    }
+
+    pub fn restored(&self) -> Option<&str> {
+        self.root.get("restored").and_then(Value::as_str)
+    }
+}
+
+fn s<'a>(card: &'a Map<String, Value>, key: &str) -> &'a str {
+    card.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn n(card: &Map<String, Value>, key: &str) -> Option<u64> {
+    card.get(key).and_then(Value::as_u64)
+}
+
+fn set_or_remove(card: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    match value {
+        Some(v) => {
+            card.insert(key.into(), v);
+        }
+        None => {
+            card.remove(key);
+        }
+    }
+}
+
+fn tag_ids(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|t| safe_id(t))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Brings the cards of the server `panes` belong to up to date with them.
+/// Cards of another server are not touched here (`apply` decides about
+/// them). True when anything but `updated` changed.
+pub fn merge(doc: &mut Doc, panes: &[Pane], agents: &[Agent], now: u64) -> bool {
+    let Some(server) = panes.first().map(|p| p.server.clone()) else {
+        return false;
+    };
+    let mut changed = false;
+    let live: HashSet<&str> = panes.iter().map(|p| p.id.as_str()).collect();
+    let before = doc.cards.len();
+    doc.cards
+        .retain(|c| s(c, "server") != server || live.contains(s(c, "pane")));
+    changed |= doc.cards.len() != before;
+
+    for pane in panes {
+        let at = doc
+            .cards
+            .iter()
+            .position(|c| s(c, "server") == server && s(c, "pane") == pane.id);
+        let mut card = match at {
+            Some(i) => doc.cards[i].clone(),
+            None => {
+                let mut m = Map::new();
+                m.insert("id".into(), json!(crate::projects::new_id()));
+                m
+            }
+        };
+        let old = old_of(at, doc);
+        fill_place(&mut card, pane);
+
+        let agent = agents.iter().find(|a| a.pane.id == pane.id);
+        let previous = card.get("agent").cloned();
+        // A restored card waits to be resumed: until the pane's own agent
+        // has had a turn (or is the conversation itself), the fresh one
+        // resurrect started there does not replace it.
+        let pending = card.get("resume_pending") == Some(&json!(true));
+        let conversation_now = agent.and_then(|a| a.conversation.as_deref());
+        let resumed = conversation_now.is_some()
+            && conversation_now == previous.as_ref().and_then(|p| p.get("conversation")?.as_str());
+        if pending && !resumed && agent.is_none_or(|a| !has_turns(a)) {
+            fill_place(&mut card, pane);
+            finish(doc, card, old.clone(), at, now, &mut changed);
+            continue;
+        }
+        card.remove("resume_pending");
+        let agent_value = agent.map(|a| {
+            // A new agy holds no conversation until its first message, and
+            // a moment between reads can miss one: the same process keeps
+            // the conversation it was last seen with.
+            let kept = previous.as_ref().filter(|p| {
+                p.get("kind").and_then(Value::as_str) == Some(a.kind)
+                    && p.get("pid").and_then(Value::as_u64) == a.pid.map(u64::from)
+            });
+            let conversation = a
+                .conversation
+                .clone()
+                .filter(|c| safe_id(c))
+                .or_else(|| kept.and_then(|p| p.get("conversation")?.as_str().map(str::to_owned)));
+            json!({ "kind": a.kind, "pid": a.pid, "conversation": conversation })
+        });
+        set_or_remove(&mut card, "agent", agent_value);
+        set_or_remove(&mut card, "name", pane.renamed.then(|| json!(pane.title)));
+        let tags = tag_ids(&pane.tags);
+        set_or_remove(&mut card, "tags", (!tags.is_empty()).then(|| json!(tags)));
+        set_or_remove(&mut card, "session_order", (!pane.order.is_empty()).then(|| json!(pane.order)));
+        set_or_remove(&mut card, "files_dir", (!pane.files_dir.is_empty()).then(|| json!(pane.files_dir)));
+        card.remove("orphaned");
+        finish(doc, card, old.clone(), at, now, &mut changed);
+    }
+
+    let before = doc.cards.len();
+    doc.cards.retain(|c| {
+        n(c, "orphaned").is_none_or(|t| now.saturating_sub(t) < ORPHAN_KEPT)
+    });
+    changed |= doc.cards.len() != before;
+    changed
+}
+
+fn old_of(at: Option<usize>, doc: &Doc) -> Option<Map<String, Value>> {
+    at.map(|i| doc.cards[i].clone())
+}
+
+/// Where the pane is and what runs in it.
+fn fill_place(card: &mut Map<String, Value>, pane: &Pane) {
+    card.insert("server".into(), json!(pane.server));
+    card.insert("pane".into(), json!(pane.id));
+    card.insert("window".into(), json!(pane.window_id));
+    card.insert("session".into(), json!(pane.session_name));
+    card.insert("window_index".into(), json!(pane.window_index.parse::<u64>().ok()));
+    card.insert("pane_index".into(), json!(pane.pane_index.parse::<u64>().ok()));
+    card.insert("path".into(), json!(pane.path));
+    card.insert("command".into(), json!(pane.command));
+}
+
+/// Stores the card, stamping `updated` only when something else changed.
+fn finish(doc: &mut Doc, mut card: Map<String, Value>, old: Option<Map<String, Value>>, at: Option<usize>, now: u64, changed: &mut bool) {
+    let differs = match &old {
+        Some(o) => {
+            let mut a = o.clone();
+            let mut b = card.clone();
+            a.remove("updated");
+            b.remove("updated");
+            a != b
+        }
+        None => true,
+    };
+    if differs {
+        card.insert("updated".into(), json!(now));
+        *changed = true;
+    }
+    match at {
+        Some(i) => doc.cards[i] = card,
+        None => doc.cards.push(card),
+    }
+}
+
+/// Cards of an earlier server that no restore has decided about yet.
+fn waiting<'a>(doc: &'a Doc, server: &str) -> impl Iterator<Item = &'a Map<String, Value>> {
+    let server = server.to_owned();
+    doc.cards
+        .iter()
+        .filter(move |c| s(c, "server") != server && n(c, "orphaned").is_none())
+}
+
+pub fn needs_restore(doc: &Doc, server: &str) -> bool {
+    doc.restored() != Some(server) && waiting(doc, server).next().is_some()
+}
+
+// ------------------------------------------------------------- resurrect
+
+/// One `pane` line of a resurrect save.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveLine {
+    pub session: String,
+    pub window_index: u64,
+    pub pane_index: u64,
+    pub path: String,
+    pub command: String,
+    pub full: String,
+}
+
+/// The `pane` lines of a save, in order. Fields are tab separated:
+/// `pane session window active :flags pane title :dir active command :full`.
+/// A title may hold a tab, so the last four are counted from the end. The
+/// folder's first space is written `\ ` (resurrect's `sed 's/ /\\ /'`).
+pub fn parse_save(text: &str) -> Vec<SaveLine> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.first() != Some(&"pane") || f.len() < 11 {
+                return None;
+            }
+            let k = f.len();
+            let strip = |v: &str| v.strip_prefix(':').unwrap_or(v).to_owned();
+            Some(SaveLine {
+                session: f[1].to_owned(),
+                window_index: f[2].parse().ok()?,
+                pane_index: f[5].parse().ok()?,
+                path: strip(f[k - 4]).replace("\\ ", " "),
+                command: f[k - 2].to_owned(),
+                full: strip(f[k - 1]),
+            })
+        })
+        .collect()
+}
+
+/// `20261208T101202` in the local time zone, as resurrect's `date` wrote it.
+pub fn stamp_time(stamp: &str) -> Option<u64> {
+    let b = stamp.as_bytes();
+    if b.len() != 15 || b[8] != b'T' || !stamp.chars().enumerate().all(|(i, c)| i == 8 || c.is_ascii_digit()) {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| stamp[r].parse::<i32>().ok();
+    // SAFETY: a zeroed tm is a valid tm; mktime only reads and normalises it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = num(0..4)? - 1900;
+    tm.tm_mon = num(4..6)? - 1;
+    tm.tm_mday = num(6..8)?;
+    tm.tm_hour = num(9..11)?;
+    tm.tm_min = num(11..13)?;
+    tm.tm_sec = num(13..15)?;
+    tm.tm_isdst = -1;
+    let t = unsafe { libc::mktime(&mut tm) };
+    (t >= 0).then_some(t as u64)
+}
+
+/// Every save in the folder, oldest first: (file name, its time).
+pub fn saves(dir: &Path) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stamp = name.strip_prefix("tmux_resurrect_")?.strip_suffix(".txt")?;
+            Some((name.clone(), stamp_time(stamp)?))
+        })
+        .collect();
+    out.sort_by_key(|(_, t)| *t);
+    out
+}
+
+/// The save a rebuild of a server started at `start` used: the last one
+/// written before it.
+pub fn save_before(saves: &[(String, u64)], start: u64) -> Option<&(String, u64)> {
+    saves.iter().rfind(|(_, t)| *t < start)
+}
+
+/// Where resurrect keeps its saves: its `@resurrect-dir` option with `~`,
+/// `$HOME` and `$HOSTNAME` expanded as resurrect does, else its default.
+pub fn saves_dir() -> PathBuf {
+    let home = paths::home();
+    let option = tmux::lines(&["show-options", "-gqv", "@resurrect-dir"])
+        .into_iter()
+        .next()
+        .filter(|v| !v.trim().is_empty());
+    if let Some(v) = option {
+        let host = std::process::Command::new("/bin/hostname")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+        let home = home.to_string_lossy();
+        return PathBuf::from(
+            v.trim()
+                .replace("$HOME", &home)
+                .replace("$HOSTNAME", &host)
+                .replace('~', &home),
+        );
+    }
+    let dotted = home.join(".tmux/resurrect");
+    if dotted.is_dir() {
+        return dotted;
+    }
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("tmux/resurrect")
+}
+
+/// How far the new server's pane ids are from the save's line numbers:
+/// line k (from 0) is `%(base + k)`. Usually 1 — a server starts with one
+/// pane, and resurrect makes line 1's pane before closing that one — but
+/// anything made before the rebuild moves it on. The base where the most
+/// lines find a pane in the same session and folder wins.
+pub fn find_base(lines: &[SaveLine], panes: &[Pane]) -> Option<u64> {
+    let by_id: HashMap<u64, &Pane> = panes
+        .iter()
+        .filter_map(|p| Some((p.id.strip_prefix('%')?.parse().ok()?, p)))
+        .collect();
+    let score = |base: u64| {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(k, l)| {
+                by_id
+                    .get(&(base + *k as u64))
+                    .is_some_and(|p| p.session_name == l.session && p.path == l.path)
+            })
+            .count()
+    };
+    (0..=16u64)
+        .map(|b| (score(b), b))
+        .filter(|(sc, _)| *sc > 0)
+        .max_by_key(|(sc, b)| (*sc, std::cmp::Reverse(*b)))
+        .map(|(_, b)| b)
+}
+
+// -------------------------------------------------------------- snapshot
+
+/// Line k of the save is card X, written down while the save is fresh.
+/// Only lines whose place and folder agree with a pane right now are kept.
+pub fn snapshot(save: &str, lines: &[SaveLine], panes: &[Pane], doc: &Doc) -> Option<Value> {
+    let server = panes.first()?.server.clone();
+    let mut out = Vec::new();
+    for (k, l) in lines.iter().enumerate() {
+        let pane = panes.iter().find(|p| {
+            p.session_name == l.session
+                && p.window_index == l.window_index.to_string()
+                && p.pane_index == l.pane_index.to_string()
+                && p.path == l.path
+        });
+        let card = pane.and_then(|p| {
+            doc.cards
+                .iter()
+                .find(|c| s(c, "server") == server && s(c, "pane") == p.id)
+        });
+        if let (Some(p), Some(c)) = (pane, card) {
+            out.push(json!({ "line": k + 1, "pane": p.id, "card": s(c, "id") }));
+        }
+    }
+    (!out.is_empty()).then(|| json!({ "save": save, "server": server, "lines": out }))
+}
+
+/// Takes the snapshot of the newest save, and forgets the snapshots of saves
+/// resurrect has deleted. `fresh` lists the panes now, not from a cache: the
+/// panes have to be the ones the save was written from.
+fn snapshot_newest(doc: &mut Doc, folder: &Path, fresh: &[Pane], agents: &[Agent], only_missing: bool) {
+    let all = saves(folder);
+    let Some((name, _)) = all.last() else { return };
+    let path = snapshot_path(name);
+    if !(only_missing && path.exists()) {
+        // A pane opened since the last read has no card yet.
+        merge(doc, fresh, agents, agents::now());
+        let lines = parse_save(&fs::read_to_string(folder.join(name)).unwrap_or_default());
+        if let Some(v) = snapshot(name, &lines, fresh, doc) {
+            let _ = write_atomic(&path, (v.to_string() + "\n").as_bytes());
+        }
+    }
+    let keep: HashSet<String> = all.iter().map(|(n, _)| format!("{n}.json")).collect();
+    for e in fs::read_dir(dir().join("saves")).into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().into_owned();
+        if file.ends_with(".json") && !keep.contains(&file) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+// ----------------------------------------------------------------- apply
+
+#[derive(Debug, Default)]
+pub struct Matched {
+    pub card: String,
+    pub pane: String,
+    pub line: usize,
+}
+
+/// Pairs the cards of the old server with the panes resurrect rebuilt.
+/// Pure: what to do, not doing it. `snap` is the snapshot of `lines`' save.
+pub fn pair(doc: &Doc, server: &str, lines: &[SaveLine], snap: Option<&Value>, panes: &[Pane]) -> (Vec<Matched>, Vec<(String, String)>) {
+    let mut matched = Vec::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    let by_id: HashMap<&str, &Pane> = panes.iter().map(|p| (p.id.as_str(), p)).collect();
+    let base = find_base(lines, panes);
+    let snapped: HashMap<usize, &str> = snap
+        .and_then(|v| v.get("lines")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|l| Some((l.get("line")?.as_u64()? as usize, l.get("card")?.as_str()?)))
+        .collect();
+    let old: Vec<&Map<String, Value>> = waiting(doc, server).collect();
+    let mut why: HashMap<String, String> = HashMap::new();
+
+    for (k, line) in lines.iter().enumerate() {
+        let by_snapshot = snapped
+            .get(&(k + 1))
+            .and_then(|id| old.iter().find(|c| s(c, "id") == *id));
+        let card = by_snapshot.or_else(|| {
+            let at: Vec<&&Map<String, Value>> = old
+                .iter()
+                .filter(|c| {
+                    s(c, "session") == line.session
+                        && n(c, "window_index") == Some(line.window_index)
+                        && n(c, "pane_index") == Some(line.pane_index)
+                })
+                .collect();
+            // Two cards at one place are two servers' worth of history: no guess.
+            (at.len() == 1).then(|| at[0])
+        });
+        let Some(card) = card else { continue };
+        let id = s(card, "id").to_owned();
+        if taken.contains(&id) {
+            continue;
+        }
+        // The card was this line: by the snapshot, or by its folder and program.
+        let card_is_line = by_snapshot.is_some()
+            || (s(card, "path") == line.path && command_kind(s(card, "command")) == command_kind(&line.command));
+        if !card_is_line {
+            why.insert(id, "its folder or program differs from the save's line at its place".into());
+            continue;
+        }
+        let Some(base) = base else {
+            why.insert(id, "no rebuilt pane lines up with the save".into());
+            continue;
+        };
+        let pane_id = format!("%{}", base + k as u64);
+        match by_id.get(pane_id.as_str()) {
+            Some(p) if p.path == line.path && p.session_name == line.session => {
+                taken.insert(id.clone());
+                matched.push(Matched { card: id, pane: pane_id, line: k + 1 });
+            }
+            Some(_) => {
+                why.insert(id, format!("{pane_id}, made from line {}, is in another folder or session now", k + 1));
+            }
+            None => {
+                why.insert(id, format!("{pane_id}, made from line {}, has been closed", k + 1));
+            }
+        }
+    }
+    let unmatched = old
+        .iter()
+        .map(|c| s(c, "id").to_owned())
+        .filter(|id| !taken.contains(id))
+        .map(|id| {
+            let reason = why.remove(&id).unwrap_or_else(|| "not in the save the rebuild used (opened after it, or no resurrect)".into());
+            (id, reason)
+        })
+        .collect();
+    (matched, unmatched)
+}
+
+/// Puts a card's tags, title, Files pin and session order on its new pane,
+/// leaving anything set there since the restart alone. One tmux command
+/// line, so it lands whole or not at all.
+fn put_back(card: &Map<String, Value>, pane: &Pane) -> bool {
+    let mut args: Vec<String> = Vec::new();
+    let mut add = |a: &[&str]| {
+        if !args.is_empty() {
+            args.push(";".into());
+        }
+        args.extend(a.iter().map(|s| s.to_string()));
+    };
+    let tags: Vec<String> = card
+        .get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|t| safe_id(t))
+        .map(str::to_owned)
+        .collect();
+    if !tags.is_empty() && pane.tags.is_empty() {
+        add(&["set-option", "-w", "-t", &pane.id, crate::tags::WINDOW_OPTION, &tags.join(",")]);
+    }
+    if let Some(name) = card.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+        if !pane.renamed {
+            let title = agents::tmux_literal(&agents::tidy_name(name));
+            add(&["set-option", "-p", "-t", &pane.id, "allow-set-title", "off"]);
+            add(&["set-option", "-p", "-t", &pane.id, "@attache_renamed", "1"]);
+            add(&["select-pane", "-t", &pane.id, "-T", &title]);
+        }
+    }
+    if let Some(pin) = card.get("files_dir").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+        add(&["set-option", "-w", "-t", &pane.id, FILES_OPTION, &agents::tmux_arg(pin)]);
+    }
+    if let Some(order) = card.get("session_order").and_then(Value::as_str).filter(|o| !o.is_empty()) {
+        if pane.order.is_empty() {
+            add(&["set-option", "-t", &pane.id, ORDER_OPTION, &agents::tmux_arg(order)]);
+        }
+    }
+    if args.is_empty() {
+        return true;
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    tmux::run(&refs).is_some()
+}
+
+/// After a restart: pairs, puts back and moves each card to its new pane;
+/// the rest are marked orphaned. The report is kept in the file.
+fn apply(doc: &mut Doc, panes: &[Pane], folder: &Path, now: u64) -> Value {
+    let server = panes.first().map(|p| p.server.clone()).unwrap_or_default();
+    let start: u64 = server.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0);
+    let all = saves(folder);
+    let save = save_before(&all, start).cloned();
+    let lines = save
+        .as_ref()
+        .map(|(name, _)| parse_save(&fs::read_to_string(folder.join(name)).unwrap_or_default()))
+        .unwrap_or_default();
+    let snap: Option<Value> = save.as_ref().and_then(|(name, _)| {
+        serde_json::from_str(&fs::read_to_string(snapshot_path(name)).ok()?).ok()
+    });
+    let (pairs, mut unmatched) = pair(doc, &server, &lines, snap.as_ref(), panes);
+
+    let mut matched = Vec::new();
+    let mut any = false;
+    for m in pairs {
+        let Some(pane) = panes.iter().find(|p| p.id == m.pane) else { continue };
+        let Some(i) = doc.cards.iter().position(|c| s(c, "id") == m.card) else { continue };
+        if !put_back(&doc.cards[i], pane) {
+            unmatched.push((m.card, format!("tmux refused to put it back on {}", m.pane)));
+            continue;
+        }
+        any = true;
+        let card = &mut doc.cards[i];
+        if let Some(line) = lines.get(m.line - 1) {
+            card.insert("command_line".into(), json!(line.full));
+        }
+        card.insert("server".into(), json!(server));
+        card.insert("pane".into(), json!(pane.id));
+        card.insert("window".into(), json!(pane.window_id));
+        // Its old process is gone; a conversation is only ever resumed.
+        if let Some(Value::Object(a)) = card.get_mut("agent") {
+            a.insert("pid".into(), Value::Null);
+            if a.get("conversation").and_then(Value::as_str).is_some() {
+                card.insert("resume_pending".into(), json!(true));
+            }
+        }
+        card.insert("restored_from".into(), json!({ "save": save.as_ref().map(|s| &s.0), "line": m.line }));
+        card.insert("updated".into(), json!(now));
+        matched.push(json!({ "card": m.card, "pane": m.pane, "line": m.line, "name": card.get("name"), "tags": card.get("tags") }));
+    }
+    for (id, why) in &unmatched {
+        if let Some(c) = doc.cards.iter_mut().find(|c| s(c, "id") == id) {
+            c.insert("orphaned".into(), json!(now));
+            c.insert("orphan_reason".into(), json!(why));
+        }
+    }
+    if any {
+        let rev = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default()
+            .to_string();
+        let _ = tmux::run(&[
+            "set-option", "-g", agents::NAMES_REV_OPTION, &rev, ";",
+            "set-option", "-g", WINDOW_TAGS_REV, &rev,
+        ]);
+        // A running `agents --watch` reads the panes again on this, as
+        // after `rename`.
+        let _ = write_atomic(&paths::state_dir().join("names.changed"), rev.as_bytes());
+    }
+    let report = json!({
+        "server": server,
+        "at": now,
+        "save": save.as_ref().map(|s| &s.0),
+        "matched": matched,
+        "unmatched": unmatched.iter().map(|(c, w)| json!({ "card": c, "why": w })).collect::<Vec<_>>(),
+    });
+    doc.root.insert("restored".into(), json!(server));
+    doc.root.insert("last_restore".into(), report.clone());
+    report
+}
+
+// -------------------------------------------------------------- recorder
+
+/// What a long-running `agents --watch` keeps between looks.
+#[derive(Default)]
+pub struct Recorder {
+    folder: Option<PathBuf>,
+    /// What the last look saw that a card holds: the same again is not
+    /// even read from the file.
+    seen: String,
+    /// The newest save the polling loop has dealt with.
+    newest: Option<String>,
+}
+
+impl Recorder {
+    /// Where resurrect saves, found once.
+    pub fn folder(&mut self) -> PathBuf {
+        self.folder.get_or_insert_with(saves_dir).clone()
+    }
+
+    /// After each read of the pane list: restores first if tmux restarted,
+    /// else brings the cards up to date.
+    pub fn observe(&mut self, panes: &[Pane], agents: &[Agent]) {
+        if panes.is_empty() {
+            return;
+        }
+        let folder = self.folder();
+        let seen = signature(panes, agents);
+        if seen == self.seen {
+            return;
+        }
+        self.seen = seen;
+        let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else { return };
+        let mut doc = Doc::load();
+        let now = agents::now();
+        let server = panes[0].server.clone();
+        if needs_restore(&doc, &server) {
+            // The tags and titles just put back reach the cards with the
+            // next read of the panes, which `names.changed` asks for.
+            apply(&mut doc, panes, &folder, now);
+            let _ = doc.save();
+            return;
+        }
+        if doc.restored() != Some(server.as_str()) && doc.cards.iter().all(|c| s(c, "server") == server) {
+            doc.root.insert("restored".into(), json!(server));
+        }
+        let had = doc.clone();
+        merge(&mut doc, panes, agents, now);
+        if doc != had {
+            let _ = doc.save();
+        }
+    }
+
+    /// resurrect's folder changed and has been quiet since: the newest save
+    /// is checked against the panes as they are now.
+    /// For the polling loop, which has no folder notifications: a newer
+    /// save than the last one dealt with, once it has been quiet a while.
+    pub fn poll_saves(&mut self, agents: &[Agent]) {
+        let folder = self.folder();
+        let Some((name, _)) = saves(&folder).pop() else { return };
+        if self.newest.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let quiet = fs::metadata(folder.join(&name))
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().unwrap_or_default() >= Duration::from_secs(2));
+        if quiet {
+            self.newest = Some(name);
+            self.saves_changed(agents);
+        }
+    }
+
+    pub fn saves_changed(&mut self, agents: &[Agent]) {
+        let folder = self.folder();
+        let fresh = RealHost.panes();
+        let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else { return };
+        let mut doc = Doc::load();
+        if fresh.first().is_some_and(|p| needs_restore(&doc, &p.server)) {
+            return;
+        }
+        let had = doc.clone();
+        snapshot_newest(&mut doc, &folder, &fresh, agents, false);
+        if doc != had {
+            let _ = doc.save();
+        }
+    }
+}
+
+/// Everything about the panes and agents a card holds, in one string.
+fn signature(panes: &[Pane], agents: &[Agent]) -> String {
+    let mut out = String::new();
+    for p in panes {
+        // A title is in a card only when the person chose it; an agent
+        // rewrites its own with every spinner frame.
+        let title = if p.renamed { p.title.as_str() } else { "" };
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            p.id, p.server, p.session_name, p.window_index, p.pane_index, p.path, p.command, title, p.tags, p.order, p.files_dir
+        ));
+    }
+    for a in agents {
+        out.push_str(&format!("{}|{}|{:?}|{:?}\n", a.pane.id, a.kind, a.pid, a.conversation));
+    }
+    out
+}
+
+// ---------------------------------------------------------------- resume
+
+/// The command that resumes `conversation` with the program and flags the
+/// pane was started with. Only words made of plain characters are kept —
+/// the command goes through a shell — and an earlier resume is dropped.
+pub fn resume_command(kind: &str, conversation: &str, command_line: &str) -> Option<String> {
+    if !safe_id(conversation) {
+        return None;
+    }
+    let plain = |w: &str| {
+        !w.is_empty()
+            && w.chars().all(|c| c.is_ascii_alphanumeric() || "._/=:@%+,-".contains(c))
+    };
+    let mut words: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for w in command_line.split_whitespace() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        match w {
+            "--resume" | "-r" => skip = true,
+            "--continue" | "-c" => {}
+            _ if w.starts_with("--resume=") || w.starts_with("--conversation=") => {}
+            _ if plain(w) => words.push(w),
+            // A word that would need quoting: the saved line is not used.
+            _ => {
+                words.clear();
+                break;
+            }
+        }
+    }
+    // The first word must be the agent's own program, by its file name.
+    if words.first().and_then(|p| p.rsplit('/').next()) != Some(kind) {
+        words = vec![kind];
+    }
+    let mut cmd = words.join(" ");
+    match kind {
+        "claude" => cmd.push_str(&format!(" --resume {conversation}")),
+        "agy" => cmd.push_str(&format!(" --conversation={conversation}")),
+        _ => return None,
+    }
+    Some(cmd)
+}
+
+/// Whether the agent now in the pane has had a turn: one that has must
+/// never be replaced. A fresh Claude has a session with no transcript yet;
+/// a fresh agy holds no conversation at all.
+fn has_turns(agent: &Agent) -> bool {
+    match agent.kind {
+        "claude" => agent
+            .transcript
+            .as_ref()
+            .is_some_and(|t| fs::metadata(t).is_ok_and(|m| m.len() > 0)),
+        "agy" => agent.conversation.is_some(),
+        _ => true,
+    }
+}
+
+fn resume(card_id: &str) -> Value {
+    let refuse = |why: &str| json!({ "resumed": false, "card": card_id, "why": why });
+    let doc = Doc::load();
+    let Some(card) = doc.cards.iter().find(|c| s(c, "id") == card_id) else {
+        return refuse("no such card");
+    };
+    let panes = RealHost.panes();
+    let Some(pane) = panes.iter().find(|p| p.id == s(card, "pane") && p.server == s(card, "server")) else {
+        return refuse("the card is not on a pane of this tmux (not restored, or its pane closed)");
+    };
+    let Some(agent) = card.get("agent") else { return refuse("no agent was running in it") };
+    let kind = agent.get("kind").and_then(Value::as_str).unwrap_or("");
+    let Some(conversation) = agent.get("conversation").and_then(Value::as_str) else {
+        return refuse("its conversation is not known");
+    };
+    if let Some(now) = discover(&RealHost, Some(&pane.id)).into_iter().next() {
+        if now.conversation.as_deref() == Some(conversation) {
+            return json!({ "resumed": true, "card": card_id, "pane": pane.id, "already": true });
+        }
+        if has_turns(&now) {
+            return refuse("the agent in the pane has had a turn since; it is not replaced");
+        }
+    }
+    let Some(cmd) = resume_command(kind, conversation, s(card, "command_line")) else {
+        return refuse("not an agent that can be resumed");
+    };
+    let shell = tmux::lines(&["show-options", "-gqv", "default-shell"])
+        .into_iter()
+        .next()
+        .filter(|sh| sh.starts_with('/') && sh.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))
+        .unwrap_or_else(|| "/bin/sh".into());
+    // A login, interactive shell runs it, so the person's PATH and setup
+    // are there, and stays when it ends, as the pane's shell did before.
+    let line = format!("{shell} -lic '{cmd}; exec {shell} -l'");
+    match tmux::run(&["respawn-pane", "-k", "-t", &pane.id, "-c", &pane.path, &line]) {
+        Some(_) => json!({ "resumed": true, "card": card_id, "pane": pane.id, "command": cmd }),
+        None => refuse("tmux refused to restart the pane"),
+    }
+}
+
+// ------------------------------------------------------------------- cli
+
+/// One look, as `agents --watch` takes it, for a client or a test that has
+/// no watch running: restores if due, else records, and takes the newest
+/// save's snapshot if it has none.
+fn record() -> Value {
+    let mut r = Recorder::default();
+    let panes = RealHost.panes();
+    let agents = discover(&RealHost, None);
+    r.observe(&panes, &agents);
+    let folder = r.folder();
+    if let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) {
+        let mut doc = Doc::load();
+        let fresh = RealHost.panes();
+        if fresh.first().is_some_and(|p| !needs_restore(&doc, &p.server)) {
+            let agents = discover(&RealHost, None);
+            let had = doc.clone();
+            merge(&mut doc, &fresh, &agents, agents::now());
+            snapshot_newest(&mut doc, &folder, &fresh, &agents, true);
+            if doc != had {
+                let _ = doc.save();
+            }
+        }
+    }
+    status()
+}
+
+fn status() -> Value {
+    let doc = Doc::load();
+    let panes = RealHost.panes();
+    let server = panes.first().map(|p| p.server.clone()).unwrap_or_default();
+    let cards: Vec<Value> = doc
+        .cards
+        .iter()
+        .map(|c| {
+            let mut v = Value::Object(c.clone());
+            let here = s(c, "server") == server && panes.iter().any(|p| p.id == s(c, "pane"));
+            v["here"] = json!(here);
+            v
+        })
+        .collect();
+    json!({
+        "server": server,
+        "restored": doc.restored(),
+        "last_restore": doc.root.get("last_restore"),
+        "cards": cards,
+    })
+}
+
+/// `restore` — the cards and the last restore.
+/// `restore record` — one look (`agents --watch` does this by itself).
+/// `restore resume <card>` — the card's conversation, in its pane.
+pub fn run(args: &[String]) -> i32 {
+    let out = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => status(),
+        ["record"] => record(),
+        ["resume", card] if safe_id(card) => {
+            let v = resume(card);
+            let ok = v["resumed"] == json!(true);
+            println!("{v}");
+            return if ok { 0 } else { 1 };
+        }
+        _ => {
+            eprintln!("Usage: attache-cli restore [record | resume <card>]");
+            return 2;
+        }
+    };
+    println!("{out}");
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(id: &str, session: &str, w: u64, p: u64, path: &str, cmd: &str) -> Pane {
+        Pane {
+            id: id.into(),
+            pid: 1,
+            session_name: session.into(),
+            window_id: format!("@{w}"),
+            window_index: w.to_string(),
+            window_name: "w".into(),
+            command: cmd.into(),
+            path: path.into(),
+            tty: String::new(),
+            renamed: false,
+            pane_index: p.to_string(),
+            server: "100-1".into(),
+            tags: String::new(),
+            order: String::new(),
+            files_dir: String::new(),
+            title: String::new(),
+        }
+    }
+
+    fn line(session: &str, w: u64, p: u64, path: &str, cmd: &str) -> SaveLine {
+        SaveLine { session: session.into(), window_index: w, pane_index: p, path: path.into(), command: cmd.into(), full: cmd.into() }
+    }
+
+    #[test]
+    fn a_save_line_is_read_from_both_ends_and_its_space_unescaped() {
+        let text = "pane\tDev\t3\t1\t:*\t1\ta\ttitle\twith tab\t:/Users/x/My\\ Code\t1\t2.1.337\t:claude --dangerously-skip-permissions\n\
+                    window\tDev\t3\t:name\t1\t:*\tlayout\t:\n\
+                    pane\tDev\t4\t0\t:-\t1\tagy\t:/w\t0\tagy\t:\n";
+        let lines = parse_save(text);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], SaveLine {
+            session: "Dev".into(), window_index: 3, pane_index: 1, path: "/Users/x/My Code".into(),
+            command: "2.1.337".into(), full: "claude --dangerously-skip-permissions".into(),
+        });
+        assert_eq!(lines[1].full, "");
+    }
+
+    #[test]
+    fn the_rebuild_used_the_last_save_before_the_server_started() {
+        let saves = vec![("a".to_string(), 10), ("b".to_string(), 20), ("c".to_string(), 40)];
+        assert_eq!(save_before(&saves, 30).unwrap().0, "b");
+        assert_eq!(save_before(&saves, 20).unwrap().0, "a");
+        assert!(save_before(&saves, 5).is_none());
+        // A stamp is the local time resurrect's `date` wrote.
+        let t = stamp_time("20261208T101202").unwrap();
+        assert_eq!(stamp_time("20261208T101203").unwrap(), t + 1);
+        assert!(stamp_time("20261208-101202").is_none());
+        assert!(stamp_time("2026120xT101202").is_none());
+    }
+
+    #[test]
+    fn line_k_is_the_kth_pane_made_whatever_moved_since() {
+        let lines = vec![line("Dev", 1, 1, "/a", "zsh"), line("Dev", 2, 1, "/b", "zsh"), line("Dev", 3, 1, "/c", "agy")];
+        // %1 made from line 1; the window of line 2 closed; line 3's moved to index 2.
+        let panes = vec![pane("%1", "Dev", 1, 1, "/a", "zsh"), pane("%3", "Dev", 2, 1, "/c", "agy")];
+        assert_eq!(find_base(&lines, &panes), Some(1));
+        // Something made two panes before the rebuild.
+        let shifted = vec![pane("%0", "x", 0, 0, "/", "zsh"), pane("%3", "Dev", 1, 1, "/a", "zsh"), pane("%4", "Dev", 2, 1, "/b", "zsh"), pane("%5", "Dev", 3, 1, "/c", "agy")];
+        assert_eq!(find_base(&lines, &shifted), Some(3));
+        assert_eq!(find_base(&lines, &[pane("%9", "Other", 1, 1, "/z", "zsh")]), None);
+    }
+
+    fn old_card(id: &str, w: u64, path: &str, cmd: &str) -> Map<String, Value> {
+        let v = json!({ "id": id, "server": "50-9", "pane": format!("%{}", 40 + w), "session": "Dev",
+                         "window_index": w, "pane_index": 1, "path": path, "command": cmd });
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn cards_pair_by_snapshot_or_place_and_never_by_guess() {
+        let doc = Doc { root: Map::new(), cards: vec![
+            old_card("aa", 1, "/a", "2.1.337"),
+            old_card("bb", 2, "/b", "agy"),
+            old_card("cc", 3, "/c", "2.1.337"),
+            old_card("dd", 4, "/d", "zsh"),
+            old_card("ee", 9, "/e", "zsh"),
+        ]};
+        let lines = vec![
+            line("Dev", 1, 1, "/a", "2.1.339"),
+            line("Dev", 2, 1, "/b", "agy"),
+            line("Dev", 3, 1, "/elsewhere", "2.1.337"),
+            line("Dev", 4, 1, "/d", "zsh"),
+        ];
+        let mut panes = vec![
+            pane("%1", "Dev", 1, 1, "/a", "2.1.339"),
+            pane("%2", "Dev", 2, 1, "/b", "agy"),
+            pane("%3", "Dev", 3, 1, "/elsewhere", "2.1.339"),
+        ];
+        // Line 4's window was closed after the rebuild.
+        let (m, un) = pair(&doc, "100-1", &lines, None, &panes);
+        let got: Vec<(&str, &str)> = m.iter().map(|x| (x.card.as_str(), x.pane.as_str())).collect();
+        assert_eq!(got, vec![("aa", "%1"), ("bb", "%2")]);
+        let un: HashMap<String, String> = un.into_iter().collect();
+        assert!(un["cc"].contains("folder"), "{}", un["cc"]);
+        assert!(un["dd"].contains("closed"), "{}", un["dd"]);
+        assert!(un["ee"].contains("not in the save"), "{}", un["ee"]);
+
+        // With a snapshot, line 3 is card cc whatever its place said.
+        let snap = json!({ "lines": [{ "line": 3, "card": "cc" }] });
+        let (m, _) = pair(&doc, "100-1", &lines, Some(&snap), &panes);
+        assert!(m.iter().any(|x| x.card == "cc" && x.pane == "%3"));
+
+        // A pane in another folder than its line is not the line's pane.
+        panes[1].path = "/moved".into();
+        let (m, _) = pair(&doc, "100-1", &lines, None, &panes);
+        assert!(!m.iter().any(|x| x.card == "bb"));
+    }
+
+    #[test]
+    fn merge_keeps_unknown_keys_and_follows_panes() {
+        let mut doc = Doc::parse(r#"{"version":1,"later":{"x":1},"cards":[{"id":"aa","server":"100-1","pane":"%1","future":true}]}"#);
+        let mut p = pane("%1", "Dev", 1, 1, "/a", "zsh");
+        p.tags = "t1,bad tag,t2".into();
+        p.renamed = true;
+        p.title = "Mine".into();
+        assert!(merge(&mut doc, &[p.clone()], &[], 1000));
+        let c = &doc.cards[0];
+        assert_eq!(c["future"], json!(true));
+        assert_eq!(c["tags"], json!(["t1", "t2"]));
+        assert_eq!(c["name"], json!("Mine"));
+        assert!(doc.to_text().contains("\"later\""));
+        // Nothing changed: nothing written.
+        assert!(!merge(&mut doc, &[p.clone()], &[], 2000));
+        // A pane closed while its server lives takes its card with it;
+        // another server's card waits for a restore.
+        doc.cards.push(old_card("zz", 1, "/a", "zsh"));
+        assert!(merge(&mut doc, &[pane("%2", "Dev", 1, 1, "/a", "zsh")], &[], 3000));
+        assert!(!doc.cards.iter().any(|c| s(c, "id") == "aa"));
+        assert!(doc.cards.iter().any(|c| s(c, "id") == "zz"));
+        assert!(needs_restore(&doc, "100-1"));
+    }
+
+    #[test]
+    fn a_resume_keeps_plain_flags_and_drops_an_older_resume() {
+        assert_eq!(resume_command("claude", "abc-1", "claude --dangerously-skip-permissions").unwrap(),
+                   "claude --dangerously-skip-permissions --resume abc-1");
+        assert_eq!(resume_command("claude", "abc-1", "/opt/bin/claude --resume old --plugin-dir /x/y").unwrap(),
+                   "/opt/bin/claude --plugin-dir /x/y --resume abc-1");
+        assert_eq!(resume_command("agy", "c2", "agy --dangerously-skip-permissions --conversation=old").unwrap(),
+                   "agy --dangerously-skip-permissions --conversation=c2");
+        // A word that would need quoting: back to the bare program.
+        assert_eq!(resume_command("claude", "abc", "claude --append 'x; rm -rf ~'").unwrap(), "claude --resume abc");
+        assert_eq!(resume_command("claude", "abc", "").unwrap(), "claude --resume abc");
+        assert!(resume_command("claude", "a b", "claude").is_none());
+        assert!(resume_command("zsh", "abc", "zsh").is_none());
+    }
+}

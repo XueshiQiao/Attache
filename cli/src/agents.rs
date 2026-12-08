@@ -260,6 +260,16 @@ pub trait Provider {
     fn describe(&self, pane: &Pane, pid: Option<u32>, ctx: &mut Context) -> Agent;
 }
 
+/// Which agent a pane's command names (`2.1.337` is Claude, `agy` is agy),
+/// or the command itself when it names none (`zsh`).
+pub fn command_kind(command: &str) -> String {
+    providers()
+        .iter()
+        .find(|p| p.is_command(command))
+        .map(|p| p.kind().to_owned())
+        .unwrap_or_else(|| command.to_owned())
+}
+
 pub fn providers() -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(Claude),
@@ -461,7 +471,17 @@ fn names_rev() -> String {
 /// literal `#`, so doubling every one makes any name come out as typed —
 /// including `#(touch …)`, which then runs nothing.
 pub fn tmux_literal(text: &str) -> String {
-    text.replace('#', "##")
+    tmux_arg(&text.replace('#', "##"))
+}
+
+/// tmux reads an argument that ends in `;` as the end of a command and
+/// drops the `;`, even one handed over as its own argv word; `\;` keeps it
+/// (measured on 3.6a: `a;` was stored as `a`, `a\;` as `a;`, `a;b` as is).
+pub fn tmux_arg(text: &str) -> String {
+    match text.strip_suffix(';') {
+        Some(rest) => format!("{rest}\\;"),
+        None => text.to_owned(),
+    }
 }
 
 /// The three steps go to tmux as one command line (`;` between them), which
@@ -677,8 +697,19 @@ fn run_watch(host: &dyn Host, only: Option<&str>) -> i32 {
     let mut last_agents: Option<String> = None;
     let mut last_screen: Option<String> = None;
     let mut beat = std::time::Instant::now();
+    // The cards of `restore`: a pane list of their own, so at most this
+    // often rather than with every tick.
+    let mut recorder = only.is_none().then(crate::restore::Recorder::default);
+    let mut recorded: Option<std::time::Instant> = None;
     loop {
         let agents = discover(host, only);
+        if let Some(r) = recorder.as_mut() {
+            if recorded.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+                recorded = Some(std::time::Instant::now());
+                r.observe(&host.panes(), &agents);
+            }
+            r.poll_saves(&agents);
+        }
         let list = Value::Array(agents.iter().map(Agent::to_json).collect());
         let text = list.to_string();
         if last_agents.as_deref() != Some(text.as_str()) {
@@ -1081,6 +1112,11 @@ mod tests {
                 path: "/w".into(),
                 tty: String::new(),
                 renamed: false,
+                pane_index: "0".into(),
+                server: "1-1".into(),
+                tags: String::new(),
+                order: String::new(),
+                files_dir: String::new(),
                 title: "t".into(),
             });
         }

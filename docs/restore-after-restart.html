@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Restoring panes after a restart of tmux</title>
+<style>
+  :root { --bg:#f6f5f2; --ink:#1d1d1f; --mute:#6e6e73; --line:#d9d6cf; --card:#fff;
+          --green:#0a7d4f; --blue:#2459c9; --red:#c2410c; --purple:#5b35b5; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15.5px/1.6 -apple-system,"Helvetica Neue",sans-serif; }
+  main { max-width:1460px; margin:0 auto; padding:24px 28px 60px; }
+  h1 { font-size:23px; margin:0 0 6px; }
+  h2 { font-size:19px; margin:34px 0 4px; }
+  .lead { color:var(--mute); margin:0 0 10px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  svg text { font-family:-apple-system,"Helvetica Neue",sans-serif; }
+  .mono { font-family:ui-monospace,Menlo,monospace; }
+  table { border-collapse:collapse; width:100%; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  th, td { text-align:left; vertical-align:top; padding:9px 12px; border-top:1px solid #ece9e2; }
+  th { background:#f1efea; font-weight:600; border-top:0; }
+  td.k { font-weight:600; width:26%; }
+  .who { display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; }
+  .who h3 { margin:0 0 4px; font-size:16px; }
+  .who p { margin:4px 0; font-size:14.5px; }
+  code { font:13.5px ui-monospace,Menlo,monospace; background:#efede8; padding:0 4px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Restoring panes after a restart of tmux</h1>
+<p class="lead">Issue #49. Every time in these pictures is what happened on 2026-12-08, when the Mac rebooted; the one exception is the old pane id <code>%58</code>, an example, because nothing recorded the ids before the reboot. What is not drawn here plays no part in a restore.</p>
+
+<h2>1. The timeline: which save the rebuild used, and how a line is known to be a card</h2>
+<p class="lead">Every time comes from one clock: resurrect and attache-cli run on the same host.</p>
+<div class="panel">
+<svg viewBox="0 0 1400 540" width="100%">
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0a7d4f"/></marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2459c9"/></marker>
+    <marker id="ap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5b35b5"/></marker>
+    <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#fff"/><line x1="0" y1="0" x2="0" y2="8" stroke="#e3c3b3" stroke-width="3"/></pattern>
+  </defs>
+
+  <!-- x = 140 + (minutes since 09:50) * 13 -->
+  <text x="10" y="44" font-size="14" font-weight="600">The host's clock</text>
+  <line x1="140" y1="40" x2="1390" y2="40" stroke="#bbb"/>
+  <g font-size="13" fill="#6e6e73" text-anchor="middle">
+    <line x1="270" y1="35" x2="270" y2="45" stroke="#bbb"/><text x="270" y="28">10:00</text>
+    <line x1="465" y1="35" x2="465" y2="45" stroke="#bbb"/><text x="465" y="28">10:15</text>
+    <line x1="660" y1="35" x2="660" y2="45" stroke="#bbb"/><text x="660" y="28">10:30</text>
+    <line x1="855" y1="35" x2="855" y2="45" stroke="#bbb"/><text x="855" y="28">10:45</text>
+    <line x1="1050" y1="35" x2="1050" y2="45" stroke="#bbb"/><text x="1050" y="28">11:00</text>
+    <line x1="1245" y1="35" x2="1245" y2="45" stroke="#bbb"/><text x="1245" y="28">11:15</text>
+  </g>
+
+  <!-- tmux server -->
+  <text x="10" y="112" font-size="14" font-weight="600">tmux server</text>
+  <rect x="140" y="92" width="312" height="30" rx="5" fill="#e9e6df"/>
+  <text x="150" y="112" font-size="13" fill="#555">old server (started 12-01)</text>
+  <rect x="483" y="92" width="907" height="30" rx="5" fill="#dff1e8"/>
+  <text x="700" y="112" font-size="13" fill="#0a7d4f">new server (started 10:16:23)</text>
+  <path d="M452,80 l-5,8 l8,4 l-6,8 l8,4 l-6,8 l8,4 l-6,8 l8,4" stroke="#c2410c" stroke-width="2" fill="none"/>
+  <text x="290" y="74" font-size="12.5" fill="#c2410c" text-anchor="middle">power lost, about 10:14 (a restore never needs this time)</text>
+  <line x1="483" y1="82" x2="483" y2="136" stroke="#0a7d4f" stroke-width="2.5"/>
+  <text x="492" y="78" font-size="12.5" fill="#0a7d4f">started 10:16:23: tmux keeps it and answers any time (<tspan class="mono">#{start_time}</tspan>)</text>
+
+  <!-- saves -->
+  <text x="10" y="232" font-size="14" font-weight="600">resurrect's</text>
+  <text x="10" y="250" font-size="14" font-weight="600">saves</text>
+  <line x1="140" y1="236" x2="1390" y2="236" stroke="#d9d6cf" stroke-dasharray="3 4"/>
+  <circle cx="231" cy="236" r="7" fill="#c9c5bc"/><text x="231" y="215" font-size="12.5" text-anchor="middle" fill="#888">09:57:02</text>
+  <circle cx="426" cy="236" r="11" fill="#0a7d4f"/><text x="412" y="215" font-size="13" text-anchor="end" font-weight="700" fill="#0a7d4f">10:12:02</text>
+  <g fill="#c9c5bc"><circle cx="679" cy="236" r="7"/><circle cx="874" cy="236" r="7"/><circle cx="1069" cy="236" r="7"/><circle cx="1266" cy="236" r="7"/></g>
+  <g font-size="12.5" text-anchor="middle" fill="#888">
+    <text x="679" y="215">10:31:28</text><text x="874" y="215">10:46:29</text><text x="1069" y="215">11:01:29</text>
+  </g>
+  <text x="1312" y="241" font-size="12.5" fill="#888">11:16:36</text>
+  <text x="146" y="268" font-size="12.5" fill="#888">← 09:57 and earlier → not read</text>
+  <text x="972" y="268" font-size="12.5" fill="#888" text-anchor="middle">written by the new server after the rebuild, of the panes as rebuilt → not read</text>
+  <text x="426" y="290" font-size="13" fill="#0a7d4f" text-anchor="middle" font-weight="600">the save the rebuild used</text>
+  <text x="426" y="307" font-size="12" fill="#0a7d4f" text-anchor="middle">its time is in its name: tmux_resurrect_20261208T<tspan font-weight="700">101202</tspan>.txt</text>
+  <path d="M483,140 C483,190 470,200 440,226" stroke="#0a7d4f" stroke-width="2.2" fill="none" marker-end="url(#ag)"/>
+  <text x="500" y="168" font-size="13" fill="#0a7d4f" font-weight="600">rule: from the start time, back to</text>
+  <text x="500" y="185" font-size="13" fill="#0a7d4f" font-weight="600">the nearest save: that is the one</text>
+  <path d="M1266,170 L1266,224" stroke="#2459c9" stroke-width="1.5" marker-end="url(#ab)" fill="none"/>
+  <text x="1266" y="146" font-size="12.5" fill="#2459c9" text-anchor="middle">resurrect's last points here now</text>
+  <text x="1266" y="162" font-size="12" fill="#2459c9" text-anchor="middle">(it moves on with every save: never read)</text>
+  <path d="M436,228 C470,190 470,150 486,124" stroke="#2459c9" stroke-width="1.8" fill="none" stroke-dasharray="5 3" marker-end="url(#ab)"/>
+  <text x="330" y="168" font-size="12.5" fill="#2459c9" text-anchor="end">10:16 resurrect reads it, lines 1…23</text>
+  <text x="330" y="184" font-size="12.5" fill="#2459c9" text-anchor="end">in order; tmux hands out %1…%23</text>
+
+  <!-- cards -->
+  <text x="10" y="392" font-size="14" font-weight="600">The card</text>
+  <text x="10" y="410" font-size="13" fill="#6e6e73">of one pane</text>
+  <text x="10" y="426" font-size="13" fill="#6e6e73">(attache-cli)</text>
+  <rect x="140" y="378" width="312" height="44" rx="5" fill="#e8eefc"/>
+  <text x="150" y="397" font-size="13" fill="#2459c9" font-weight="600">Dev:11, conversation 7c309709, tags</text>
+  <text x="150" y="414" font-size="12" fill="#2459c9">follows its pane by the old server's %58 (example)</text>
+  <rect x="452" y="378" width="268" height="44" fill="url(#hatch)"/>
+  <text x="586" y="397" font-size="12.5" fill="#c2410c" text-anchor="middle">the server is gone, %58 means nothing;</text>
+  <text x="586" y="414" font-size="12.5" fill="#c2410c" text-anchor="middle">the card is on disk, waiting</text>
+  <rect x="720" y="378" width="670" height="44" rx="5" fill="#dff1e8"/>
+  <text x="732" y="397" font-size="13" fill="#0a7d4f" font-weight="600">matched: the new server's %14, now at Dev:10</text>
+  <text x="732" y="414" font-size="12" fill="#0a7d4f">the next restart starts from here</text>
+  <line x1="720" y1="370" x2="720" y2="430" stroke="#0a7d4f" stroke-width="2"/>
+  <text x="720" y="446" font-size="12.5" fill="#0a7d4f" text-anchor="middle">the first look of any client's agents --watch on the new server</text>
+
+  <!-- snapshot -->
+  <path d="M434,246 C500,280 500,330 446,374" stroke="#5b35b5" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#ap)"/>
+  <text x="300" y="470" font-size="13" fill="#5b35b5" font-weight="600">10:12:04, the save's folder quiet for 2 s: agents --watch lists the panes</text>
+  <text x="300" y="488" font-size="12.5" fill="#5b35b5">and writes down "line 14 is this card" for every line whose place and folder agree</text>
+  <text x="300" y="506" font-size="12.5" fill="#5b35b5">(the snapshot). With no watch running then: the card that was at that place.</text>
+  <line x1="446" y1="425" x2="446" y2="455" stroke="#5b35b5" stroke-width="1"/>
+</svg>
+</div>
+
+<h2>2. Matching one pane (%14), step by step</h2>
+<p class="lead">Each arrow says why one box leads to the next. All 23 panes went through the same steps.</p>
+<div class="panel">
+<svg viewBox="0 0 1400 610" width="100%">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d1d1f"/></marker>
+  </defs>
+  <style>
+    .bx { fill:#fff; stroke:#cfcac0; stroke-width:1.3; }
+    .bx.g { fill:#eef8f2; stroke:#0a7d4f; }
+    .bx.y { fill:#fff8dc; stroke:#e2c55a; }
+    .bx.p { fill:#f3eefe; stroke:#b9a4ec; }
+    .t1 { font-size:14px; font-weight:600; }
+    .t2 { font-size:12.5px; fill:#555; }
+    .lab { font-size:12.5px; fill:#1d1d1f; }
+    .ed { stroke:#1d1d1f; stroke-width:1.6; fill:none; marker-end:url(#a2); }
+  </style>
+  <rect class="bx" x="20" y="20" width="300" height="70" rx="8"/>
+  <text class="t1" x="34" y="46">tmux's start time</text>
+  <text class="t2" x="34" y="66">10:16:23, from tmux (<tspan class="mono">#{start_time}</tspan>)</text>
+  <text class="t2" x="34" y="82">with its pid, it names the server</text>
+
+  <rect class="bx" x="20" y="130" width="300" height="80" rx="8"/>
+  <text class="t1" x="34" y="156">resurrect's folder</text>
+  <text class="t2" x="34" y="176">tmux's <tspan class="mono">@resurrect-dir</tspan> option,</text>
+  <text class="t2" x="34" y="192">else resurrect's own default</text>
+
+  <rect class="bx p" x="20" y="250" width="300" height="80" rx="8"/>
+  <text class="t1" x="34" y="276">The cards (on the host)</text>
+  <text class="t2" x="34" y="296">name, tags, conversation, Files pin,</text>
+  <text class="t2" x="34" y="312">order, place, folder, program; snapshots</text>
+
+  <rect class="bx" x="20" y="380" width="300" height="80" rx="8"/>
+  <text class="t1" x="34" y="406">A restart is noticed</text>
+  <text class="t2" x="34" y="426">the cards are of the server started 12-01,</text>
+  <text class="t2" x="34" y="442">tmux says 12-08 10:16:23 → another one</text>
+  <path class="ed" d="M20,60 L8,60 L8,420 L18,420"/>
+  <text class="lab" x="40" y="362">the two servers differ</text>
+  <path class="ed" d="M240,330 L240,378"/>
+
+  <rect class="bx g" x="420" y="60" width="330" height="96" rx="8"/>
+  <text class="t1" x="434" y="86">The save the rebuild used</text>
+  <text class="t2" x="434" y="106">the last one named before 10:16:23</text>
+  <text class="t2" x="434" y="122">→ tmux_resurrect_20261208T101202.txt</text>
+  <text class="t2" x="434" y="140">10:31, 10:46… are never read</text>
+  <path class="ed" d="M320,55 C370,60 380,80 418,92"/>
+  <path class="ed" d="M320,170 C370,160 380,140 418,128"/>
+
+  <rect class="bx y" x="420" y="240" width="330" height="80" rx="8"/>
+  <text class="t1" x="434" y="266">Line 14 of that save</text>
+  <text class="t2 mono" x="434" y="288">Dev:11.1   ~/Code   claude</text>
+  <text class="t2" x="434" y="306">saved 10:12:02</text>
+  <path class="ed" d="M585,156 L585,238"/>
+  <text class="lab" x="595" y="204">line by line</text>
+
+  <rect class="bx g" x="900" y="240" width="300" height="80" rx="8"/>
+  <text class="t1" x="914" y="266">%14 on the new server</text>
+  <text class="t2" x="914" y="286">now at Dev:10 (moved since: no matter)</text>
+  <text class="t2" x="914" y="302">running claude in ~/Code</text>
+  <path class="ed" d="M750,280 L898,280"/>
+  <text class="lab" x="758" y="268">made in order:</text>
+  <text class="lab" x="758" y="298">the 14th made → %14</text>
+
+  <rect class="bx p" x="420" y="390" width="330" height="80" rx="8"/>
+  <text class="t1" x="434" y="416">The card of that line</text>
+  <text class="t2" x="434" y="436">the save's snapshot says line 14 is it;</text>
+  <text class="t2" x="434" y="452">with none: the one card at Dev:11.1</text>
+  <path class="ed" d="M585,320 L585,388"/>
+  <text class="lab" x="595" y="346">snapshot of this save,</text>
+  <text class="lab" x="595" y="364">else the card at that place</text>
+  <path class="ed" d="M320,300 C370,330 380,400 418,425"/>
+
+  <rect class="bx" x="900" y="390" width="300" height="80" rx="8"/>
+  <text class="t1" x="914" y="416">Check</text>
+  <text class="t2" x="914" y="436">no snapshot: card's folder and program = line's</text>
+  <text class="t2" x="914" y="452">always: %14's folder = line's → <tspan fill="#0a7d4f" font-weight="700">agree</tspan></text>
+  <path class="ed" d="M750,430 L898,430"/>
+  <path class="ed" d="M1050,320 L1050,388"/>
+
+  <rect class="bx g" x="900" y="510" width="480" height="84" rx="8"/>
+  <text class="t1" x="914" y="536">Put back on %14</text>
+  <text class="t2" x="914" y="555">title, tags, Files pin, session order (never over one set since)</text>
+  <text class="t2" x="914" y="571">conversation 7c309709 waits for "resume" (resume_pending)</text>
+  <text class="t2" x="914" y="587">the card moves to %14 of the server started 10:16:23</text>
+  <path class="ed" d="M1050,470 L1050,508"/>
+  <text class="lab" x="1060" y="494">only when they agree</text>
+
+  <rect class="bx" x="420" y="510" width="400" height="76" rx="8" stroke="#c2410c"/>
+  <text class="t1" x="434" y="536" fill="#c2410c">They disagree, or nothing is there</text>
+  <text class="t2" x="434" y="556">nothing is put back and the card is kept,</text>
+  <text class="t2" x="434" y="572">orphaned, with the reason, for two weeks</text>
+  <path class="ed" d="M900,452 C860,470 840,500 822,530" stroke="#c2410c"/>
+  <text class="lab" x="790" y="482" fill="#c2410c">disagree</text>
+</svg>
+</div>
+
+<h2>3. Who writes what</h2>
+<div class="who">
+  <div class="panel">
+    <h3>resurrect writes saves</h3>
+    <p>continuum asks it every 15 minutes. Each save is a <b>new file</b>, named by its local time; old files are not changed.</p>
+    <p>A new save identical to the last one is deleted, so the newest save can be older than 15 minutes — and still shows the panes as they were.</p>
+    <p><code>last</code> points at the newest and moves on with every save.</p>
+    <p>attache-cli only <b>reads</b> these files.</p>
+  </div>
+  <div class="panel">
+    <h3>attache-cli writes the cards</h3>
+    <p><code>agents --watch</code> brings them up to date after every pane list it reads (nothing new, nothing written), and writes a snapshot when resurrect's folder has been quiet for 2 s after a change.</p>
+    <p>Several clients run a watch on one host, so the file is changed under a lock and replaced whole: a reader sees the old file or the new one, never half.</p>
+    <p>A quiet watch starts no more processes than before: 1 in 70 s, the minute's safety net (counted with kqueue <code>NOTE_FORK</code>).</p>
+  </div>
+  <div class="panel">
+    <h3>tmux holds only the present</h3>
+    <p>Its start time, each pane's id, place, folder and program, and the options clients set.</p>
+    <p>It writes nothing to disk; after a restart all of it starts again.</p>
+    <p>Clients keep reading and writing tags and titles in tmux options; the cards are the copy that survives.</p>
+  </div>
+</div>
+
+<h2>4. When a link breaks, and what happens then</h2>
+<table>
+  <tr><th>Case</th><th>The link that breaks</th><th>Result</th></tr>
+  <tr><td class="k">A window opened after the last save</td><td>the save has no line for it</td><td>its card has no pane: orphaned, listed</td></tr>
+  <tr><td class="k">A window closed after the rebuild (one did on 2026-12-08)</td><td>its line made a pane (%12) that is gone</td><td>orphaned: "%12, made from line 12, has been closed"</td></tr>
+  <tr><td class="k">Panes made before resurrect rebuilt</td><td>line k → pane id shifts by a constant</td><td>the shift is found (the base where most lines meet a pane in the same session and folder)</td></tr>
+  <tr><td class="k">resurrect skipped a place that already existed</td><td>ids after it shift</td><td>the folder check fails for those: orphaned, listed</td></tr>
+  <tr><td class="k">No watch ran when the save was written</td><td>no snapshot for it</td><td>the card at that place, with folder and program checked</td></tr>
+  <tr><td class="k">Moved after the save, rebooted before the next, no watch in between</td><td>the card's place is newer than the save's</td><td>the check fails: orphaned, listed</td></tr>
+  <tr><td class="k">No resurrect</td><td>no save, no rebuilt panes</td><td>every card orphaned, kept two weeks (reopening windows from them is later work)</td></tr>
+</table>
+
+<h2>5. Resuming a conversation</h2>
+<table>
+  <tr><th>What</th><th>How</th></tr>
+  <tr><td class="k">The command</td><td>The program and flags from resurrect's saved line, with <code>--resume &lt;id&gt;</code> (Claude) or <code>--conversation=&lt;id&gt;</code> (agy) appended, run by the server's default shell as a login, interactive shell that stays when the agent ends. A saved word that would need quoting drops the saved line: then only the bare program.</td></tr>
+  <tr><td class="k">The conversation id</td><td>From the card, which <code>agents --watch</code> keeps from Claude's own session file and from the presence lock agy holds open.</td></tr>
+  <tr><td class="k">Never over a live conversation</td><td>Only into a pane whose agent has not had a turn (a fresh Claude has no transcript yet, a fresh agy holds no conversation) or a plain shell.</td></tr>
+  <tr><td class="k">Asked, not automatic</td><td><code>attache-cli restore resume &lt;card&gt;</code>; clients are to offer it per pane (issue #49). Until then, or until the pane's own agent has a turn, the card keeps the conversation (<code>resume_pending</code>).</td></tr>
+  <tr><td class="k">One host each</td><td>Every host has its own tmux, saves and cards, and its own attache-cli does all of this.</td></tr>
+</table>
+</main>
+</body>
+</html>

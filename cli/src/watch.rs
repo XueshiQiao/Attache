@@ -46,6 +46,7 @@ use crate::agents::{discover, Agent, State};
 use crate::follow::{Out, HEARTBEAT};
 use crate::host::{darwin, Host, Pane, Process, RealHost};
 use crate::paths;
+use crate::restore::Recorder;
 use crate::screen::{self, Reading};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -77,6 +78,10 @@ const TITLE_GAP: Duration = Duration::from_secs(3);
 const PROCESS_GAP: Duration = Duration::from_secs(1);
 /// How long after a program starts tmux has renamed its window.
 const RENAME_LAG: Duration = Duration::from_millis(700);
+/// resurrect writes a save in several steps (the panes, the windows, the
+/// `last` link, the screens' archive): the save is read once the folder
+/// has been quiet this long.
+const SAVES_QUIET: Duration = Duration::from_secs(2);
 
 /// The polling loop is kept for every other system, and for anyone who
 /// sets `ATTACHE_WATCH=poll`. `None` means this could not start.
@@ -179,6 +184,8 @@ enum Source {
     Tty(String),
     /// The transcript of the agy in this pane: written when a turn begins.
     AgyTranscript(String),
+    /// tmux-resurrect's save folder (`restore`).
+    Saves,
 }
 
 /// Files and processes being watched, kept to what the last look found.
@@ -366,6 +373,10 @@ impl Due {
 struct Watch<'a> {
     kq: Kqueue,
     only: Option<&'a str>,
+    /// The cards of `restore`, kept by the list watch only.
+    recorder: Option<Recorder>,
+    /// When resurrect's folder will have been quiet long enough.
+    saves_at: Option<Instant>,
     host: Cached,
     watches: Watches,
     out: Out,
@@ -395,6 +406,8 @@ impl<'a> Watch<'a> {
         let mut w = Watch {
             kq,
             only,
+            recorder: only.is_none().then(Recorder::default),
+            saves_at: None,
             host: Cached {
                 real: RealHost,
                 panes: Mutex::new(None),
@@ -430,6 +443,9 @@ impl<'a> Watch<'a> {
         for (path, source) in folders {
             w.watches.watch_file(&w.kq, &path, source, VNODE_CHANGES);
         }
+        if let Some(folder) = w.recorder.as_mut().map(Recorder::folder) {
+            w.watches.watch_file(&w.kq, &folder, Source::Saves, VNODE_CHANGES);
+        }
         w
     }
 
@@ -445,6 +461,7 @@ impl<'a> Watch<'a> {
                 self.panes_due.at,
                 self.screen_due.at,
                 self.agy_due.values().filter_map(|d| d.at).min(),
+                self.saves_at,
                 Some(beat),
                 Some(safety),
             ]
@@ -513,10 +530,14 @@ impl<'a> Watch<'a> {
                 self.watches.forget_file(&path);
             }
         }
-        if !matches!(source, Source::Tty(_) | Source::Seen) {
+        if !matches!(source, Source::Tty(_) | Source::Seen | Source::Saves) {
             self.processes_stale = true;
         }
         match source {
+            Source::Saves => {
+                // Pushed back by every step of the save.
+                self.saves_at = Some(now + SAVES_QUIET);
+            }
             Source::Dev => {
                 self.panes_due.ask(now, Duration::from_millis(100), Duration::ZERO);
                 self.rename_due.ask(now, RENAME_LAG, Duration::ZERO);
@@ -587,6 +608,11 @@ impl<'a> Watch<'a> {
             self.host.forget_panes();
             any = true;
         }
+        let saves_now = self.saves_at.is_some_and(|a| a <= now);
+        if saves_now {
+            self.saves_at = None;
+            any = true;
+        }
         if !any {
             return;
         }
@@ -618,6 +644,12 @@ impl<'a> Watch<'a> {
         if self.last_agents.as_deref() != Some(text.as_str()) {
             self.out.send(json!({ "t": "agents", "agents": list }));
             self.last_agents = Some(text);
+        }
+        if let Some(r) = self.recorder.as_mut() {
+            r.observe(&self.host.panes(), &agents);
+            if saves_now {
+                r.saves_changed(&agents);
+            }
         }
         if let Some(pane) = self.only {
             let mut v = match agents.first() {
@@ -734,6 +766,9 @@ impl<'a> Watch<'a> {
             VNODE_CHANGES,
         );
         w.watch_file(kq, &paths::state_dir(), Source::Seen, VNODE_CHANGES);
+        if let Some(folder) = self.recorder.as_mut().map(Recorder::folder) {
+            w.watch_file(kq, &folder, Source::Saves, VNODE_CHANGES);
+        }
         // Claude rewrites its own file; a folder hears of files coming and
         // going, not of one being written in place.
         for entry in std::fs::read_dir(&sessions).into_iter().flatten().flatten() {
