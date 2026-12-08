@@ -149,7 +149,6 @@ pub enum Purpose {
     RemoveProject { project: String },
     KillWindow { window: String },
     /// Moving a session's only window into another, which ends the session.
-    MoveWindowEmptying { window: String, from: String, to: String, anchor: Option<String> },
     NewSession,
     AddHost,
 }
@@ -289,6 +288,11 @@ pub struct HostState {
     pub hidden: HashSet<String>,
     /// Which windows the rail lists, by their tags (`tag_filter`).
     pub tag_filter: tag_filter::TagFilter,
+    /// The rail's order of windows, by id, as the person dragged them.
+    /// This program's own: the rail has no sessions, and dragging moves
+    /// nothing in tmux (the owner's rule, 2026-12-08). A window it has not
+    /// met goes at the end, in tmux's order.
+    pub order: Vec<String>,
     /// A window hidden while it was the active one, until tmux reports the
     /// selection has moved off it — otherwise "tmux made a hidden window
     /// active, so show it again" would undo the hide at once (AGENTS.md).
@@ -328,6 +332,7 @@ impl HostState {
             collapsed: HashSet::new(),
             hidden: HashSet::new(),
             tag_filter: tag_filter::TagFilter::All,
+            order: Vec::new(),
             hiding_active: None,
             chat: chat::HostChat::default(),
             link: hosts::Link::Up,
@@ -828,8 +833,10 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             };
             let (hidden, collapsed, terminal) = (mine(&mut c.hidden), mine(&mut c.collapsed), mine(&mut c.terminal));
             let filter = c.tag_filter.remove(&name).unwrap_or_default();
+            let order = c.order.remove(&name).unwrap_or_default();
             app.with_host(&name, |a| {
                 a.h.tag_filter = filter;
+                a.h.order = order;
                 a.h.hidden = hidden;
                 a.h.collapsed = collapsed;
                 a.h.chat.terminal = terminal;
@@ -865,6 +872,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
                 c.hidden.insert(name.clone(), std::mem::take(&mut a.h.hidden));
                 c.collapsed.insert(name.clone(), std::mem::take(&mut a.h.collapsed));
                 c.tag_filter.insert(name.clone(), std::mem::take(&mut a.h.tag_filter));
+                c.order.insert(name.clone(), std::mem::take(&mut a.h.order));
                 c.terminal.insert(name.clone(), std::mem::take(&mut a.h.chat.terminal));
             });
         }
@@ -1532,13 +1540,36 @@ impl App {
         self.h.windows.iter().find(|w| w.id == id)
     }
 
-    /// Visible windows in rail order: the rail's session order, then index.
-    pub fn window_order(&self) -> Vec<&Window> {
-        let mut out = Vec::new();
+    /// Every window in the rail's order: as dragged (`HostState::order`),
+    /// then the ones it has not met in tmux's order — session, then index.
+    pub fn ordered_windows(&self) -> Vec<&Window> {
+        let mut by_tmux = Vec::new();
         for session in &self.h.sessions {
-            out.extend(self.h.windows.iter().filter(|w| w.session == session.id && !self.h.hidden.contains(&w.id)));
+            by_tmux.extend(self.h.windows.iter().filter(|w| w.session == session.id));
         }
+        let at = |w: &Window| self.h.order.iter().position(|id| *id == w.id);
+        let mut out: Vec<&Window> = by_tmux.iter().copied().filter(|w| at(w).is_some()).collect();
+        out.sort_by_key(|w| at(w));
+        out.extend(by_tmux.into_iter().filter(|w| at(w).is_none()));
         out
+    }
+
+    /// Visible windows in rail order.
+    pub fn window_order(&self) -> Vec<&Window> {
+        self.ordered_windows().into_iter().filter(|w| !self.h.hidden.contains(&w.id)).collect()
+    }
+
+    /// Puts `window` just before or after `target` in the rail's order,
+    /// writing the whole order down, so a window closed since drops out.
+    pub fn reorder(&mut self, window: &str, target: &str, after: bool) {
+        let mut ids: Vec<String> = self.ordered_windows().iter().map(|w| w.id.clone()).collect();
+        if !ids.iter().any(|id| id == window) {
+            return;
+        }
+        ids.retain(|id| id != window);
+        let Some(at) = ids.iter().position(|id| id == target) else { return };
+        ids.insert(if after { at + 1 } else { at }, window.to_string());
+        self.h.order = ids;
     }
 
     // MARK: input

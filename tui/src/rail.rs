@@ -89,8 +89,9 @@ enum Part {
 /// Where a dragged window would land: the session, the window it would go
 /// in front of (None for the end of that session), and the row to underline.
 struct DropPlan {
-    session: String,
-    anchor: Option<String>,
+    target: String,
+    after: bool,
+    /// The gap the drop line is drawn in.
     line_row: usize,
 }
 
@@ -162,45 +163,35 @@ impl App {
         let mut rows = Vec::new();
         let chip_lines = self.chips().iter().map(|c| c.line + 1).max().unwrap_or(0);
         if chip_lines > 0 {
+            // The first entry's gap is the room under them.
             rows.extend((0..chip_lines).map(|n| (Row::Chips(n), Line::default())));
-            rows.push((Row::Blank, Line::default()));
         }
+        // No sessions on the rail: every window in the rail's own order,
+        // whichever tmux session it is in (the owner's rule, 2026-12-08).
         let filter = &self.h.tag_filter;
-        for session in &self.h.sessions {
-            let listed: Vec<&Window> = self.h.windows.iter().filter(|w| w.session == session.id && filter.shows(&w.tags)).collect();
-            // A session with nothing the chips let through is left out
-            // whole; with every window let through it is listed as always,
-            // empty or not.
-            if listed.is_empty() && *filter != crate::tag_filter::TagFilter::All {
+        let mut hidden = 0;
+        for window in self.ordered_windows().into_iter().filter(|w| filter.shows(&w.tags)) {
+            if self.h.hidden.contains(&window.id) {
+                hidden += 1;
                 continue;
             }
-            rows.push((Row::Session(session.id.clone()), Line::default()));
-            if self.h.collapsed.contains(&session.id) {
-                continue;
+            let session = &window.session;
+            if !matches!(rows.last(), Some((Row::Gap, _))) {
+                rows.push((Row::Gap, Line::default()));
             }
-            let mut hidden = 0;
-            for window in listed {
-                if self.h.hidden.contains(&window.id) {
-                    hidden += 1;
-                } else {
-                    if !matches!(rows.last(), Some((Row::Gap, _))) {
-                        rows.push((Row::Gap, Line::default()));
-                    }
-                    rows.push((Row::Window(session.id.clone(), window.id.clone()), Line::default()));
-                    for line in 1..self.entry_parts(window).len() as u8 {
-                        rows.push((Row::Detail(session.id.clone(), window.id.clone(), line), Line::default()));
-                    }
-                    // The window's agents, as its children inside its
-                    // entry, when more than one of its panes has one.
-                    for pane in self.child_panes(window) {
-                        rows.push((Row::Pane(session.id.clone(), window.id.clone(), pane), Line::default()));
-                    }
-                    rows.push((Row::Gap, Line::default()));
-                }
+            rows.push((Row::Window(session.clone(), window.id.clone()), Line::default()));
+            for line in 1..self.entry_parts(window).len() as u8 {
+                rows.push((Row::Detail(session.clone(), window.id.clone(), line), Line::default()));
             }
-            if hidden > 0 {
-                rows.push((Row::Hidden(session.id.clone(), hidden), Line::default()));
+            // The window's agents, as its children inside its entry, when
+            // more than one of its panes has one.
+            for pane in self.child_panes(window) {
+                rows.push((Row::Pane(session.clone(), window.id.clone(), pane), Line::default()));
             }
+            rows.push((Row::Gap, Line::default()));
+        }
+        if hidden > 0 {
+            rows.push((Row::Hidden(String::new(), hidden), Line::default()));
         }
         rows
     }
@@ -926,11 +917,7 @@ impl App {
                 if let Drag::Window { session, window, start, over, moved, .. } = std::mem::replace(&mut self.drag, Drag::None) {
                     if moved {
                         if let Some(plan) = over.and_then(|o| self.drop_plan(&session, &window, o)) {
-                            if plan.session == session {
-                                self.move_window(&session, &window, plan.anchor);
-                            } else {
-                                self.move_into_session(&session, &window, &plan.session, plan.anchor);
-                            }
+                            self.reorder(&window, &plan.target, plan.after);
                         }
                     } else if start == row {
                         self.click_row(row, mouse.column - rail.x, rail);
@@ -1007,8 +994,15 @@ impl App {
                 }
             }
             Row::Hidden(session, _) => {
-                let ids: Vec<String> =
-                    self.h.windows.iter().filter(|w| w.session == session).map(|w| w.id.clone()).collect();
+                // The one row under the list: shows again every hidden
+                // window the chips let through.
+                let ids: Vec<String> = self
+                    .h
+                    .windows
+                    .iter()
+                    .filter(|w| (session.is_empty() || w.session == session) && self.h.tag_filter.shows(&w.tags))
+                    .map(|w| w.id.clone())
+                    .collect();
                 for id in ids {
                     self.h.hidden.remove(&id);
                 }
@@ -1028,59 +1022,32 @@ impl App {
         }
     }
 
-    /// Dropping on a row of the same session puts the window there: in front
-    /// of the row when dragging up, after it when dragging down; on the
-    /// session's own row, first. On another session the window leaves its
-    /// own: after the row dropped on, or first on that session's row — so
-    /// every place in it can be reached. Anywhere else, nowhere.
-    fn drop_plan(&self, session: &str, window: &str, over: usize) -> Option<DropPlan> {
-        // A window moves only among its own host's sessions.
+    /// Dropping on another window's entry puts the dragged one in front of
+    /// it when dragging up and after it when dragging down, in the rail's
+    /// own order — tmux's sessions and indexes are left as they are (the
+    /// owner's rule, 2026-12-08). Anywhere else, nowhere.
+    fn drop_plan(&self, _session: &str, window: &str, over: usize) -> Option<DropPlan> {
         if self.row_hosts.get(over) != Some(&self.h.name) {
             return None;
         }
-        let visible_in = |s: &str| -> Vec<&str> {
-            self.h.windows.iter().filter(|w| w.session == s && !self.h.hidden.contains(&w.id)).map(|w| w.id.as_str()).collect()
-        };
-        let visible = visible_in(session);
-        let from = visible.iter().position(|w| *w == window)?;
-        let here = |anchor: Option<&str>, line_row: usize| DropPlan {
-            session: session.to_string(),
-            anchor: anchor.map(str::to_string),
-            line_row,
-        };
-        match self.rows.get(over)? {
-            Row::Session(s) if s != session => {
-                let first = visible_in(s).first().map(|w| w.to_string());
-                return Some(DropPlan { session: s.clone(), anchor: first, line_row: over });
-            }
-            Row::Window(s, t) if s != session => {
-                let theirs = visible_in(s);
-                let at = theirs.iter().position(|w| w == t)?;
-                let anchor = theirs.get(at + 1).map(|w| w.to_string());
-                return Some(DropPlan { session: s.clone(), anchor, line_row: self.line_below(over) });
-            }
-            _ => {}
-        }
-        let plan = match self.rows.get(over)? {
-            Row::Session(s) if s == session => here(visible.first().copied(), over),
-            Row::Window(s, t) if s == session => {
-                let to = visible.iter().position(|w| w == t)?;
-                if to > from {
-                    here(visible.get(to + 1).copied(), self.line_below(over))
-                } else if to < from {
-                    here(Some(t.as_str()), over.checked_sub(1)?)
-                } else {
-                    return None;
-                }
-            }
-            _ => return None,
-        };
-        // Landing where it already is.
-        let next = visible.get(from + 1).map(|s| s.to_string());
-        if plan.anchor.as_deref() == Some(window) || plan.anchor == next {
+        let Row::Window(_, target) = self.rows.get(over)? else { return None };
+        let listed: Vec<&str> = self
+            .rows
+            .iter()
+            .zip(&self.row_hosts)
+            .filter_map(|(r, h)| match r {
+                Row::Window(_, w) if *h == self.h.name => Some(w.as_str()),
+                _ => None,
+            })
+            .collect();
+        let from = listed.iter().position(|w| *w == window)?;
+        let to = listed.iter().position(|w| w == target)?;
+        if to == from {
             return None;
         }
-        Some(plan)
+        let after = to > from;
+        let line_row = if after { self.line_below(over) } else { over.checked_sub(1)? };
+        Some(DropPlan { target: target.clone(), after, line_row })
     }
 
     // MARK: a window's entry

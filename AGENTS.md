@@ -160,7 +160,15 @@ tag, Untagged — and lists only the windows they let through, by the
 owner's rule in `tui/src/tag_filter.rs` (All clears the rest, several
 tags show the union, the last tag off is All again). Which chips are lit
 is the client's own state, like a folded session; each window's entry is
-drawn exactly as without them.
+drawn exactly as without them. The TUI's rail has no sessions at all
+(the owner's rule, 2026-12-08): every window of a host is in one list
+whichever tmux session holds it, in an order that is the TUI's own
+(`HostState::order`) — dragging reorders that list and sends tmux
+nothing, so tmux's sessions and indexes stay whatever the person made
+them. A window made from the rail goes into the current window's
+session and carries the lit tags, so it lands in the list being looked
+at. This is the one place the "tmux owns everything" rule gives way, on
+the owner's word.
 
 **A window's name is its pane's title, by one rule on every client.** The
 rail does not show the tmux window name (the owner's rule, 2026-12-04): the

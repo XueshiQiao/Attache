@@ -104,6 +104,8 @@ pub struct Carried {
     pub rail_width: Option<u16>,
     pub rail_look: Option<u8>,
     pub tag_filter: HashMap<String, crate::tag_filter::TagFilter>,
+    /// The rail's order of windows per host, kept in order.
+    pub order: HashMap<String, Vec<String>>,
 }
 
 /// A host's name as one word of the carried text: its bytes in hex, so a
@@ -131,6 +133,11 @@ impl Carried {
                 v.sort();
                 out += &format!("{key} {} {}\n", hex(host), v.join(" "));
             }
+        }
+        let mut hosts: Vec<&String> = self.order.keys().collect();
+        hosts.sort();
+        for host in hosts {
+            out += &format!("order {} {}\n", hex(host), self.order[host].join(" "));
         }
         let mut hosts: Vec<&String> = self.tag_filter.keys().collect();
         hosts.sort();
@@ -190,7 +197,8 @@ impl Carried {
                 },
                 None => String::new(),
             };
-            let set = || words.filter(|s| id(s)).map(str::to_string).collect::<HashSet<_>>();
+            let listed: Vec<String> = words.filter(|s| id(s)).map(str::to_string).collect();
+            let set = || listed.iter().cloned().collect::<HashSet<_>>();
             match key {
                 "hidden" => {
                     c.hidden.insert(host, set());
@@ -201,6 +209,10 @@ impl Carried {
                 "terminal" => {
                     c.terminal.insert(host, set());
                 }
+                "order" => {
+                    c.order.insert(host, listed.clone());
+                }
+
                 _ => {}
             }
         }
@@ -258,6 +270,7 @@ mod tests {
                 ("my mini".to_string(), crate::tag_filter::TagFilter::Untagged),
             ]
             .into(),
+            order: [("local".to_string(), vec!["@12".to_string(), "@3".to_string(), "@40".to_string()])].into(),
         };
         assert_eq!(Carried::decode(&c.encode()), c);
         let hostile = Carried::decode("hidden 6d696e69 @1 x;rm @2' @ $\ncollapsed $1\nrail_width wide\n");
