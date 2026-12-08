@@ -23,10 +23,11 @@ of the server it would show, it refuses (it would draw itself inside itself).
 ## Using it
 
 The screen is three columns: the rail (sessions, their windows, the usage
-block, a footer), tmux, and — when opened — a tool on the right, one of
-three chosen by the tabs in its header: Git (lazygit), PRs and Issues (the
-pull requests and issues, on GitHub, of the repository the current
-window's folder is in). Each divider can be dragged.
+block, a footer), tmux, and — when opened — a tool on the right, chosen by
+the tabs in its header: Git (lazygit), PRs and Issues (the pull requests
+and issues, on GitHub, of the repository the current window's folder is
+in), and any terminal program added with Add Tool… (htop, macmon, yazi…;
+see "Your own tools" below). Each divider can be dragged.
 
 Each tmux session is a heading drawn as a band across the rail (the current
 session's a step lighter), with how many windows it shows and how many of
@@ -70,10 +71,11 @@ always two lines, the picture's height.
 | a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Open in Finder, Copy Path, Save as Project…, New Window, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
 | a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸, New Project…, New Session… |
 | an agent's line inside a window | (a window split into panes with an agent in more than one) click makes that pane tmux's active one, and the chat page shows its conversation; double-click renames that agent; right-click: the window's menu, its Rename for that agent |
-| anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, the Git tool, Keyboard Commands… |
+| anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, Tools ▸, Add Host…, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
 | "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
-| " Git ", " PRs ", " Issues " at the top | opens that tool on the current window's folder, or closes it when it is the one up |
+| " Git ", " PRs ", " Issues " … at the top | opens that tool, or closes it when it is the one up; when they do not all fit, the last button is " ⋯ ", the Tools menu |
+| " ⋯ " in the tool's header | the Tools menu: every tool, grouped by what it follows, and Add Tool… |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
 
 A window split into panes can run an agent in each. When more than one pane
@@ -103,6 +105,7 @@ one are gone the children go too, and the entry is that agent's again.
 | `t` | the current window's chat page / its terminal |
 | `g` | open or close the Git tool |
 | `P` / `i` | open or close the pull requests / the issues of the window's repository |
+| `T` | the Tools menu: every tool, and Add Tool… |
 | `Tab` (or `o`) | move the keyboard between tmux and the tool |
 | `b` | hide / show the rail (tmux gets the width) |
 | `q` | quit attache-tui; tmux and everything in it keep running |
@@ -143,6 +146,26 @@ Git tool runs
 `git_tool_command` from `~/.config/attache-tui.toml` when set, else
 lazygit — as this program's child, not a tmux window.
 
+### Your own tools
+
+Any terminal program can be a tool on the right (Ctrl-] T, then Add
+Tool…). Each one follows something, and that decides when it gets a new
+copy and which machine runs it:
+
+| follows | a new copy when | runs on |
+|---|---|---|
+| the window's folder (`folder`) | the current window's folder changes | the current window's host |
+| the window's host (`host`) | the current window is on another host | the current window's host |
+| nothing (`local`) | never | this machine |
+
+A tool out of sight — another tab, the side closed, another folder — is
+paused (SIGSTOP), not ended, and shown again exactly where it was; a
+folder tool keeps its copies for the last three folders. A program that
+quits leaves its last screen, and Enter runs it again. Add Tool… takes a
+name and writes the program's full path, found on this machine and on
+every connected host; a host that had no path then says so in the tool's
+place, and a click looks it up there. `docs/tui-tools.md` has the design.
+
 ## Settings
 
 `~/.config/attache-tui.toml` holds the TUI's settings. A missing file uses
@@ -155,6 +178,15 @@ sidebar_shows_agent_text = true   # what the agent is doing, at its right
 git_tool_command = "lazygit"      # the Git tool
 tmux_socket = ""                  # this machine's server: a -L name, or a path for -S
 local_label = ""                  # the rail's heading for this machine, instead of "This machine"
+
+[[tool]]                          # a program of your own on the right (Add Tool… writes these)
+name = "htop"
+program = "/opt/homebrew/bin/htop"  # a full path, always: a bare name is refused
+args = ["-d", "20"]
+scope = "host"                    # "folder" (the default), "host" or "local"
+keep_running = false              # true: left running when out of sight instead of paused
+[tool.program_on]                 # its full path on each other host
+mini = "/usr/bin/htop"
 
 [[host]]                          # another machine, reached over ssh
 name = "mini"
@@ -340,7 +372,7 @@ Not there yet: attaching files.
 | `agents.rs` | attache-cli's agent rows, screen readings and `input` rules |
 | `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
 | `overlay.rs` | context menus with submenus, dialogs with text fields, tooltips |
-| `sidebar.rs` | the tool on the right: its tabs, and Git (lazygit in an emulator of its own) |
+| `sidebar.rs` | the tool on the right: its tabs, Git and your own tools (each in an emulator of its own), paused copies, Add Tool… |
 | `github.rs` | the PRs and Issues tabs: attache-cli's rows as a list, one of them opened as a page |
 | `host.rs` | attache-cli: tags, projects, `usage --watch` |
 | `aiusage.rs` | the TUI's own share of refreshing usage, through AIUsageKit's Rust crate |

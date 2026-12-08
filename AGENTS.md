@@ -834,6 +834,24 @@ and run `cli/build-all.sh` first; run it after touching the rail's rows,
 (cd tui && cargo build --release) && Tools/TuiRestoreCheck/run.sh
 ```
 
+**The TUI's own tools have one, and it watches the processes, not the
+screen.** `Tools/TuiToolsCheck/run.sh` runs the TUI against a `-L` server
+with a scratch HOME and a stand-in tool that prints its pid and folder.
+It holds that a tool on this machine is the same process after a window
+change, that a tool out of sight is stopped (`ps` state `T`) and the same
+process when shown again, that a folder tool keeps one copy per folder,
+that a program that quits says so and Enter starts a new one, that Add
+Tool… writes the full path, and that quitting ends every copy — each of
+them hearing its SIGHUP, which a paused one only does if it is continued
+first. Mutation, measured 2026-12-08: dropping that SIGCONT fails 2 cases
+and leaves a stopped process behind. `TuiRemoteCheck` covers the same
+tools on a host: the path looked up there on a click, and that host's
+copy paused, not restarted. Run after touching `tui/src/sidebar.rs`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiToolsCheck/run.sh
+```
+
 **The embedded Tailscale node has one, and it runs the app's own files against
 a tailnet that exists only on this Mac.** `Tools/TailscaleCheck/run.sh`
 compiles `EmbeddedTailscale` and `TailscaleBridge` as they ship, with

@@ -447,7 +447,7 @@ impl App {
         let right = rail.right();
         let fg = self.rgb(t.fg);
         self.draw_brand(buf, rail, y);
-        let buttons = tool_buttons(rail);
+        let buttons = tool_buttons(rail, &self.rail_tools());
         if look == 3 {
             // One segmented control behind the three buttons.
             if let (Some(first), Some(last)) = (buttons.first(), buttons.last()) {
@@ -464,7 +464,7 @@ impl App {
             }
         }
         for (mut bx, tool, label) in buttons {
-            let up = self.side_open && self.side.tool == tool;
+            let up = self.tool_button_up(tool.as_ref());
             let w = label.width() as u16;
             let style = match (look, up) {
                 (1, true) => {

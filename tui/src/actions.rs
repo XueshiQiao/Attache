@@ -6,8 +6,15 @@ use ratatui::style::Color;
 
 use crate::host::{self, Request};
 use crate::overlay::{Choice, Dialog, Field, MenuItem};
-use crate::sidebar::Tool;
+use crate::settings::Scope;
 use crate::{Action, App, MenuFor, Overlay, Purpose, tmux};
+
+/// Add Tool…'s choice of what a tool follows, as the dialog words it.
+const TOOL_SCOPES: [(Scope, &str); 3] = [
+    (Scope::Folder, "the window's folder"),
+    (Scope::Host, "the window's host"),
+    (Scope::Local, "nothing: always this machine"),
+];
 
 /// For the one place real text goes to tmux — a name. Control characters
 /// are dropped (a newline would split the command line); a single quote
@@ -31,6 +38,7 @@ impl App {
                 ]
             }
             MenuFor::Rail => self.rail_menu(),
+            MenuFor::Tools => self.tools_menu(),
             MenuFor::Chat { session, window, pane, selected, message } => {
                 let mut items = Vec::new();
                 if *selected {
@@ -251,10 +259,7 @@ impl App {
             hidden.hint = Some(self.h.hidden.len().to_string());
         }
         items.push(hidden);
-        for (tool, name) in [(Tool::Git, "Git Tool"), (Tool::Prs, "Pull Requests"), (Tool::Issues, "Issues")] {
-            let up = self.side_open && self.side.tool == tool;
-            items.push(MenuItem::action(format!("{} {name}", if up { "Close" } else { "Open" }), Action::ShowTool(tool)));
-        }
+        items.push(MenuItem::submenu("Tools", self.tools_menu()));
         items.push(MenuItem::separator());
         items.push(MenuItem::action("Add Host…", Action::AddHost));
         items.push(MenuItem::action("Keyboard Commands…", Action::ShowKeys));
@@ -493,6 +498,24 @@ impl App {
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
+            Action::AddTool => {
+                let mut d = Dialog::new("Add a tool", Purpose::AddTool);
+                d.message = vec![
+                    "Any terminal program, shown on the right like Git: macmon, htop, btop, yazi…".into(),
+                    "Type its name; its full path is found on this machine and on every connected host,".into(),
+                    "and a [[tool]] block is added to ~/.config/attache-tui.toml.".into(),
+                ];
+                d.fields.push(Field::new("Name", ""));
+                d.fields.push(Field::new("Command (a name or a full path, then arguments)", ""));
+                d.choice = Some(Choice {
+                    label: "Follows".into(),
+                    names: TOOL_SCOPES.iter().map(|(_, n)| n.to_string()).collect(),
+                    selected: 0,
+                    colors: Vec::new(),
+                });
+                d.confirm = "Add".into();
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
             Action::AddHost => {
                 let mut d = Dialog::new("Add a host", Purpose::AddHost);
                 d.message = vec![
@@ -567,6 +590,15 @@ impl App {
             }
             Purpose::DeleteTag { tag } => self.cli_run(vec!["tag", "remove", &tag], Request::TagRemove),
             Purpose::RenameHost { name: host } => self.rename_host(&host, name.trim()),
+            Purpose::AddTool => {
+                let chosen = dialog.chosen().unwrap_or("").to_string();
+                let scope = TOOL_SCOPES.iter().find(|(_, n)| *n == chosen).map(|(s, _)| *s).unwrap_or(Scope::Folder);
+                let command = dialog.field(1).to_string();
+                if let Err(why) = self.add_tool(&name, &command, scope) {
+                    dialog.error = Some(why);
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                }
+            }
             Purpose::AddHost => {
                 let destination = dialog.field(1).trim().to_string();
                 if let Err(why) = self.add_host(name.trim(), &destination) {

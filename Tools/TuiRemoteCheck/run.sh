@@ -126,6 +126,15 @@ ssh = "t"
 ssh_config = "$RUN/ssh_config"
 tmux_socket = "$REMOTE"
 
+# A tool that follows the host: its path on this machine only, so on
+# testhost it has to be looked up. It says which side it runs on, and its
+# pid, and then waits.
+[[tool]]
+name = "Echo"
+program = "/bin/sh"
+args = ["-c", "[ -n \"\$SSH_CONNECTION\" ] && w=remote || w=local; echo tool-\$\$-\$w; exec cat"]
+scope = "host"
+
 [[host]]
 name = "deadhost"
 ssh = "dead"
@@ -218,6 +227,28 @@ prefix n
 [ "$(remote list-windows -a | wc -l | tr -d ' ')" = 4 ] && [ "$(screen | grep -c " zsh")" = $((shells_before + 1)) ] && pass "a window made on a host not in front is listed" || fail "a window made on a host not in front is listed"
 prefix p
 [ "$(clients | awk '$1==0{print $2}')" = "北京:1" ] && [ "$(local_clients)" = "1 here:0" ] && pass "and Ctrl-] p comes back" || fail "and Ctrl-] p comes back (remote: $(clients | tr '\n' ' '))"
+
+# A tool that follows the host, with no path on testhost yet: the tool's
+# place says so, a click looks it up there and writes it, and it runs on
+# testhost. This machine gets a copy of its own; going back shows
+# testhost's again, paused meanwhile, not a new one.
+prefix T
+click 0 "$(screen | grep -m1 'Open Echo' | python3 -c 'import sys;l=sys.stdin.read();print(l.index("Open Echo")+2)')" "$(row_of 'Open Echo')"
+for _ in $(seq 1 10); do screen | grep -q "no full path on" && break; sleep 0.5; done
+screen | grep -q "Echo has no full path on testhost" && pass "a host tool with no path there says so" || fail "a host tool with no path there says so"
+click 0 120 "$(row_of 'no full path on')"
+for _ in $(seq 1 20); do screen | grep -q "tool-[0-9]*-remote" && break; sleep 0.5; done
+grep -q '^testhost = "/bin/sh"$' "$RUN/home/.config/attache-tui.toml" && pass "a click looked it up there and wrote its full path" || fail "a click looked it up there and wrote its full path"
+far=$(screen | grep -o "tool-[0-9]*-remote" | head -1)
+[ -n "$far" ] && pass "and it runs on testhost" || fail "and it runs on testhost"
+prefix n
+for _ in $(seq 1 10); do screen | grep -q "tool-[0-9]*-local" && break; sleep 0.5; done
+screen | grep -q "tool-[0-9]*-local" && pass "this machine's window gets this machine's copy" || fail "this machine's window gets this machine's copy"
+prefix p
+for _ in $(seq 1 10); do screen | grep -q "tool-[0-9]*-remote" && break; sleep 0.5; done
+[ -n "$far" ] && [ "$(screen | grep -o "tool-[0-9]*-remote" | head -1)" = "$far" ] && pass "back on testhost, its copy is shown again" || fail "back on testhost, its copy is shown again"
+prefix T
+click 0 "$(screen | grep -m1 'Close Echo' | python3 -c 'import sys;l=sys.stdin.read();print(l.index("Close Echo")+2)')" "$(row_of 'Close Echo')"
 
 # Clicking a host's heading folds its windows away under it; a restart
 # keeps it folded, and a second click brings them back.

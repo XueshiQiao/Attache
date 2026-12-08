@@ -536,8 +536,10 @@ impl Dialog {
             let arrows = if focused { Style::new().add_modifier(Modifier::REVERSED) } else { Style::new() };
             put(buf, &mut x, r.y, r.right(), "‹", arrows);
             put(buf, &mut x, r.y, r.right(), " ", Style::new());
-            let color = choice.colors.get(choice.selected).copied().unwrap_or(Color::Reset);
-            put(buf, &mut x, r.y, r.right(), "● ", Style::new().fg(color));
+            // A dot only for a choice of colours.
+            if let Some(color) = choice.colors.get(choice.selected).copied() {
+                put(buf, &mut x, r.y, r.right(), "● ", Style::new().fg(color));
+            }
             put(buf, &mut x, r.y, r.right(), &choice.names[choice.selected], Style::new());
             put(buf, &mut x, r.y, r.right(), " ", Style::new());
             put(buf, &mut x, r.y, r.right(), "›", arrows);
@@ -669,6 +671,7 @@ pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
     ("g", "Git tool on the right", KeyCode::Char('g')),
     ("P", "pull requests on the right", KeyCode::Char('P')),
     ("i", "issues on the right", KeyCode::Char('i')),
+    ("T", "every tool, and Add Tool…", KeyCode::Char('T')),
     ("Tab", "keyboard to tmux / the tool", KeyCode::Tab),
     ("b", "hide / show the rail", KeyCode::Char('b')),
     ("L", "next rail style (design study)", KeyCode::Char('L')),

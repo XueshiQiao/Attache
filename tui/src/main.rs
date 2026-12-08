@@ -130,6 +130,7 @@ pub enum Action {
     NewSession,
     ShowHidden,
     ShowTool(sidebar::Tool),
+    AddTool,
     ShowKeys,
     AddHost,
     /// What the rail calls a host, kept in the settings file.
@@ -167,6 +168,7 @@ pub enum Purpose {
     NewSession,
     AddHost,
     RenameHost { name: String },
+    AddTool,
 }
 
 #[derive(Clone)]
@@ -183,6 +185,8 @@ pub enum MenuFor {
     Pane { session: String, window: String, col: u16, row: u16 },
     /// A right-click anywhere else on the rail: making things.
     Rail,
+    /// Every tool, from a `⋯` or Ctrl-] T.
+    Tools,
     /// A right-click on the chat page: copying, then the window's menu.
     Chat { session: String, window: String, pane: String, selected: bool, message: Option<String> },
 }
@@ -809,7 +813,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         rail_width: 34,
         side_open: false,
         side_width,
-        side: sidebar::Sidebar::default(),
+        side: sidebar::Sidebar::with_tools(settings.tools.clone()),
         github: github::GitHub::default(),
         chat: chat::Chat::default(),
         dash: dashboard::Dash::default(),
@@ -944,7 +948,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     });
 
     drop(app.h.control.take());
-    app.side.term = None;
+    app.side.end_all();
     let mut out = Vec::new();
     app.chat.images.clear(&mut out);
     let _ = std::io::stdout().write_all(&out);
@@ -1143,6 +1147,7 @@ impl App {
                     self.on_term(Focus::Tmux, event);
                 } else if self.side.term.as_ref().is_some_and(|t| t.generation == generation) {
                     self.on_term(Focus::Side, event);
+                } else if self.parked_term_event(generation, &event) {
                 } else if self.signin.as_ref().is_some_and(|(_, parked)| parked.generation == generation)
                     && matches!(event, TermEvent::ChildExit(_) | TermEvent::Exit)
                 {
@@ -1819,8 +1824,11 @@ impl App {
         }
         // The GitHub tabs are this program's own drawing: their keys are
         // read here, not written to a terminal.
-        if self.focus == Focus::Side && self.side_open && self.side.tool != sidebar::Tool::Git {
+        if self.focus == Focus::Side && self.side_open && self.side.tool.is_github() {
             return self.github_key(&key);
+        }
+        if self.focus == Focus::Side && self.side_open && self.side_key_when_stopped(&key) {
+            return;
         }
         let which = self.focus;
         if let Some(t) = self.term_mut(which) {
@@ -1874,6 +1882,15 @@ impl App {
             KeyCode::Char('g') => self.show_tool(sidebar::Tool::Git),
             KeyCode::Char('P') => self.show_tool(sidebar::Tool::Prs),
             KeyCode::Char('i') => self.show_tool(sidebar::Tool::Issues),
+            KeyCode::Char('T') => {
+                // Under the side's ⋯ when the side is open, else under the
+                // rail's title.
+                let at = match self.layout().side {
+                    Some(side) => Position { x: side.right().saturating_sub(24), y: side.y + 1 },
+                    None => Position { x: 2, y: 1 },
+                };
+                self.open_tools_menu(at);
+            }
             KeyCode::Char('t') => match self.current_window().map(|w| w.id.clone()) {
                 Some(w) if self.window_agent(&w).is_some_and(|a| a.is_followed()) => self.toggle_chat(&w),
                 _ => self.status = Some(("No agent conversation in this window".into(), false)),

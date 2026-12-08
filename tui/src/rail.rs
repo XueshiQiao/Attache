@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::model::Window;
 use crate::chat::images::Placement;
 use crate::overlay::{Menu, put};
-use crate::sidebar::{TOOLS, Tool};
+use crate::sidebar::Tool;
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
 
 #[path = "rail_look.rs"]
@@ -28,6 +28,7 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 x        kill this window (asks)     m     this window's menu\n\
     \x20 g        the Git tool on the right   Tab   move the keyboard between tmux and the tool\n\
     \x20 P        pull requests on the right  i     issues on the right (the folder's GitHub repository)\n\
+    \x20 T        every tool on the right, and Add Tool… (your own programs: htop, macmon, …)\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
     \x20 t        this window's chat / its terminal  L  next rail style (design study)\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
@@ -47,20 +48,27 @@ const BRAND_PNG: &[u8] = include_bytes!("../assets/attache-bag.png");
 
 /// The tools' buttons on the title row: where each starts, right-aligned,
 /// as many as fit beside the name (Git first, so a narrow rail keeps the
-/// button it always had).
-fn tool_buttons(rail: Rect) -> Vec<(u16, Tool, String)> {
+/// button it always had). When some do not fit, the last button is `⋯`
+/// (`None`), which opens the tools menu.
+fn tool_buttons(rail: Rect, tools: &[Tool]) -> Vec<(u16, Option<Tool>, String)> {
     let room = rail.width.saturating_sub(TITLE_END + 1);
-    let mut fitting = Vec::new();
-    let mut used = 0;
-    for (tool, name) in TOOLS {
-        let label = format!(" {name} ");
-        let width = label.width() as u16;
-        if used + width > room {
-            break;
-        }
-        used += width;
-        fitting.push((tool, label));
+    let labels: Vec<String> = tools.iter().map(|t| format!(" {} ", t.label())).collect();
+    let widths: Vec<u16> = labels.iter().map(|l| l.width() as u16).collect();
+    let all = crate::sidebar::fit(&widths, room, None);
+    let mut fitting: Vec<(Option<Tool>, String)> = if all.len() == tools.len() {
+        all.into_iter().map(|i| (Some(tools[i].clone()), labels[i].clone())).collect()
+    } else {
+        let more = " ⋯ ".to_string();
+        let some = crate::sidebar::fit(&widths, room.saturating_sub(more.width() as u16), None);
+        let mut out: Vec<_> = some.into_iter().map(|i| (Some(tools[i].clone()), labels[i].clone())).collect();
+        out.push((None, more));
+        out
+    };
+    let used: u16 = fitting.iter().map(|(_, l)| l.width() as u16).sum();
+    if used > room {
+        fitting.clear();
     }
+    let used: u16 = fitting.iter().map(|(_, l)| l.width() as u16).sum();
     let mut x = rail.right().saturating_sub(used + 1);
     fitting
         .into_iter()
@@ -129,6 +137,22 @@ struct BarColors {
 }
 
 impl App {
+    /// Every tool, for the title row's buttons.
+    pub(crate) fn rail_tools(&self) -> Vec<Tool> {
+        self.tool_list().into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Whether a title-row button is lit: its tool is up, or, for `⋯`, the
+    /// tool up is one without a button of its own.
+    pub(crate) fn tool_button_up(&self, tool: Option<&Tool>) -> bool {
+        self.side_open && tool.is_none_or(|t| *t == self.side.tool) && (tool.is_some() || !self.tool_has_button())
+    }
+
+    fn tool_has_button(&self) -> bool {
+        let Some(rail) = self.layout().rail else { return true };
+        tool_buttons(rail, &self.rail_tools()).iter().any(|(_, t, _)| t.as_ref() == Some(&self.side.tool))
+    }
+
     /// The rail's rows, in order, with nothing scrolled away.
     /// Every host's rows, and which host each belongs to. A heading per
     /// host only when there is more than one, so a rail of this machine
@@ -324,8 +348,8 @@ impl App {
             match row {
                 Row::Title => {
                     self.draw_brand(buf, rail, y);
-                    for (mut bx, tool, label) in tool_buttons(rail) {
-                        let style = if self.side_open && self.side.tool == tool {
+                    for (mut bx, tool, label) in tool_buttons(rail, &self.rail_tools()) {
+                        let style = if self.tool_button_up(tool.as_ref()) {
                             Style::new().add_modifier(Modifier::REVERSED)
                         } else {
                             Style::new().fg(DIM)
@@ -802,7 +826,7 @@ impl App {
         if layout.content.contains(at) && self.h.chat.shown.is_some() {
             return self.chat_tooltip(at);
         }
-        if layout.side.is_some_and(|s| s.contains(at)) && self.side.tool != Tool::Git {
+        if layout.side.is_some_and(|s| s.contains(at)) && self.side.tool.is_github() {
             return self.github_tooltip(at);
         }
         let Some(rail) = layout.rail.filter(|r| r.contains(at)) else { return Vec::new() };
@@ -1022,11 +1046,14 @@ impl App {
         self.last_click = if double { None } else { Some((clicked.clone(), Instant::now())) };
         match clicked {
             Row::Title => {
-                let hit = tool_buttons(rail)
+                let hit = tool_buttons(rail, &self.rail_tools())
                     .into_iter()
                     .find(|(x, _, label)| (*x..*x + label.width() as u16).contains(&(rail.x + column)));
-                if let Some((_, tool, _)) = hit {
-                    self.show_tool(tool);
+                if let Some((x, tool, _)) = hit {
+                    match tool {
+                        Some(tool) => self.show_tool(tool),
+                        None => self.open_tools_menu(Position { x, y: rail.y + 1 }),
+                    }
                 } else if column < TITLE_END {
                     // The title is the dashboard's button (the owner's
                     // choice, 2026-12-08, in place of a row of its own).

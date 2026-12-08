@@ -34,11 +34,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn of(tool: Tool) -> Option<Kind> {
+    pub fn of(tool: &Tool) -> Option<Kind> {
         match tool {
-            Tool::Git => None,
             Tool::Prs => Some(Kind::Prs),
             Tool::Issues => Some(Kind::Issues),
+            Tool::Git | Tool::Custom(_) => None,
         }
     }
     fn list_verb(self) -> &'static str {
@@ -608,7 +608,7 @@ fn fill(buf: &mut Buffer, x: u16, y: u16, right: u16, style: Style) {
 
 impl App {
     fn github_kind(&self) -> Option<Kind> {
-        Kind::of(self.side.tool)
+        Kind::of(&self.side.tool)
     }
 
     /// The folder to ask in for the current window.

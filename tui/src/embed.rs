@@ -141,6 +141,13 @@ impl Embedded {
         Ok(Embedded { term, pty, writer, wake_pending, pid, remote_pid, generation, cols, lines })
     }
 
+    /// A signal to the program's whole process group: `pty.rs` starts each
+    /// child with `setsid`, so its group is its pid, and the pid is still
+    /// its own until this is dropped (it is reaped only then).
+    pub fn signal_group(&self, signal: i32) {
+        unsafe { libc::killpg(self.pid as i32, signal) };
+    }
+
     /// Queued, never written here (`writer`).
     pub fn write(&mut self, bytes: Vec<u8>) {
         self.writer.send(bytes);

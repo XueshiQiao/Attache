@@ -31,6 +31,69 @@ pub struct HostConfig {
     pub label: Option<String>,
 }
 
+/// What a tool follows: when it needs a new copy, and which machine runs it
+/// (`docs/tui-tools.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// A new copy for each folder, on the current window's host.
+    Folder,
+    /// One copy per host, on the current window's host.
+    Host,
+    /// One copy, always on this machine.
+    Local,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 3] = [Scope::Folder, Scope::Host, Scope::Local];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Scope::Folder => "folder",
+            Scope::Host => "host",
+            Scope::Local => "local",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Scope> {
+        Scope::ALL.into_iter().find(|s| s.word() == word)
+    }
+}
+
+/// One `[[tool]]` block: a terminal program of the person's choosing on the
+/// right-hand side. Paths are full paths, always (the owner's rule,
+/// 2026-12-08): Add Tool… finds them, and a block that names a bare program
+/// is refused rather than looked up on every start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolConfig {
+    pub name: String,
+    /// The program on this machine (`program`), when it has one there.
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    pub scope: Scope,
+    /// Left running when out of sight instead of paused.
+    pub keep_running: bool,
+    /// The program on each other host, by the host's name (`program_on`):
+    /// the same tool is at a different path on a Linux box than on a Mac.
+    pub program_on: std::collections::BTreeMap<String, String>,
+}
+
+impl ToolConfig {
+    /// The full path on `host` ("local" for this machine).
+    pub fn program_for(&self, host: &str) -> Option<&str> {
+        if host == "local" { self.program.as_deref() } else { self.program_on.get(host).map(String::as_str) }
+    }
+
+    /// The program's own name, for looking it up on a host that has no
+    /// path yet.
+    pub fn program_name(&self) -> Option<String> {
+        let any = self.program.as_deref().or_else(|| self.program_on.values().next().map(String::as_str))?;
+        std::path::Path::new(any).file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+}
+
+/// The names the built-in tools already have.
+pub const BUILT_IN_TOOLS: [&str; 3] = ["Git", "PRs", "Issues"];
+
 #[derive(Debug)]
 pub struct Settings {
     pub rail_git: bool,
@@ -41,6 +104,7 @@ pub struct Settings {
     /// default one.
     pub local_server: Vec<String>,
     pub hosts: Vec<HostConfig>,
+    pub tools: Vec<ToolConfig>,
     /// What the rail's heading calls this machine instead of "This
     /// machine" (`local_label`).
     pub local_label: Option<String>,
@@ -58,6 +122,7 @@ impl Default for Settings {
             git_tool_command: None,
             local_server: Vec::new(),
             hosts: Vec::new(),
+            tools: Vec::new(),
             local_label: None,
             problems: Vec::new(),
         }
@@ -132,7 +197,170 @@ pub fn parse(text: &str) -> Settings {
         }
         Some(_) => out.problems.push("has a host that is not a [[host]] block".into()),
     }
+    match table.get("tool") {
+        None => {}
+        Some(toml::Value::Array(blocks)) => {
+            for block in blocks {
+                match block.as_table().ok_or_else(|| "has a tool that is not a [[tool]] block".to_string()).and_then(parse_tool) {
+                    Ok(tool) if out.tools.iter().any(|t| t.name.eq_ignore_ascii_case(&tool.name)) => {
+                        out.problems.push(format!("has two tools named \"{}\"; the second is left out", tool.name))
+                    }
+                    Ok(tool) => out.tools.push(tool),
+                    Err(why) => out.problems.push(why),
+                }
+            }
+        }
+        Some(_) => out.problems.push("has a tool that is not a [[tool]] block".into()),
+    }
     out
+}
+
+/// A full path, and nothing a shell or a terminal could read as more.
+fn full_path(value: &str) -> bool {
+    value.starts_with('/') && !value.chars().any(char::is_control)
+}
+
+fn parse_tool(block: &toml::Table) -> Result<ToolConfig, String> {
+    let name = match block.get("name") {
+        Some(toml::Value::String(s)) => s.trim().to_string(),
+        _ => return Err("has a tool with no name".into()),
+    };
+    if name.is_empty() {
+        return Err("has a tool with no name".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("has a tool with a control character in its name".into());
+    }
+    if BUILT_IN_TOOLS.iter().any(|b| b.eq_ignore_ascii_case(&name)) {
+        return Err(format!("has a tool named \"{name}\", which a built-in tool is called"));
+    }
+    let within = |why: &str| format!("has a tool \"{name}\" {why}");
+    let program = match block.get("program") {
+        None => None,
+        Some(toml::Value::String(s)) if full_path(s.trim()) => Some(s.trim().to_string()),
+        Some(_) => return Err(within("whose program is not a full path (it must start with /)")),
+    };
+    let args = match block.get("args") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => {
+            let mut args = Vec::new();
+            for item in items {
+                match item.as_str() {
+                    Some(a) if !a.chars().any(char::is_control) => args.push(a.to_string()),
+                    _ => return Err(within("with an argument that is not text, or has a control character in it")),
+                }
+            }
+            args
+        }
+        Some(_) => return Err(within("whose args is not a list")),
+    };
+    let scope = match block.get("scope") {
+        None => Scope::Folder,
+        Some(toml::Value::String(s)) => {
+            Scope::from_word(s.trim()).ok_or_else(|| within("whose scope is not \"folder\", \"host\" or \"local\""))?
+        }
+        Some(_) => return Err(within("whose scope is not text")),
+    };
+    let keep_running = match block.get("keep_running") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => return Err(within("whose keep_running is not true or false")),
+    };
+    let mut program_on = std::collections::BTreeMap::new();
+    match block.get("program_on") {
+        None => {}
+        Some(toml::Value::Table(hosts)) => {
+            for (host, path) in hosts {
+                match path.as_str().map(str::trim) {
+                    Some(p) if full_path(p) => {
+                        program_on.insert(host.clone(), p.to_string());
+                    }
+                    _ => return Err(within(&format!("whose program on {host} is not a full path"))),
+                }
+            }
+        }
+        Some(_) => return Err(within("whose program_on is not a table")),
+    }
+    if scope == Scope::Local && program.is_none() {
+        return Err(within("that runs on this machine but has no program"));
+    }
+    if program.is_none() && program_on.is_empty() {
+        return Err(within("with no program"));
+    }
+    Ok(ToolConfig { name, program, args, scope, keep_running, program_on })
+}
+
+/// Reads the settings file, applies `edit` to it, and writes it back with
+/// everything else, comments included, as it was. Off the main thread only.
+pub fn edit_file(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    let path = path().ok_or("There is no home folder.")?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+    };
+    let out = edit(&text)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, out).map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
+/// The file's text with `tool` added at the end as a `[[tool]]` block.
+pub fn with_tool(text: &str, tool: &ToolConfig) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e: toml_edit::TomlError| format!("The settings file could not be read: {}", e.message()))?;
+    let mut block = toml_edit::Table::new();
+    block.insert("name", toml_edit::value(tool.name.as_str()));
+    if let Some(program) = &tool.program {
+        block.insert("program", toml_edit::value(program.as_str()));
+    }
+    if !tool.args.is_empty() {
+        let args: toml_edit::Array = tool.args.iter().map(String::as_str).collect();
+        block.insert("args", toml_edit::value(args));
+    }
+    block.insert("scope", toml_edit::value(tool.scope.word()));
+    if tool.keep_running {
+        block.insert("keep_running", toml_edit::value(true));
+    }
+    if !tool.program_on.is_empty() {
+        let mut on = toml_edit::Table::new();
+        for (host, path) in &tool.program_on {
+            on.insert(host, toml_edit::value(path.as_str()));
+        }
+        block.insert("program_on", toml_edit::Item::Table(on));
+    }
+    match doc.get_mut("tool") {
+        None => {
+            let mut blocks = toml_edit::ArrayOfTables::new();
+            blocks.push(block);
+            doc.insert("tool", toml_edit::Item::ArrayOfTables(blocks));
+        }
+        Some(item) => item.as_array_of_tables_mut().ok_or("The settings file has a tool that is not a [[tool]] block.")?.push(block),
+    }
+    Ok(doc.to_string())
+}
+
+/// The file's text with the tool `name`'s full path on `host` written in:
+/// `program` for this machine ("local"), else `program_on.<host>`.
+pub fn with_tool_path(text: &str, name: &str, host: &str, path: &str) -> Result<String, String> {
+    if !full_path(path) {
+        return Err(format!("{path} is not a full path."));
+    }
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e: toml_edit::TomlError| format!("The settings file could not be read: {}", e.message()))?;
+    let block = doc
+        .get_mut("tool")
+        .and_then(|t| t.as_array_of_tables_mut())
+        .and_then(|blocks| blocks.iter_mut().find(|b| b.get("name").and_then(|n| n.as_str()).map(str::trim) == Some(name)))
+        .ok_or_else(|| format!("There is no [[tool]] block named {name}."))?;
+    if host == "local" {
+        block.insert("program", toml_edit::value(path));
+    } else {
+        let on = block.entry("program_on").or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        on.as_table_like_mut().ok_or("That tool's program_on is not a table.")?.insert(host, toml_edit::value(path));
+    }
+    Ok(doc.to_string())
 }
 
 fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
@@ -275,6 +503,85 @@ mod tests {
         assert_eq!(with_label("", "local", "Air").unwrap(), "local_label = \"Air\"\n");
         assert!(with_label(text, "nope", "x").is_err());
         assert!(with_label(text, "M1", "a\nb").is_err());
+    }
+
+    #[test]
+    fn tools_are_read_and_bad_blocks_are_named() {
+        let s = parse(
+            r#"
+            [[tool]]
+            name = "htop"
+            program = "/opt/homebrew/bin/htop"
+            args = ["-d", "20"]
+            scope = "host"
+            [tool.program_on]
+            seoul = "/usr/bin/htop"
+
+            [[tool]]
+            name = "Mac"
+            program = "/opt/homebrew/bin/macmon"
+            scope = "local"
+            keep_running = true
+
+            [[tool]]
+            name = "bare"
+            program = "htop"
+
+            [[tool]]
+            name = "git"
+            program = "/usr/bin/git"
+
+            [[tool]]
+            name = "nowhere"
+            scope = "local"
+            [tool.program_on]
+            seoul = "/usr/bin/x"
+
+            [[tool]]
+            name = "HTOP"
+            program = "/usr/bin/htop"
+            "#,
+        );
+        assert_eq!(s.tools.len(), 2, "{:?}", s.problems);
+        assert_eq!(s.tools[0].scope, Scope::Host);
+        assert_eq!(s.tools[0].args, vec!["-d", "20"]);
+        assert_eq!(s.tools[0].program_for("seoul"), Some("/usr/bin/htop"));
+        assert_eq!(s.tools[0].program_for("local"), Some("/opt/homebrew/bin/htop"));
+        assert_eq!(s.tools[0].program_for("mini"), None);
+        assert_eq!(s.tools[0].program_name().as_deref(), Some("htop"));
+        assert!(s.tools[1].keep_running && s.tools[1].scope == Scope::Local);
+        // A bare name, a built-in's name, a local tool with no local path,
+        // and a second "htop" in other letters.
+        assert_eq!(s.problems.len(), 4, "{:?}", s.problems);
+    }
+
+    #[test]
+    fn a_tool_is_added_and_a_path_written_and_nothing_else_moves() {
+        let text = "# mine\nsidebar_shows_git = false # note\n\n[[host]]\nname = \"seoul\"\nssh = \"seoul\"\n";
+        let tool = ToolConfig {
+            name: "htop".into(),
+            program: Some("/opt/homebrew/bin/htop".into()),
+            args: vec!["-d".into(), "20".into()],
+            scope: Scope::Host,
+            keep_running: false,
+            program_on: Default::default(),
+        };
+        let one = with_tool(text, &tool).unwrap();
+        assert!(one.starts_with(text), "{one}");
+        assert_eq!(parse(&one).tools, vec![tool.clone()]);
+        let two = with_tool_path(&one, "htop", "seoul", "/usr/bin/htop").unwrap();
+        assert!(two.starts_with(text), "{two}");
+        let read = parse(&two);
+        assert!(read.problems.is_empty(), "{:?}", read.problems);
+        assert_eq!(read.tools[0].program_for("seoul"), Some("/usr/bin/htop"));
+        assert_eq!(read.hosts.len(), 1);
+        // A host name that is not a bare key is quoted, and read back.
+        let three = with_tool_path(&two, "htop", "my box", "/bin/htop").unwrap();
+        assert_eq!(parse(&three).tools[0].program_for("my box"), Some("/bin/htop"));
+        assert!(with_tool_path(&two, "htop", "seoul", "htop").is_err());
+        assert!(with_tool_path(&two, "nope", "seoul", "/x").is_err());
+        let local = with_tool_path(&two, "htop", "local", "/usr/local/bin/htop").unwrap();
+        assert_eq!(parse(&local).tools[0].program.as_deref(), Some("/usr/local/bin/htop"));
     }
 
     #[test]

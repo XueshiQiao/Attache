@@ -334,17 +334,7 @@ impl App {
         self.cursor_style = None;
         // What the tool showed was the other host's.
         self.github = crate::github::GitHub::default();
-        if self.side_open {
-            match self.side.tool {
-                crate::sidebar::Tool::Git => {
-                    self.side.term = None;
-                    self.side.path = None;
-                    self.side.message = None;
-                }
-                _ => self.github_show(true),
-            }
-            self.follow_window();
-        }
+        self.tool_after_host_switch();
     }
 
     /// The front host's `tmux attach` ended with nothing left to show there:
