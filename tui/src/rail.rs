@@ -30,6 +30,7 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     \x20 P        pull requests on the right  i     issues on the right (the folder's GitHub repository)\n\
     \x20 b        hide / show the rail        q     quit (tmux and everything in it keep running)\n\
     \x20 t        this window's chat / its terminal  L  next rail style (design study)\n\
+    \x20 I        next default icon (design study)\n\
     \x20 Ctrl-]   a literal Ctrl-]\n\n\
     Mouse: click a window to open it, double-click to rename it, drag it to reorder\n\
     or into another session, right-click a window or a session for everything else.\n\
@@ -68,6 +69,20 @@ fn tool_buttons(rail: Rect) -> Vec<(u16, Tool, String)> {
             let at = x;
             x += label.width() as u16;
             (at, tool, label)
+        })
+        .collect()
+}
+
+/// DESIGN STUDY: the default icons' switch under the title — where each
+/// choice starts, its style and its label (`avatar.rs`).
+fn icon_study_buttons(rail: Rect) -> Vec<(u16, u8, &'static str)> {
+    let mut x = rail.x + 1 + "Icons ".width() as u16;
+    [(0, "Now"), (1, "A"), (2, "B")]
+        .into_iter()
+        .map(|(style, label)| {
+            let at = x;
+            x += label.width() as u16 + 3;
+            (at, style, label)
         })
         .collect()
 }
@@ -134,8 +149,8 @@ impl App {
     /// host only when there is more than one, so a rail of this machine
     /// alone looks as it always has.
     pub fn build_all_rows(&mut self) {
-        let mut rows = vec![Row::Title, Row::Blank];
-        let mut hosts = vec![self.front.clone(), self.front.clone()];
+        let mut rows = vec![Row::Title, Row::IconStudy, Row::Blank];
+        let mut hosts = vec![self.front.clone(), self.front.clone(), self.front.clone()];
         let names = self.host_names();
         let several = names.len() > 1;
         for name in names {
@@ -330,6 +345,7 @@ impl App {
                     }
                 }
                 Row::Blank => {}
+                Row::IconStudy => self.draw_icon_study(buf, rail, y),
                 Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) => self.draw_host_heading(buf, rail, y, name, 0),
                 Row::HostInfo(name) => self.draw_host_heading(buf, rail, y, name, 1),
@@ -1014,6 +1030,14 @@ impl App {
                     self.toggle_dashboard();
                 }
             }
+            Row::IconStudy => {
+                if let Some((_, style, _)) = icon_study_buttons(rail)
+                    .into_iter()
+                    .find(|(x, _, label)| (*x..*x + label.width() as u16 + 2).contains(&(rail.x + column)))
+                {
+                    self.set_icon_style(style);
+                }
+            }
             Row::Session(id) => {
                 if column < 3 {
                     if !self.h.collapsed.remove(&id) {
@@ -1290,6 +1314,15 @@ impl App {
                 let colour = chosen(icon).unwrap_or_else(|| picture_colour(&name));
                 self.letters(buf, x, y, right, line, &initials(&name), colour, icon.colour)
             }
+            // DESIGN STUDY: a candidate's picture, the letter (or, in no
+            // repository, a folder) drawn into it.
+            None if self.avatar_shown() => {
+                let letter = repo.and_then(|_| initials(&name).chars().next());
+                let key = crate::avatar::key(crate::avatar::style(), self.paint().dark, &name, letter, 4, 2);
+                put(buf, &mut cx, y, right, "    ", Style::reset());
+                self.add_rail_picture(Placement { key, x, y, cols: 4, rows: 1, from: line as u16, rows_total: 2, z: ICON_Z });
+                None
+            }
             None if repo.is_some() => self.letters(buf, x, y, right, line, &initials(&name), picture_colour(&name), None),
             None => {
                 let outline = if line == 0 { " ┌┐ " } else { " └┘ " };
@@ -1375,6 +1408,12 @@ impl App {
             if self.chat.images.ready(&p.key).is_some() {
                 continue;
             }
+            if p.key.starts_with(crate::avatar::PREFIX) {
+                if let Some(image) = crate::avatar::image(&p.key, 4 * cw, 2 * ch) {
+                    self.chat.images.made(p.key.clone(), image);
+                }
+                continue;
+            }
             if p.key.starts_with(crate::dashboard::DASH_PREFIX) {
                 self.make_dash_picture(&p.key, cw, ch);
                 continue;
@@ -1458,6 +1497,41 @@ impl App {
         }
         let brand = image::load_from_memory(BRAND_PNG).map(|i| (i.to_rgba8(), BRAND_PNG.to_vec())).map_err(|e| e.to_string());
         self.chat.images.arrived(BRAND_KEY.to_string(), brand);
+        // The design study's font, read off the main thread; the event
+        // that follows only asks for a frame, which draws with it.
+        let events = self.events.clone();
+        crate::avatar::warm(move || {
+            let _ = events.send(crate::AppEvent::Then(Box::new(|_: &mut App| {})));
+        });
+    }
+
+    /// DESIGN STUDY: "Icons  Now  A  B", the one in use lit.
+    pub(super) fn draw_icon_study(&self, buf: &mut Buffer, rail: Rect, y: u16) {
+        let right = rail.right();
+        let dim = Style::new().fg(self.paint().dim());
+        let mut x = rail.x + 1;
+        put(buf, &mut x, y, right, "Icons", dim);
+        let lit = match self.rail_highlight().0 {
+            Some((ink, accent)) => Style::new().fg(ink).bg(accent).add_modifier(Modifier::BOLD),
+            None => Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        };
+        for (mut bx, style, label) in icon_study_buttons(rail) {
+            let on = crate::avatar::style() == style;
+            put(buf, &mut bx, y, right, &format!(" {label} "), if on { lit } else { dim });
+        }
+    }
+
+    /// DESIGN STUDY: put the default icons' candidate `style` up, live.
+    pub fn set_icon_style(&mut self, style: u8) {
+        crate::avatar::set_style(style);
+        let name = crate::avatar::NAMES[crate::avatar::style() as usize];
+        self.status = Some((format!("Default icons: {name} · Ctrl-] I next"), false));
+    }
+
+    /// Whether a window with no icon chosen gets one of the design study's
+    /// pictures: a candidate is up, pictures can be shown, the font is in.
+    fn avatar_shown(&self) -> bool {
+        crate::avatar::style() != 0 && self.outer.graphics != crate::outer::Graphics::Blocks && crate::avatar::ready()
     }
 
     /// The title: the briefcase and the name, the dashboard's button. Where
