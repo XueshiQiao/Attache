@@ -607,11 +607,17 @@ impl App {
         // An order naming no window there is now is a tmux that restarted
         // under this program (new ids): the cards' order, carried across
         // by the restore, takes its place.
-        let stale = !self.h.order.is_empty() && !self.h.order.iter().any(|id| self.h.windows.iter().any(|w| &w.id == id));
+        // Until the windows are listed nothing can be said either way.
+        let listed = !self.h.windows.is_empty();
+        let stale = listed && !self.h.order.is_empty() && !self.h.order.iter().any(|id| self.h.windows.iter().any(|w| &w.id == id));
         if (!self.h.order_loaded || stale) && !r.waiting {
             self.h.order_loaded = true;
             if self.h.order.is_empty() || stale {
                 self.h.order = r.order.clone();
+            } else if listed && self.h.order != r.order {
+                // An order carried across this program's own restart that
+                // the cards do not have yet.
+                self.save_order();
             }
             let pending = r.cards.iter().filter(|c| c.here && c.resume_pending).count();
             if pending > 0 && self.status.is_none() {
@@ -626,6 +632,11 @@ impl App {
     /// tmux restarts and after this program quits.
     pub fn save_order(&mut self) {
         let ids: Vec<String> = self.ordered_windows().iter().map(|w| w.id.clone()).collect();
+        // No windows listed yet is not an order: written, it would take
+        // every window's number off the cards.
+        if ids.is_empty() {
+            return;
+        }
         let mut args = vec!["restore", "order"];
         args.extend(ids.iter().map(String::as_str));
         self.cli_run(args, Request::RestoreOrder);
