@@ -943,6 +943,7 @@ impl App {
                     if moved {
                         if let Some(plan) = over.and_then(|o| self.drop_plan(&session, &window, o)) {
                             self.reorder(&window, &plan.target, plan.after);
+                            self.save_order();
                         }
                     } else if start == row {
                         self.click_row(row, mouse.column - rail.x, rail);
@@ -964,6 +965,7 @@ impl App {
                     _ => MenuFor::Rail,
                 };
                 self.reload_projects();
+                self.reload_restore();
                 self.overlay = Some(Overlay::Menu(Menu::new(at), target, Some(at)));
             }
             MouseEventKind::ScrollUp => self.rail_scroll = self.rail_scroll.saturating_sub(1),

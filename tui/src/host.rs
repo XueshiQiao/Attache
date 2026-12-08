@@ -44,6 +44,14 @@ pub enum Request {
     GitHubList { kind: crate::github::Kind, serial: u64, append: bool },
     /// One pull request or issue, opened to read.
     GitHubOne { serial: u64 },
+    /// `restore`: the cards kept across a restart of tmux.
+    Restore,
+    /// `restore order`: the rail's order written onto the cards.
+    RestoreOrder,
+    /// `restore resume`: a card's conversation, in its pane.
+    RestoreResume,
+    /// `restore reopen`: a card no pane holds, as a new window there.
+    RestoreReopen { session: String },
 }
 
 /// Variables an agent sets in the processes it starts. `guard reveal`
@@ -241,6 +249,98 @@ fn text(map: &serde_json::Map<String, Value>, key: &str) -> String {
 /// The first line that is a JSON object with `key` in it.
 pub fn find(lines: &[String], key: &str) -> Option<serde_json::Map<String, Value>> {
     lines.iter().filter_map(|l| object(l)).find(|o| o.contains_key(key))
+}
+
+// MARK: restore
+
+/// One card of `attache-cli restore`: what the person needs to resume a
+/// conversation, or open a window again, after tmux restarted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RestoreCard {
+    pub id: String,
+    /// On a pane of the running tmux.
+    pub here: bool,
+    pub window: String,
+    /// Its conversation waits to be resumed in its pane.
+    pub resume_pending: bool,
+    /// On no pane: closed before the restart, or not brought back.
+    pub orphaned: bool,
+    pub reason: String,
+    pub name: String,
+    pub path: String,
+    pub kind: String,
+    pub conversation: String,
+}
+
+impl RestoreCard {
+    /// How a menu names it: the title the person gave it, else the agent
+    /// and the folder.
+    pub fn label(&self) -> String {
+        let folder = self.path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(&self.path).to_string();
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        match self.kind.as_str() {
+            "claude" => format!("Claude · {folder}"),
+            "agy" => format!("Antigravity · {folder}"),
+            "" => folder,
+            other => format!("{other} · {folder}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Restore {
+    /// The windows in the order a client last wrote, on this tmux's ids.
+    pub order: Vec<String>,
+    pub cards: Vec<RestoreCard>,
+    /// A restart whose restore has not been made yet: the order and the
+    /// cards are still the old server's.
+    pub waiting: bool,
+}
+
+pub fn parse_restore(lines: &[String]) -> Option<Restore> {
+    let o = find(lines, "cards")?;
+    let order = o
+        .get("order")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|w| crate::tmux::is_id(w, '@'))
+        .map(str::to_string)
+        .collect();
+    let cards: Vec<RestoreCard> = o
+        .get("cards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let c = c.as_object()?;
+            let id = text(c, "id");
+            if !is_safe_id(&id) {
+                return None;
+            }
+            let agent = c.get("agent").and_then(Value::as_object);
+            let a = |k: &str| agent.map(|a| text(a, k)).unwrap_or_default();
+            Some(RestoreCard {
+                id,
+                here: c.get("here").and_then(Value::as_bool) == Some(true),
+                window: text(c, "window"),
+                resume_pending: c.get("resume_pending").and_then(Value::as_bool) == Some(true),
+                orphaned: c.get("orphaned").is_some_and(|v| !v.is_null()),
+                reason: text(c, "orphan_reason"),
+                name: text(c, "name"),
+                path: text(c, "path"),
+                kind: a("kind"),
+                conversation: a("conversation"),
+            })
+        })
+        .collect();
+    let server = text(&o, "server");
+    let restored = text(&o, "restored");
+    let waiting = !server.is_empty() && restored != server && cards.iter().any(|c| !c.here && !c.orphaned);
+    Some(Restore { order, cards, waiting })
 }
 
 // MARK: tags
@@ -580,6 +680,25 @@ fn printable(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restore_cards_read_what_the_menus_need() {
+        let line = r#"{"server":"200-9","restored":"200-9","order":["@4","@2","x;rm"],"cards":[
+            {"id":"aa","here":true,"window":"@4","resume_pending":true,"agent":{"kind":"claude","conversation":"c1"},"path":"/w/alpha","name":"Alpha work"},
+            {"id":"bb","here":false,"orphaned":1765000000,"orphan_reason":"closed","agent":{"kind":"agy","conversation":"g1"},"path":"/w/bravo/"},
+            {"id":"bad id;","here":true}]}"#.replace('\n', "");
+        let r = parse_restore(&[line]).unwrap();
+        assert_eq!(r.order, vec!["@4".to_string(), "@2".to_string()]);
+        assert_eq!(r.cards.len(), 2, "a card with an id that is not plain is dropped");
+        assert!(r.cards[0].resume_pending && r.cards[0].here);
+        assert_eq!(r.cards[0].label(), "Alpha work");
+        assert!(r.cards[1].orphaned);
+        assert_eq!(r.cards[1].label(), "Antigravity · bravo");
+        assert!(!r.waiting);
+        // A restart not restored yet: a card of the old server on no pane.
+        let line = r#"{"server":"300-1","restored":"200-9","order":[],"cards":[{"id":"aa","here":false}]}"#;
+        assert!(parse_restore(&[line.to_string()]).unwrap().waiting);
+    }
+
     use super::*;
 
     #[test]

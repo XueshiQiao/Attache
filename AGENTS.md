@@ -165,7 +165,10 @@ drawn exactly as without them. The TUI's rail has no sessions at all
 whichever tmux session holds it, in an order that is the TUI's own
 (`HostState::order`) — dragging reorders that list and sends tmux
 nothing, so tmux's sessions and indexes stay whatever the person made
-them. A window made from the rail goes into the current window's
+them. The order is written onto attache-cli's cards (`restore order`,
+`rail_order`) after every drag and read back from them (`restore`'s
+`order`) when the TUI starts, so it survives the TUI quitting and tmux
+restarting. A window made from the rail goes into the current window's
 session and carries the lit tags, so it lands in the list being looked
 at. This is the one place the "tmux owns everything" rule gives way, on
 the owner's word.
@@ -239,7 +242,12 @@ server's `#{start_time}`, pairs line k with the k-th pane the new server
 made (resurrect rebuilds in the save's order; measured: 23 lines,
 `%1`…`%23`), checks folder and program, and only then puts the options
 back. Conversations are resumed only when asked (`restore resume`), into a
-pane whose agent has not had a turn. Clients still read and write the tmux
+pane whose agent has not had a turn; a card no pane holds any more (closed
+before the restart, or not brought back) can be opened again as a new
+window, its tags, title and conversation with it (`restore reopen`). The
+TUI offers both: "Resume Previous Conversation" on a window's menu, and on
+the rail's own menu "Resume Conversations From Before the Restart" and
+"Reopen From Before the Restart". Clients still read and write the tmux
 options; the cards are the copy that survives. Nothing is configured:
 resurrect's files are only read, no hook is installed. `cli/README.md` has
 the file format and every rule; `docs/restore-after-restart.html` walks
@@ -803,6 +811,27 @@ pane list in `host.rs`, or the recorder in `watch.rs`:
 
 ```sh
 (cd cli && cargo test --test step8_restore)
+```
+
+**The TUI's rail without sessions has one, and it drives the real TUI.**
+`Tools/TuiRestoreCheck/run.sh` runs the TUI in a pane of one `-L` server
+against another (`tmux_socket`), with a scratch HOME so the attache-cli it
+installs, the cards and the tags are throwaway, and windows that run
+`sleep`. It holds that the rail has no session headings; that the chips
+list Dev's windows, then Dev's and Daily's together, then all of them;
+that dragging an entry reorders the rail while tmux's own list stays
+exactly as it was; that the order lands on the cards and comes back after
+the TUI quits outright; that the rail's menu offers to resume and to
+reopen once a card waits for either, and reopening makes the window with
+its tag, title and folder; and that a window's menu offers its waiting
+conversation — checked on the menu and never clicked, since a real
+`claude` on PATH would start. Mutation, measured 2026-12-08: not reading
+the order back from the cards fails the "came back" case. Build the TUI
+and run `cli/build-all.sh` first; run it after touching the rail's rows,
+`tag_filter.rs`, the drag, or the restore menus:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiRestoreCheck/run.sh
 ```
 
 **The embedded Tailscale node has one, and it runs the app's own files against

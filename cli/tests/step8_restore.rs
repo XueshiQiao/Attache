@@ -283,6 +283,16 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
             std::thread::sleep(Duration::from_millis(100));
         }
 
+        // A client's order of windows, which is no order tmux has.
+        let win = |t: &str| a.t(&["display-message", "-p", "-t", t, "#{window_id}"]);
+        let mut args = vec!["restore".to_string(), "order".to_string()];
+        args.extend(["Ops:0", "Dev:3", "Dev:0", "Dev:1", "Dev:2", "Dev:4"].iter().map(|t| win(t)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!(a.cli(&refs)["ordered"], true);
+        wait_for("the order to be on the cards", 10, || {
+            fs::read_to_string(&cards_file).unwrap_or_default().matches("rail_order").count() == layout.len()
+        });
+
         // resurrect writes its save; the watch takes its snapshot once the
         // folder is quiet.
         let fmt = "pane\t#{session_name}\t#{window_index}\t#{window_active}\t:#{window_flags}\t#{pane_index}\t#{pane_title}\t:#{pane_current_path}\t#{pane_active}\t#{pane_current_command}\t#{pane_pid}";
@@ -379,6 +389,12 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     assert!(unmatched[0]["why"].as_str().unwrap().contains("closed"), "{report:#}");
     assert!(bravo["orphaned"].is_u64());
 
+    // The order came back with the windows, on the new server's ids, the
+    // closed window left out.
+    let win_b = |t: &str| b.t(&["display-message", "-p", "-t", t, "#{window_id}"]);
+    let want: Vec<String> = ["Ops:0", "Dev:2", "Dev:0", "Dev:1", "Dev:3"].iter().map(|t| win_b(t)).collect();
+    assert_eq!(status["order"], serde_json::json!(want), "{status:#}");
+
     // The fresh Claude resurrect started does not take the card's place.
     let alpha_card = card_with(&all, "c-alpha");
     assert_eq!(alpha_card["here"], true);
@@ -428,6 +444,26 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
 
     let r = b.cli(&["restore", "resume", "nosuchcard"]);
     assert_eq!(r["resumed"], false);
+
+    // The window closed after the rebuild opens again from its card: in
+    // its folder, with its tags, its conversation resumed.
+    let dev = b.t(&["display-message", "-p", "-t", "Dev", "#{session_id}"]);
+    let _ = fs::remove_file(home.join("args-g-bravo"));
+    let r = b.cli(&["restore", "reopen", bravo["id"].as_str().unwrap(), "--session", &dev]);
+    assert_eq!(r["reopened"], true, "{r}");
+    let window = r["window"].as_str().unwrap().to_owned();
+    assert_eq!(b.option(true, &window, "@attache_tags"), "t2,t3");
+    assert_eq!(b.t(&["display-message", "-p", "-t", &window, "#{session_name}|#{pane_current_path}"]), format!("Dev|{}", d("bravo")));
+    wait_for("agy to be resumed in the reopened window", 10, || {
+        fs::read_to_string(home.join("args-g-bravo")).is_ok_and(|a| a.trim() == "--conversation=g-bravo")
+    });
+    let v = b.cli(&["restore", "record"]);
+    let c = cards(&v);
+    let reopened = c.iter().find(|c| c["id"] == bravo["id"]).unwrap();
+    assert_eq!(reopened["here"], true, "{reopened}");
+    assert!(reopened["orphaned"].is_null(), "{reopened}");
+    let r = b.cli(&["restore", "reopen", bravo["id"].as_str().unwrap(), "--session", &dev]);
+    assert_eq!(r["reopened"], false, "a card on a pane is not opened twice: {r}");
 
     // A restore happens once per server: another look changes nothing.
     let again = b.cli(&["restore", "record"]);

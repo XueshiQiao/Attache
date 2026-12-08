@@ -65,6 +65,20 @@ impl App {
             items.push(MenuItem::action("Restore Title", Action::RestoreTitle { pane }));
         }
         items.push(tags);
+        // A conversation from before tmux restarted, waiting in this window.
+        let waiting: Vec<&host::RestoreCard> =
+            self.restore_cards().filter(|c| c.here && c.resume_pending && c.window == window).collect();
+        if !waiting.is_empty() {
+            items.push(MenuItem::separator());
+            for c in &waiting {
+                let label = if waiting.len() == 1 {
+                    "Resume Previous Conversation".to_string()
+                } else {
+                    format!("Resume Previous Conversation · {}", c.label())
+                };
+                items.push(MenuItem::action(label, Action::ResumeCard { card: c.id.clone() }));
+            }
+        }
         // The chat page and the terminal are two faces of one window with an
         // agent in it; this is the way between them besides Ctrl-] t.
         if self.window_agent(window).is_some_and(|a| a.is_followed()) {
@@ -218,6 +232,11 @@ impl App {
             None => items.push(MenuItem::action("New Session…", Action::NewSession)),
         }
         items.push(self.new_project_item());
+        let restore = self.restore_items(self.current_session().as_deref());
+        if !restore.is_empty() {
+            items.push(MenuItem::separator());
+            items.extend(restore);
+        }
         items.push(MenuItem::separator());
         let mut hidden = MenuItem::action("Show Hidden Windows", Action::ShowHidden);
         hidden.enabled = !self.h.hidden.is_empty();
@@ -364,6 +383,25 @@ impl App {
                 d.confirm = "Kill".into();
                 d.destructive = true;
                 self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
+            Action::ResumeCard { card } => {
+                if host::is_safe_id(&card) {
+                    self.cli_run(vec!["restore", "resume", &card], Request::RestoreResume);
+                }
+            }
+            Action::ResumeAll => {
+                // attache-cli refuses any pane whose agent has had a turn
+                // since, so this never replaces a conversation in use.
+                let cards: Vec<String> =
+                    self.restore_cards().filter(|c| c.here && c.resume_pending).map(|c| c.id.clone()).collect();
+                for card in cards.iter().filter(|c| host::is_safe_id(c)) {
+                    self.cli_run(vec!["restore", "resume", card], Request::RestoreResume);
+                }
+            }
+            Action::Reopen { card, session } => {
+                if host::is_safe_id(&card) && tmux::is_id(&session, '$') {
+                    self.cli_run(vec!["restore", "reopen", &card, "--session", &session], Request::RestoreReopen { session: session.clone() });
+                }
             }
             Action::NewWindow { session } => {
                 if tmux::is_id(&session, '$') {
@@ -558,6 +596,69 @@ impl App {
         }
     }
 
+    pub fn reload_restore(&mut self) {
+        self.cli_run(vec!["restore"], Request::Restore);
+    }
+
+    /// The cards, kept for the menus. The first read after a restore also
+    /// gives the rail its order back and says, once, what can be resumed.
+    fn on_restore(&mut self, result: Result<Vec<String>, String>) {
+        let Some(r) = result.ok().and_then(|lines| host::parse_restore(&lines)) else { return };
+        // An order naming no window there is now is a tmux that restarted
+        // under this program (new ids): the cards' order, carried across
+        // by the restore, takes its place.
+        let stale = !self.h.order.is_empty() && !self.h.order.iter().any(|id| self.h.windows.iter().any(|w| &w.id == id));
+        if (!self.h.order_loaded || stale) && !r.waiting {
+            self.h.order_loaded = true;
+            if self.h.order.is_empty() || stale {
+                self.h.order = r.order.clone();
+            }
+            let pending = r.cards.iter().filter(|c| c.here && c.resume_pending).count();
+            if pending > 0 && self.status.is_none() {
+                let what = if pending == 1 { "1 conversation".to_string() } else { format!("{pending} conversations") };
+                self.status = Some((format!("{what} from before tmux restarted can be resumed: right-click the rail"), false));
+            }
+        }
+        self.h.restore = Some(r);
+    }
+
+    /// The rail's order, onto attache-cli's cards, so it comes back after
+    /// tmux restarts and after this program quits.
+    pub fn save_order(&mut self) {
+        let ids: Vec<String> = self.ordered_windows().iter().map(|w| w.id.clone()).collect();
+        let mut args = vec!["restore", "order"];
+        args.extend(ids.iter().map(String::as_str));
+        self.cli_run(args, Request::RestoreOrder);
+    }
+
+    fn restore_cards(&self) -> impl Iterator<Item = &host::RestoreCard> {
+        self.h.restore.iter().flat_map(|r| r.cards.iter())
+    }
+
+    /// Resuming, and opening windows again, from the cards: on the rail's
+    /// own menu, since they are about the host rather than one window.
+    fn restore_items(&self, session: Option<&str>) -> Vec<MenuItem> {
+        let mut items = Vec::new();
+        let pending = self.restore_cards().filter(|c| c.here && c.resume_pending).count();
+        if pending > 0 {
+            let mut all = MenuItem::action("Resume Conversations From Before the Restart", Action::ResumeAll);
+            all.hint = Some(pending.to_string());
+            items.push(all);
+        }
+        let orphans: Vec<MenuItem> = self
+            .restore_cards()
+            .filter(|c| c.orphaned && !c.path.is_empty())
+            .map(|c| match session {
+                Some(s) => MenuItem::action(c.label(), Action::Reopen { card: c.id.clone(), session: s.to_string() }),
+                None => MenuItem::disabled(c.label()),
+            })
+            .collect();
+        if !orphans.is_empty() {
+            items.push(MenuItem::submenu("Reopen From Before the Restart", orphans));
+        }
+        items
+    }
+
     pub fn reload_tags(&mut self) {
         self.cli_run(vec!["tags"], Request::Tags);
     }
@@ -576,6 +677,11 @@ impl App {
             Request::Seen => return,
             Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
             Request::GitHubOne { serial } => return self.github_read(serial, result),
+            // An attache-cli from before `restore` answers with an error;
+            // that host simply has nothing to restore, and no word of it is
+            // put in the status line.
+            Request::Restore => return self.on_restore(result),
+            Request::RestoreOrder => return,
             other => other,
         };
         let lines = match result {
@@ -594,6 +700,24 @@ impl App {
                 }
             }
             Request::Projects => self.h.projects = host::parse_projects(&lines),
+            Request::RestoreResume => match host::refusal(&lines, "resumed") {
+                Some(why) => fail(self, why),
+                None => {
+                    self.status = Some(("Resumed the conversation from before the restart".into(), false));
+                    self.reload_restore();
+                }
+            },
+            Request::RestoreReopen { session } => match host::refusal(&lines, "reopened") {
+                Some(why) => fail(self, why),
+                None => {
+                    let window = host::find(&lines, "reopened")
+                        .and_then(|o| o.get("window").and_then(|w| w.as_str()).map(str::to_string))
+                        .filter(|w| tmux::is_id(w, '@'));
+                    self.select(&session, window.as_deref());
+                    self.h.refresh_wanted = true;
+                    self.reload_restore();
+                }
+            },
             // The subscription to `@attache_names_rev` reads the titles
             // again; this is for an attache-cli from before it set that.
             Request::Rename => match host::refusal(&lines, "renamed") {
@@ -686,7 +810,9 @@ impl App {
             | Request::Reveal(_)
             | Request::Seen
             | Request::GitHubList { .. }
-            | Request::GitHubOne { .. } => {}
+            | Request::GitHubOne { .. }
+            | Request::Restore
+            | Request::RestoreOrder => {}
         }
     }
 

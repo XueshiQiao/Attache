@@ -281,8 +281,12 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// `42s`, `5m`, `3h`, `2d`.
+/// `42s`, `5m`, `3h`, `2d`; empty when the time is not known — attache-cli
+/// gives agy's none while it works or waits, which arrives as 0.
 fn age(since: i64) -> String {
+    if since <= 0 {
+        return String::new();
+    }
     let s = (now() - since).max(0);
     match s {
         0..60 => format!("{s}s"),
@@ -293,7 +297,13 @@ fn age(since: i64) -> String {
 }
 
 fn ago(since: i64) -> String {
-    if now() - since < 45 { "just now".into() } else { format!("{} ago", age(since)) }
+    if since <= 0 {
+        String::new()
+    } else if now() - since < 45 {
+        "just now".into()
+    } else {
+        format!("{} ago", age(since))
+    }
 }
 
 fn lerp(a: Rgb, b: Rgb, t: f64) -> Rgb {
@@ -880,7 +890,8 @@ impl App {
         let side_x = right - side_w;
 
         let mut waiting: Vec<&Card> = all.iter().copied().filter(|c| c.agent.phase == Phase::NeedsYou).collect();
-        waiting.sort_by_key(|c| c.agent.since);
+        // Longest waiting first; one with no time (agy) after those.
+        waiting.sort_by_key(|c| if c.agent.since > 0 { c.agent.since } else { i64::MAX });
         let cols = (main_w / LANE_MIN).max(1);
         let lane_rows = (waiting.len() as u16).div_ceil(cols).min(2);
         let lane_h = if waiting.is_empty() { 0 } else { 1 + lane_rows * CARD_H + 1 };
@@ -1277,13 +1288,15 @@ impl App {
         let (when, when_ink, bold) = match a.phase {
             Phase::NeedsYou => {
                 let mark = if (frame / 2) % 2 == 0 { "!" } else { " " };
-                (format!("{mark} waiting {}", age(a.since)), pal.amber(), true)
+                let how_long = age(a.since);
+                let text = if how_long.is_empty() { format!("{mark} waiting") } else { format!("{mark} waiting {how_long}") };
+                (text, pal.amber(), true)
             }
             Phase::Working => {
                 let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(frame % 10) as usize];
-                (format!("{spin} {}", age(a.since)), pal.blue(), false)
+                (format!("{spin} {}", age(a.since)).trim_end().to_string(), pal.blue(), false)
             }
-            Phase::Done => (format!("✓ {}", ago(a.since)), pal.green(), false),
+            Phase::Done => (format!("✓ {}", ago(a.since)).trim_end().to_string(), pal.green(), false),
             Phase::Idle if a.unknown => (String::new(), pal.faint(), false),
             Phase::Idle => (age(a.since), pal.faint(), false),
         };
@@ -1527,6 +1540,13 @@ fn open_hit(c: &Card) -> Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_time_says_nothing() {
+        assert_eq!(age(0), "");
+        assert_eq!(ago(0), "");
+        assert_eq!(age(now() - 90), "1m");
+    }
 
     #[test]
     fn every_pose_of_the_crab_is_the_same_size() {

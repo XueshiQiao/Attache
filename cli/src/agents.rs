@@ -336,6 +336,14 @@ pub fn discover(host: &dyn Host, only: Option<&str>) -> Vec<Agent> {
         .collect()
 }
 
+/// How much later than the last look a turn has to end to count as one the
+/// person has not seen. agy's transcript is sometimes written a second
+/// after its screen goes idle — measured 2026-12-08: of 52 agy
+/// conversations with a seen time, 2 were written 1 s after it — and the
+/// person looking at the idle screen then saw that turn. No real turn is
+/// asked for and answered inside this.
+const SEEN_GRACE: u64 = 5;
+
 /// Done until looked at: an agent with nothing to do whose last turn ended
 /// after its conversation was last seen.
 fn settle_done(agent: &mut Agent) {
@@ -346,8 +354,9 @@ fn settle_done(agent: &mut Agent) {
     else {
         return;
     };
-    if ended > seen_at(agent.kind, conversation).unwrap_or(0) {
-        agent.state = State::Done;
+    match seen_at(agent.kind, conversation) {
+        Some(seen) if ended <= seen + SEEN_GRACE => {}
+        _ => agent.state = State::Done,
     }
 }
 
@@ -575,6 +584,68 @@ fn claude_ai_title_cached(transcript: &str) -> Option<String> {
     }
     seen.insert(transcript.to_owned(), (read, last.clone()));
     last
+}
+
+/// When Claude last replied in the main conversation (epoch seconds): the
+/// last `assistant` record's time, sub-agents' (`isSidechain`) and Claude
+/// Code's `<synthetic>` stand-ins left out. Read the way
+/// `claude_ai_title_cached` reads, only what was appended since the last
+/// ask; the first ask reads the last half megabyte and the whole file only
+/// when no reply is in it.
+fn claude_last_reply(transcript: &str) -> Option<u64> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    static SEEN: std::sync::Mutex<Option<HashMap<String, (u64, Option<u64>)>>> =
+        std::sync::Mutex::new(None);
+    const TAIL: u64 = 512 * 1024;
+    let mut guard = SEEN.lock().ok()?;
+    let seen = guard.get_or_insert_with(HashMap::new);
+    let len = fs::metadata(transcript).ok()?.len();
+    // `mid`: `from` may fall inside a line, whose piece is not a record.
+    let scan = |from: u64, mid: bool, mut last: Option<u64>| -> Option<(u64, Option<u64>)> {
+        let mut file = fs::File::open(transcript).ok()?;
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut read = from;
+        let mut first = mid && from > 0;
+        for line in std::io::BufReader::new(file).split(b'\n') {
+            let Ok(line) = line else { break };
+            read += line.len() as u64 + 1;
+            if read > len {
+                read -= line.len() as u64 + 1;
+                break;
+            }
+            if std::mem::take(&mut first) {
+                continue;
+            }
+            if let Some(at) = reply_time(&String::from_utf8_lossy(&line)) {
+                last = Some(at);
+            }
+        }
+        Some((read, last))
+    };
+    let (read, last) = match seen.get(transcript) {
+        // Shorter than last time: another file under the same name.
+        Some((at, last)) if *at <= len => scan(*at, false, *last)?,
+        _ => match scan(len.saturating_sub(TAIL), true, None)? {
+            (read, None) if len > TAIL => scan(0, false, None).unwrap_or((read, None)),
+            found => found,
+        },
+    };
+    seen.insert(transcript.to_owned(), (read, last));
+    last
+}
+
+fn reply_time(line: &str) -> Option<u64> {
+    if !line.contains("\"assistant\"") {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("assistant")
+        || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        || v.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+    {
+        return None;
+    }
+    crate::time::parse_iso(v.get("timestamp")?.as_str()?)
 }
 
 fn ai_title_of(line: &str) -> Option<String> {
@@ -864,10 +935,19 @@ impl Provider for Claude {
             (text("sessionId").filter(|s| safe_id(s)), agent.cwd.clone())
         {
             let transcript = claude_transcript(&cwd, &session);
-            // A session that has never had a turn has nothing to be Done with.
-            let has_turns = fs::metadata(&transcript).is_ok_and(|m| m.len() > 0);
-            if agent.state == State::Idle && has_turns {
-                agent.turn_ended = agent.since;
+            // When the last turn ended is the time of Claude's last reply,
+            // not `statusUpdatedAt`: Claude sets that when it starts, so a
+            // resumed conversation read as a turn just ended — Done for no
+            // turn at all, and idle since the start rather than since the
+            // reply (measured 2026-12-08: 5 of 7 idle sessions had it equal
+            // to their process's start, their last reply 1 to 18 days
+            // before). A session that never had a reply has nothing to be
+            // Done with.
+            if agent.state == State::Idle {
+                if let Some(reply) = claude_last_reply(&transcript.to_string_lossy()) {
+                    agent.turn_ended = Some(reply);
+                    agent.since = Some(reply);
+                }
             }
             agent.transcript = Some(transcript.to_string_lossy().into_owned());
             agent.conversation = Some(session);
@@ -1219,17 +1299,50 @@ mod tests {
                 101,
                 json!({ "sessionId": "s", "cwd": "/w", "status": "idle", "statusUpdatedAt": 10_000_000 }),
             );
-            transcript(&claude_transcript("/w", "s"), "{}\n");
+            let path = claude_transcript("/w", "s");
+            transcript(&path, &reply(10_000));
             assert_eq!(discover(&m, None)[0].state, State::Done);
             seen("claude", "s", 10_001);
             assert_eq!(discover(&m, None)[0].state, State::Idle);
             // Another turn, ended after it was seen.
+            transcript(&path, &format!("{}{}", reply(10_000), reply(20_000)));
             session_file(
                 home,
                 101,
                 json!({ "sessionId": "s", "cwd": "/w", "status": "idle", "statusUpdatedAt": 20_000_000 }),
             );
             assert_eq!(discover(&m, None)[0].state, State::Done);
+        })
+    }
+
+    /// A transcript line: Claude's reply at `secs`.
+    fn reply(secs: u64) -> String {
+        format!(
+            "{}\n",
+            json!({ "type": "assistant", "timestamp": crate::time::iso(secs), "message": { "model": "claude-opus-5-5", "content": [] } })
+        )
+    }
+
+    #[test]
+    fn a_resumed_conversation_is_not_done_and_idle_since_its_last_reply() {
+        with_home(|home| {
+            let mut m = Fake::default();
+            m.pane("%1", 100, "2.1.311");
+            m.process(101, 100, "2.1.311");
+            // Claude sets statusUpdatedAt when it starts; the last reply,
+            // seen at the time, was long before.
+            session_file(
+                home,
+                101,
+                json!({ "sessionId": "s", "cwd": "/w", "status": "idle", "statusUpdatedAt": 90_000_000 }),
+            );
+            let user = json!({ "type": "user", "timestamp": crate::time::iso(9_000), "message": { "content": "hi" } });
+            let side = json!({ "type": "assistant", "isSidechain": true, "timestamp": crate::time::iso(50_000), "message": { "model": "claude-haiku-5-5" } });
+            let synthetic = json!({ "type": "assistant", "timestamp": crate::time::iso(60_000), "message": { "model": "<synthetic>" } });
+            transcript(&claude_transcript("/w", "s"), &format!("{user}\n{}{side}\n{synthetic}\n", reply(10_000)));
+            seen("claude", "s", 10_010);
+            let a = discover(&m, None).remove(0);
+            assert_eq!((a.state, a.since, a.turn_ended), (State::Idle, Some(10_000), Some(10_000)));
         })
     }
 

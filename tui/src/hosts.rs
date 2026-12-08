@@ -121,6 +121,7 @@ impl App {
         if let Some(cli) = self.h.cli.clone() {
             cli.run(vec!["tags".into()], host::Request::Tags, self.events.clone());
             cli.run(vec!["projects".into()], host::Request::Projects, self.events.clone());
+            cli.run(vec!["restore".into()], host::Request::Restore, self.events.clone());
             self.reload_icons();
             self.start_agents();
         }

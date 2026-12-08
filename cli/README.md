@@ -39,6 +39,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `restore` | clients | the cards `restore` keeps for each pane (`here` when the card is on a pane of the running tmux) and the report of the last restore |
 | `restore record` | clients, tests | one look as `agents --watch` takes it: restores if tmux restarted, else brings the cards up to date, and snapshots the newest resurrect save if it has none |
 | `restore resume <card>` | clients | resumes the card's conversation in its pane (`claude --resume`, `agy --conversation=`), only when the agent there has not had a turn, or the pane is a shell |
+| `restore order <@window>...` | clients | writes a client's order of windows onto the cards (`rail_order`), so it comes back after a restart; prints `{"ordered":true,"windows":n}` |
+| `restore reopen <card> --session <$session>` | clients | opens a card that is on no pane (closed before the restart, or not brought back) as a new window in that session: its folder, tags, title and Files pin, its conversation resumed; prints `{"reopened":true,"card","window","pane","command"}` or `{"reopened":false,"why"}` |
 | `icons [--data]` | clients | the pictures the person chose for their projects' folders, one JSON object a line; never looks for one itself |
 | `mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]` | clients | draws a Mermaid diagram as a PNG, for a ```` ```mermaid ```` block in a reply |
 | `github prs\|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]` | clients | a page of the pull requests or issues of the GitHub repository that folder belongs to, newest change first |
@@ -457,10 +459,13 @@ under `restore/` in the state folder, and only reads tmux-resurrect's:
   (`#{start_time}-#{pid}`) and `pane` it is on while that server lives, its
   `session`, `window_index`, `pane_index`, `path` and `command`, the
   `agent` (`kind`, `pid`, `conversation`), and what the person set: `name`
-  (a renamed title), `tags`, `files_dir`, `session_order`. Keys this
+  (a renamed title), `tags`, `files_dir`, `session_order`, and a
+  client's order of windows (`rail_order`, a number shared by a window's
+  panes; `restore` lists this server's windows by it as `order`). Keys this
   version does not know are kept as they are, so later versions can add
   their own. A card of an earlier server that no restore matched is
-  `orphaned` (with `orphan_reason`) and kept two weeks; a matched one
+  `orphaned` (with `orphan_reason`, and `command_line` when it had a line
+  in the save) and kept two weeks, for `restore reopen`; a matched one
   carries `restored_from` and, until its conversation is resumed or the
   pane's own agent has had a turn, `resume_pending`.
 - `restore/saves/<resurrect save>.json`: which line of that save was which

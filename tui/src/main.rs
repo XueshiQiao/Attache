@@ -136,6 +136,12 @@ pub enum Action {
     CopySelection { pane: String },
     CopyText { text: String },
     RemoveProject { project: String },
+    /// A card's conversation, from before tmux restarted, in its pane.
+    ResumeCard { card: String },
+    /// Every conversation waiting to be resumed.
+    ResumeAll,
+    /// A card no pane holds, opened again as a window in `session`.
+    Reopen { card: String, session: String },
 }
 
 /// What a dialog's confirm button does.
@@ -300,6 +306,12 @@ pub struct HostState {
     /// nothing in tmux (the owner's rule, 2026-12-08). A window it has not
     /// met goes at the end, in tmux's order.
     pub order: Vec<String>,
+    /// The order has been read from attache-cli's cards once (`restore`):
+    /// after that the rail's own is the one that counts.
+    pub order_loaded: bool,
+    /// The last `attache-cli restore`: conversations to resume and windows
+    /// to open again after a restart of tmux.
+    pub restore: Option<host::Restore>,
     /// A window hidden while it was the active one, until tmux reports the
     /// selection has moved off it — otherwise "tmux made a hidden window
     /// active, so show it again" would undo the hide at once (AGENTS.md).
@@ -340,6 +352,8 @@ impl HostState {
             hidden: HashSet::new(),
             tag_filter: tag_filter::TagFilter::All,
             order: Vec::new(),
+            order_loaded: false,
+            restore: None,
             hiding_active: None,
             chat: chat::HostChat::default(),
             link: hosts::Link::Up,
@@ -814,6 +828,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     if let Some(cli) = app.h.cli.clone() {
         cli.run(vec!["tags".into()], host::Request::Tags, app.events.clone());
         cli.run(vec!["projects".into()], host::Request::Projects, app.events.clone());
+        cli.run(vec!["restore".into()], host::Request::Restore, app.events.clone());
         app.reload_icons();
         app.start_agents();
     }
@@ -1396,8 +1411,12 @@ impl App {
             ControlEvent::Notify(line) => {
                 let mut words = line.split(' ');
                 let kind = words.next().unwrap_or("");
-                if kind == "%subscription-changed" && words.next() == Some("attache_tags_rev") {
-                    self.reload_tags();
+                match (kind, words.next()) {
+                    ("%subscription-changed", Some("attache_tags_rev")) => self.reload_tags(),
+                    // Set by a restore, a resume and a reopen as well as a
+                    // rename: the cards are read again.
+                    ("%subscription-changed", Some("attache_names_rev")) => self.reload_restore(),
+                    _ => {}
                 }
                 // Anything that can change a list is answered by reading the
                 // lists again — through this client, so it costs no process.

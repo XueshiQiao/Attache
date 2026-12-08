@@ -552,6 +552,30 @@ pub fn pair(doc: &Doc, server: &str, lines: &[SaveLine], snap: Option<&Value>, p
     (matched, unmatched)
 }
 
+/// The save's line a card was, matched or not: the snapshot's word for it,
+/// else the one line at its place with its folder and program.
+fn line_of_card<'a>(card: &Map<String, Value>, lines: &'a [SaveLine], snap: Option<&Value>) -> Option<&'a SaveLine> {
+    let id = s(card, "id");
+    let snapped = snap
+        .and_then(|v| v.get("lines")?.as_array())
+        .into_iter()
+        .flatten()
+        .find(|l| l.get("card").and_then(Value::as_str) == Some(id))
+        .and_then(|l| l.get("line")?.as_u64());
+    if let Some(k) = snapped {
+        return lines.get((k as usize).checked_sub(1)?);
+    }
+    let mut at = lines.iter().filter(|l| {
+        s(card, "session") == l.session
+            && n(card, "window_index") == Some(l.window_index)
+            && n(card, "pane_index") == Some(l.pane_index)
+            && s(card, "path") == l.path
+            && command_kind(s(card, "command")) == command_kind(&l.command)
+    });
+    let one = at.next()?;
+    at.next().is_none().then_some(one)
+}
+
 /// Puts a card's tags, title, Files pin and session order on its new pane,
 /// leaving anything set there since the restart alone. One tmux command
 /// line, so it lands whole or not at all.
@@ -646,6 +670,11 @@ fn apply(doc: &mut Doc, panes: &[Pane], folder: &Path, now: u64) -> Value {
         if let Some(c) = doc.cards.iter_mut().find(|c| s(c, "id") == id) {
             c.insert("orphaned".into(), json!(now));
             c.insert("orphan_reason".into(), json!(why));
+            // Its line in the save, when it had one, is how it was
+            // started: `restore reopen` starts it the same way.
+            if let Some(line) = line_of_card(c, &lines, snap.as_ref()) {
+                c.insert("command_line".into(), json!(line.full));
+            }
         }
     }
     if any {
@@ -864,11 +893,7 @@ fn resume(card_id: &str) -> Value {
     let Some(cmd) = resume_command(kind, conversation, s(card, "command_line")) else {
         return refuse("not an agent that can be resumed");
     };
-    let shell = tmux::lines(&["show-options", "-gqv", "default-shell"])
-        .into_iter()
-        .next()
-        .filter(|sh| sh.starts_with('/') && sh.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))
-        .unwrap_or_else(|| "/bin/sh".into());
+    let shell = default_shell();
     // A login, interactive shell runs it, so the person's PATH and setup
     // are there, and stays when it ends, as the pane's shell did before.
     let line = format!("{shell} -lic '{cmd}; exec {shell} -l'");
@@ -876,6 +901,160 @@ fn resume(card_id: &str) -> Value {
         Some(_) => json!({ "resumed": true, "card": card_id, "pane": pane.id, "command": cmd }),
         None => refuse("tmux refused to restart the pane"),
     }
+}
+
+fn is_window_id(s: &str) -> bool {
+    s.strip_prefix('@').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_session_id(s: &str) -> bool {
+    s.strip_prefix('$').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// ------------------------------------------------------------- the order
+
+/// Writes a client's order of windows onto the cards: each card on a pane
+/// of `windows[i]` gets `rail_order` i, every other card of this server
+/// loses it. A window's panes all carry its number. Cards follow their
+/// panes through a restart, so the order comes back with the windows.
+pub fn set_order(doc: &mut Doc, panes: &[Pane], windows: &[String]) -> bool {
+    let Some(server) = panes.first().map(|p| p.server.clone()) else { return false };
+    let mut changed = false;
+    // A pane the watch has not carded yet — a window made a moment before
+    // it was dragged — gets a card with its place alone; the watch's next
+    // look fills in the rest, as it does for any card.
+    for pane in panes.iter().filter(|p| windows.contains(&p.window_id)) {
+        if !doc.cards.iter().any(|c| s(c, "server") == server && s(c, "pane") == pane.id) {
+            let mut card = Map::new();
+            card.insert("id".into(), json!(crate::projects::new_id()));
+            fill_place(&mut card, pane);
+            doc.cards.push(card);
+            changed = true;
+        }
+    }
+    for card in doc.cards.iter_mut().filter(|c| s(c, "server") == server) {
+        let window = panes.iter().find(|p| p.id == s(card, "pane")).map(|p| p.window_id.as_str());
+        let at = window.and_then(|w| windows.iter().position(|x| x == w));
+        let want = at.map(|i| json!(i));
+        if card.get("rail_order") != want.as_ref() {
+            set_or_remove(card, "rail_order", want);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The windows of this server in the order the cards hold, for a client to
+/// start from: each window at the lowest number its panes' cards carry.
+pub fn order_of(doc: &Doc, panes: &[Pane]) -> Vec<String> {
+    let Some(server) = panes.first().map(|p| p.server.as_str()) else { return Vec::new() };
+    let mut at: Vec<(u64, String)> = Vec::new();
+    for card in doc.cards.iter().filter(|c| s(c, "server") == server) {
+        let (Some(n), Some(pane)) = (n(card, "rail_order"), panes.iter().find(|p| p.id == s(card, "pane"))) else { continue };
+        match at.iter_mut().find(|(_, w)| *w == pane.window_id) {
+            Some(entry) => entry.0 = entry.0.min(n),
+            None => at.push((n, pane.window_id.clone())),
+        }
+    }
+    at.sort();
+    at.into_iter().map(|(_, w)| w).collect()
+}
+
+fn order(windows: &[String]) -> Value {
+    let refuse = |why: &str| json!({ "ordered": false, "why": why });
+    let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else {
+        return refuse("the cards are busy");
+    };
+    let panes = RealHost.panes();
+    let mut doc = Doc::load();
+    if set_order(&mut doc, &panes, windows) && doc.save().is_err() {
+        return refuse("the cards could not be written");
+    }
+    json!({ "ordered": true, "windows": windows.len() })
+}
+
+// ---------------------------------------------------------------- reopen
+
+/// A card no pane of this tmux holds — closed before the restart, or not
+/// brought back by resurrect — opened again: a new window in `session`, in
+/// the card's folder, its tags, title and Files pin put back, and its
+/// conversation resumed when it had one. The card moves to the new pane.
+fn reopen(card_id: &str, session: &str) -> Value {
+    let refuse = |why: &str| json!({ "reopened": false, "card": card_id, "why": why });
+    let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else {
+        return refuse("the cards are busy");
+    };
+    let mut doc = Doc::load();
+    let panes = RealHost.panes();
+    let server = panes.first().map(|p| p.server.clone()).unwrap_or_default();
+    let Some(i) = doc.cards.iter().position(|c| s(c, "id") == card_id) else {
+        return refuse("no such card");
+    };
+    let card = doc.cards[i].clone();
+    if s(&card, "server") == server && panes.iter().any(|p| p.id == s(&card, "pane")) {
+        return refuse("the card is on a pane of this tmux already");
+    }
+    let path = s(&card, "path").to_owned();
+    if !Path::new(&path).is_dir() {
+        return refuse("its folder is not there any more");
+    }
+    let agent = card.get("agent");
+    let kind = agent.and_then(|a| a.get("kind")).and_then(Value::as_str).unwrap_or("");
+    let conversation = agent.and_then(|a| a.get("conversation")).and_then(Value::as_str);
+    let cmd = conversation.and_then(|c| resume_command(kind, c, s(&card, "command_line")));
+    // `session:` — a session id alone would be read as a window there.
+    let target = format!("{session}:");
+    let mut args = vec!["new-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", &target, "-c", &path];
+    // A login, interactive shell, as `resume` uses, that stays when the
+    // agent ends.
+    let line = cmd.as_ref().map(|cmd| {
+        let shell = default_shell();
+        format!("{shell} -lic '{cmd}; exec {shell} -l'")
+    });
+    if let Some(line) = &line {
+        args.push(line);
+    }
+    let Some(out) = tmux::run(&args) else { return refuse("tmux refused to make the window") };
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut ids = text.trim().split('\t');
+    let (Some(window), Some(pane_id)) = (ids.next().map(str::to_owned), ids.next().map(str::to_owned)) else {
+        return refuse("tmux did not say which window it made");
+    };
+    let fresh = RealHost.panes();
+    if let Some(pane) = fresh.iter().find(|p| p.id == pane_id) {
+        put_back(&card, pane);
+    }
+    let card = &mut doc.cards[i];
+    card.insert("server".into(), json!(server));
+    card.insert("pane".into(), json!(pane_id));
+    card.insert("window".into(), json!(window));
+    card.remove("orphaned");
+    card.remove("orphan_reason");
+    card.remove("rail_order");
+    if let Some(Value::Object(a)) = card.get_mut("agent") {
+        a.insert("pid".into(), Value::Null);
+    }
+    if cmd.is_some() {
+        card.insert("resume_pending".into(), json!(true));
+    } else {
+        card.remove("resume_pending");
+    }
+    card.insert("updated".into(), json!(agents::now()));
+    if doc.save().is_err() {
+        return refuse("the window is open, but the cards could not be written");
+    }
+    let rev = agents::now().to_string();
+    let _ = tmux::run(&["set-option", "-g", agents::NAMES_REV_OPTION, &rev, ";", "set-option", "-g", WINDOW_TAGS_REV, &rev]);
+    let _ = write_atomic(&paths::state_dir().join("names.changed"), rev.as_bytes());
+    json!({ "reopened": true, "card": card_id, "window": window, "pane": pane_id, "command": cmd })
+}
+
+fn default_shell() -> String {
+    tmux::lines(&["show-options", "-gqv", "default-shell"])
+        .into_iter()
+        .next()
+        .filter(|sh| sh.starts_with('/') && sh.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))
+        .unwrap_or_else(|| "/bin/sh".into())
 }
 
 // ------------------------------------------------------------------- cli
@@ -921,6 +1100,7 @@ fn status() -> Value {
         .collect();
     json!({
         "server": server,
+        "order": order_of(&doc, &panes),
         "restored": doc.restored(),
         "last_restore": doc.root.get("last_restore"),
         "cards": cards,
@@ -934,6 +1114,16 @@ pub fn run(args: &[String]) -> i32 {
     let out = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => status(),
         ["record"] => record(),
+        ["order", ref windows @ ..] if windows.iter().all(|w| is_window_id(w)) => {
+            let windows: Vec<String> = windows.iter().map(|w| w.to_string()).collect();
+            order(&windows)
+        }
+        ["reopen", card, "--session", session] if safe_id(card) && is_session_id(session) => {
+            let v = reopen(card, session);
+            let ok = v["reopened"] == json!(true);
+            println!("{v}");
+            return if ok { 0 } else { 1 };
+        }
         ["resume", card] if safe_id(card) => {
             let v = resume(card);
             let ok = v["resumed"] == json!(true);
@@ -941,7 +1131,7 @@ pub fn run(args: &[String]) -> i32 {
             return if ok { 0 } else { 1 };
         }
         _ => {
-            eprintln!("Usage: attache-cli restore [record | resume <card>]");
+            eprintln!("Usage: attache-cli restore [record | resume <card> | order <@window>... | reopen <card> --session <$session>]");
             return 2;
         }
     };
@@ -952,6 +1142,48 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_goes_on_the_cards_and_comes_back_as_windows() {
+        // Window 1 has two panes; window 3 has none in the order yet.
+        let panes = vec![
+            pane("%1", "Dev", 1, 1, "/a", "zsh"),
+            pane("%2", "Dev", 1, 2, "/a", "zsh"),
+            pane("%3", "Daily", 2, 1, "/b", "zsh"),
+            pane("%4", "Daily", 3, 1, "/c", "zsh"),
+            pane("%5", "Daily", 4, 1, "/e", "zsh"),
+        ];
+        let card = |id: &str, server: &str, pane: &str| {
+            let mut m = Map::new();
+            m.insert("id".into(), json!(id));
+            m.insert("server".into(), json!(server));
+            m.insert("pane".into(), json!(pane));
+            m
+        };
+        let mut doc = Doc {
+            root: Map::new(),
+            cards: vec![card("a", "100-1", "%1"), card("b", "100-1", "%2"), card("c", "100-1", "%3"), card("d", "100-1", "%4"), card("old", "50-1", "%1")],
+        };
+        assert!(set_order(&mut doc, &panes, &["@2".into(), "@1".into()]));
+        assert_eq!(doc.cards[0].get("rail_order"), Some(&json!(1)));
+        assert_eq!(doc.cards[1].get("rail_order"), Some(&json!(1)));
+        assert_eq!(doc.cards[2].get("rail_order"), Some(&json!(0)));
+        assert_eq!(doc.cards[3].get("rail_order"), None);
+        // A card of an earlier server is not this server's to order.
+        assert_eq!(doc.cards[4].get("rail_order"), None);
+        assert_eq!(order_of(&doc, &panes), vec!["@2".to_string(), "@1".to_string()]);
+        // A pane with no card yet gets one, with its place and its number.
+        assert!(set_order(&mut doc, &panes, &["@2".into(), "@1".into(), "@4".into()]));
+        let new = doc.cards.iter().find(|c| s(c, "pane") == "%5").expect("a card for %5");
+        assert_eq!((s(new, "server"), new.get("rail_order")), ("100-1", Some(&json!(2))));
+        assert_eq!(order_of(&doc, &panes), vec!["@2".to_string(), "@1".to_string(), "@4".to_string()]);
+        // The same order again changes nothing; a shorter one takes the
+        // number off the windows it leaves out.
+        assert!(!set_order(&mut doc, &panes, &["@2".into(), "@1".into(), "@4".into()]));
+        assert!(set_order(&mut doc, &panes, &["@1".into()]));
+        assert_eq!(doc.cards[2].get("rail_order"), None);
+        assert_eq!(order_of(&doc, &panes), vec!["@1".to_string()]);
+    }
 
     fn pane(id: &str, session: &str, w: u64, p: u64, path: &str, cmd: &str) -> Pane {
         Pane {

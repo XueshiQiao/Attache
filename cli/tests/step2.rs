@@ -142,7 +142,14 @@ fn a_real_pane_with_a_claude_session_file_reads_done_then_idle_once_seen() {
     .unwrap();
     let transcript = home.path().join(".claude/projects/-w/s1.jsonl");
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    fs::write(&transcript, "{}\n").unwrap();
+    // A turn is Claude's reply in the transcript, not the session file's
+    // time (Claude sets that when it starts).
+    fs::write(
+        &transcript,
+        "{\"type\":\"user\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"content\":\"hi\"}}\n\
+         {\"type\":\"assistant\",\"timestamp\":\"2026-01-01T00:00:05Z\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[]}}\n",
+    )
+    .unwrap();
 
     let list = agents(home.path(), &server);
     assert_eq!(list.len(), 1);

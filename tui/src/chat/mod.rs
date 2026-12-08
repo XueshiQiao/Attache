@@ -458,8 +458,14 @@ impl App {
     pub fn sync_chat(&mut self) {
         // The person is looking at this window: an agent in it that
         // finished becomes Idle (attache-cli keeps that).
-        // Not while the dashboard covers the window: nobody is looking at it.
-        if let Some(window) = self.current_window().map(|w| w.id.clone()).filter(|_| !self.dash.open) {
+        // Not while the dashboard covers the window, and not while the
+        // terminal is in the background: a turn that ends in the window in
+        // front while the person is in another app is one they have not
+        // seen, and calling it seen took it off every client before they
+        // came back. It is seen on the first frame after the terminal gains
+        // the focus. A terminal that never reports focus counts as focused.
+        let looking = !self.dash.open && self.refresher.focused();
+        if let Some(window) = self.current_window().map(|w| w.id.clone()).filter(|_| looking) {
             // On a chat page only its own agent is in view; the terminal
             // shows every pane.
             let page = self.chat_pane();
