@@ -45,6 +45,15 @@
   card a ring in the accent. Where pictures cannot be drawn the same shapes
   are cells filled in their colour and the marks are coloured signs.
 
+- **Opening it costs one action** (later the same day). A row under the
+  rail's title is its button, with the counts of agents waiting, finished
+  and working. And a global shortcut, not one terminal's: the owner did not
+  want a Ghostty key binding, since the TUI is not always in Ghostty, but a
+  command any key tool can run — `attache-tui --dashboard`, bound in their
+  HyperCapsLock. It signals the TUI looked at last (SIGUSR2) and brings its
+  terminal app forward; pressed again with the dashboard up in front of
+  the person, it puts it away.
+
 The HTML mockup the owner looked at was a scratch file and is not kept.
 
 ## Still to come

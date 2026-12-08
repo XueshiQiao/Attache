@@ -26,6 +26,7 @@ mod outer;
 mod overlay;
 mod rail;
 mod snapshot;
+mod summon;
 mod remote;
 mod restart;
 mod settings;
@@ -78,6 +79,9 @@ pub enum AppEvent {
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
     /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
     Restart,
+    /// SIGUSR2, from `attache-tui --dashboard`: show the dashboard, or put
+    /// it away when it is up in front of the person (`summon.rs`).
+    Summon,
     /// The outer terminal answered a colour query asked on focus gained
     /// (`outer::Replies`): 10 for its text colour, 11 for its background.
     OuterColour(u8, alacritty_terminal::vte::ansi::Rgb),
@@ -201,6 +205,9 @@ pub enum Drag {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Row {
     Title,
+    /// The agents dashboard's button, under the title: how many agents
+    /// wait on the person, have finished, are working; a click opens it.
+    Agents,
     Blank,
     /// A host's heading, when the rail lists more than one.
     Host(String),
@@ -488,6 +495,7 @@ fn main() {
                 split = Split::Content;
                 i += 1;
             }
+            "--dashboard" => std::process::exit(summon::run_cli()),
             "-V" | "--version" => {
                 println!("attache-tui {VERSION}");
                 return;
@@ -497,7 +505,9 @@ fn main() {
                     "usage: attache-tui [-L socket-name | -S socket-path | --host name] [--rail-only | --content-only]\n\n\
                      --host name      a [[host]] of ~/.config/attache-tui.toml, over ssh\n\
                      --rail-only      only the rail; it drives the --content-only one beside it\n\
-                     --content-only   only the content half (chat page or tmux), no rail\n\n{}",
+                     --content-only   only the content half (chat page or tmux), no rail\n\
+                     --dashboard      open the agents dashboard in the attache-tui looked at last\n\
+                     \x20                and bring its terminal forward (for a global shortcut)\n\n{}",
                     rail::KEYS_HELP
                 );
                 return;
@@ -662,6 +672,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     // Dropped when `run` returns: gone on a quit, made again by the new
     // process on a restart.
     let _restartable = restart::install(tx.clone());
+    let _summonable = summon::install(tx.clone());
     let input_tx = tx.clone();
     // Until when (ms since the epoch) a colour reply is expected: set by the
     // main thread when it asks, on focus gained.
@@ -1126,6 +1137,11 @@ impl App {
             AppEvent::Restart => {
                 self.restart = true;
                 self.quit = Some(String::new());
+            }
+            AppEvent::Summon => {
+                if !self.dash.open || self.refresher.focused() {
+                    self.toggle_dashboard();
+                }
             }
         }
     }
@@ -1613,6 +1629,10 @@ impl App {
             Event::FocusGained | Event::FocusLost => {
                 let gained = matches!(event, Event::FocusGained);
                 if gained {
+                    // The TUI looked at last is the one a global shortcut
+                    // opens the dashboard in; a file's time, off the main
+                    // thread.
+                    std::thread::spawn(summon::touch);
                     self.listen_for_desktop_calls();
                     self.ask_outer_colours();
                 }

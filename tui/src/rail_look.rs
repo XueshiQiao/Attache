@@ -265,6 +265,7 @@ impl App {
             let mut x = rail.x;
             match row {
                 Row::Title => self.look_title(buf, rail, y, look, &t),
+                Row::Agents => self.draw_agents_button(buf, rail, y),
                 Row::Blank => {}
                 Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) | Row::HostInfo(name) => {

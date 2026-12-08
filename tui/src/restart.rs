@@ -243,6 +243,8 @@ pub fn exec(carried: &Carried) -> String {
     for fd in 3..max {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
+    // `exec` runs no destructor: the new image makes its own marker.
+    crate::summon::unmark();
     let err = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).env(CARRY, carried.encode()).exec();
     format!("could not restart {}: {err}", exe.display())
 }

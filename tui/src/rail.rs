@@ -127,8 +127,8 @@ impl App {
     /// host only when there is more than one, so a rail of this machine
     /// alone looks as it always has.
     pub fn build_all_rows(&mut self) {
-        let mut rows = vec![Row::Title, Row::Blank];
-        let mut hosts = vec![self.front.clone(), self.front.clone()];
+        let mut rows = vec![Row::Title, Row::Agents, Row::Blank];
+        let mut hosts = vec![self.front.clone(), self.front.clone(), self.front.clone()];
         let names = self.host_names();
         let several = names.len() > 1;
         for name in names {
@@ -290,6 +290,7 @@ impl App {
                     }
                 }
                 Row::Blank => {}
+                Row::Agents => self.draw_agents_button(buf, rail, y),
                 Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) => self.draw_host_heading(buf, rail, y, name, 0),
                 Row::HostInfo(name) => self.draw_host_heading(buf, rail, y, name, 1),
@@ -960,6 +961,7 @@ impl App {
             .is_some_and(|(r, t)| *r == clicked && t.elapsed() < Duration::from_millis(400));
         self.last_click = if double { None } else { Some((clicked.clone(), Instant::now())) };
         match clicked {
+            Row::Agents => self.toggle_dashboard(),
             Row::Title => {
                 let hit = tool_buttons(rail)
                     .into_iter()

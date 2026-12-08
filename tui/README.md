@@ -116,7 +116,17 @@ you have not looked at yet. Each agent is shown by its icon: Claude is
 Claude Code's pixel crab, which walks while it works, waves when it needs
 you and sleeps when idle. On a terminal with kitty's picture protocol
 (Ghostty, kitty, WezTerm) the cards and bars are rounded pictures; elsewhere
-they are coloured cells. Click a card (or select one with the arrow keys and
+they are coloured cells.
+
+The row under the rail's title is the dashboard's button: "◆ Agents" and how
+many agents wait on you, have finished and are working; click it to open
+the dashboard. From outside the terminal, `attache-tui --dashboard` opens it
+in the attache-tui you looked at last (or puts it away if it is up in front
+of you) and brings that terminal app forward — bind it to a global shortcut
+in whatever runs commands on a key (HyperCapsLock, Raycast, skhd…). It finds
+the TUI by `~/.cache/attache/summon/<pid>`, touched whenever a TUI's
+terminal gains the focus, and signals it with SIGUSR2. `open -a` cannot pick
+a tab, so a TUI in a tab behind another opens its dashboard there. Click a card (or select one with the arrow keys and
 press Enter) to go to its window; `n` goes to the newest finished one, `d`
 turns the shelf off and on, Esc puts the dashboard away. Every word on it is
 attache-cli's, the same `agents --watch` the rail reads; a window under the
