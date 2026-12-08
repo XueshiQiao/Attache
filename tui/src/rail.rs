@@ -146,7 +146,9 @@ impl App {
                 rows.push(Row::HostInfo(name.clone()));
                 hosts.push(name.clone());
                 hosts.push(name.clone());
-                if look::rail_look() != 0 {
+                // The tag chips keep a row away from the heading, as they
+                // do from the title (the owner's ask, 2026-12-08).
+                if look::rail_look() != 0 || matches!(theirs.first(), Some((Row::Chips(_), _))) {
                     rows.push(Row::Blank);
                     hosts.push(name.clone());
                 }
@@ -196,6 +198,21 @@ impl App {
         rows
     }
 
+    /// The rail's selection: the blue of the design study's app-sidebar
+    /// look, which the owner picked over the terminal's own colours turned
+    /// around (black on a light scheme), 2026-12-08. White text on a light
+    /// scheme; on a dark one the accent is light, so the text is the
+    /// terminal's background.
+    pub fn rail_highlight(&self) -> crate::overlay::Highlight {
+        if !self.outer.answered_colours {
+            return crate::overlay::Highlight(None);
+        }
+        let bg = self.outer.background;
+        let dark = (bg.r as u32 * 299 + bg.g as u32 * 587 + bg.b as u32 * 114) / 1000 < 128;
+        let (accent, ink) = if dark { ((110, 160, 230), (bg.r, bg.g, bg.b)) } else { ((40, 100, 190), (255, 255, 255)) };
+        crate::overlay::Highlight(Some((self.rgb(ink), self.rgb(accent))))
+    }
+
     /// The tag chips as they are drawn on this host's rail; none when the
     /// host has no tags.
     pub fn chips(&self) -> Vec<crate::tag_filter::Placed> {
@@ -216,7 +233,14 @@ impl App {
             // A lit chip is its colour as the ground; an unlit one its
             // colour as the ink, on the band a session heading uses.
             let style = if self.h.tag_filter.is_lit(&placed.chip) {
-                Style::new().fg(colour).add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                // A lit chip: its colour as the ground, white text (the
+                // owner's choice, 2026-12-08). All has no colour of its
+                // own, so it takes the selection's blue.
+                let ground = match &placed.chip {
+                    Chip::Tag(_) => colour,
+                    _ => self.rail_highlight().0.map_or(colour, |(_, g)| g),
+                };
+                Style::new().fg(Color::White).bg(ground).add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(colour).bg(paint.mix(0.12))
             };
@@ -252,7 +276,7 @@ impl App {
         if rail_look != 0 {
             return self.draw_rail_rows_look(buf, rail, rail_look);
         }
-        let hl = self.highlight();
+        let hl = self.rail_highlight();
         let current_session = self.current_session();
         let current_window = self.current_window().map(|w| w.id.clone());
         let list_h = self.list_height(rail);
@@ -1190,7 +1214,7 @@ impl App {
             if on_card {
                 None
             } else if selected {
-                self.highlight().0.and_then(|(_, bg)| colour_rgb(bg))
+                self.rail_highlight().0.and_then(|(_, bg)| colour_rgb(bg))
             } else if self.outer.answered_colours {
                 let bg = self.outer.background;
                 Some((bg.r, bg.g, bg.b))
@@ -1290,7 +1314,7 @@ impl App {
         if !self.cards_shown() {
             return None;
         }
-        let (_, ground) = self.highlight().0?;
+        let (_, ground) = self.rail_highlight().0?;
         let (r, g, b) = colour_rgb(ground)?;
         Some(format!("{CARD_PREFIX}{r:02x}{g:02x}{b:02x}:{cols}:{rows}"))
     }
@@ -1758,7 +1782,7 @@ pub fn repo_of(path: &str) -> Option<Repo> {
 /// two words (`attache-android`, `AttacheAndroid` → `AA`), or the first two
 /// of a single word (`attache` → `At`). A wide first character — a CJK
 /// name — is the picture by itself.
-fn initials(name: &str) -> String {
+pub(crate) fn initials(name: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut prev_lower = false;
@@ -1794,7 +1818,7 @@ fn initials(name: &str) -> String {
 /// is the same colour in every window, on every run, with nothing stored.
 /// Mid-tone 256-colour entries that carry white letters on a dark scheme
 /// and a light one alike.
-fn picture_colour(name: &str) -> Color {
+pub(crate) fn picture_colour(name: &str) -> Color {
     const PALETTE: [u8; 16] = [25, 29, 31, 61, 64, 66, 94, 96, 97, 125, 130, 131, 133, 136, 166, 168];
     let hash = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     Color::Indexed(PALETTE[hash as usize % PALETTE.len()])
@@ -1829,7 +1853,7 @@ const CARD_PREFIX: &str = "card:";
 /// radius in rows, insets in columns and rows.
 const SHAPE_PREFIX: &str = "shape:";
 /// A letters picture's tile: `tile:<colour>`.
-const TILE_PREFIX: &str = "tile:";
+pub(crate) const TILE_PREFIX: &str = "tile:";
 
 /// A rounded rectangle in `colour`, inset from each side of a `w` × `h`
 /// picture by `ix` and `iy`, its edge smoothed over a pixel; transparent
@@ -1851,7 +1875,7 @@ fn rounded_rect(w: u32, h: u32, ix: u32, iy: u32, radius: f32, (r, g, b): (u8, u
 /// The colour a cell drawn in `colour` shows, when that is known: an exact
 /// colour, or an entry of the 256-colour cube or grey ramp, which every
 /// terminal draws as xterm does. The first sixteen are the scheme's own.
-fn colour_rgb(colour: Color) -> Option<(u8, u8, u8)> {
+pub(crate) fn colour_rgb(colour: Color) -> Option<(u8, u8, u8)> {
     match colour {
         Color::Rgb(r, g, b) => Some((r, g, b)),
         Color::Indexed(n) if n >= 16 => {
