@@ -210,10 +210,9 @@ pub enum Drag {
 /// One row of the rail, and what a click on it means.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Row {
+    /// The briefcase and the name, which open the dashboard, and the tools'
+    /// buttons.
     Title,
-    /// The agents dashboard's button, under the title: how many agents
-    /// wait on the person, have finished, are working; a click opens it.
-    Agents,
     Blank,
     /// A host's heading, when the rail lists more than one.
     Host(String),

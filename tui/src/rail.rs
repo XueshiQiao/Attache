@@ -36,13 +36,20 @@ pub const KEYS_HELP: &str = "Ctrl-] then:\n\
     Drag a divider to resize.";
 
 const DIM: Color = Color::Indexed(244);
-const TITLE: &str = " Attaché";
+/// Where the title — the briefcase and the name — ends, in columns from
+/// the rail's edge.
+const TITLE_END: u16 = 11;
+
+/// The Mac app's briefcase: the icon's own layer, without its blue plate
+/// (the owner asked for no ground behind it, 2026-12-08).
+const BRAND_KEY: &str = "brand:attache";
+const BRAND_PNG: &[u8] = include_bytes!("../assets/attache-bag.png");
 
 /// The tools' buttons on the title row: where each starts, right-aligned,
 /// as many as fit beside the name (Git first, so a narrow rail keeps the
 /// button it always had).
 fn tool_buttons(rail: Rect) -> Vec<(u16, Tool, String)> {
-    let room = rail.width.saturating_sub(TITLE.width() as u16 + 1);
+    let room = rail.width.saturating_sub(TITLE_END + 1);
     let mut fitting = Vec::new();
     let mut used = 0;
     for (tool, name) in TOOLS {
@@ -127,8 +134,8 @@ impl App {
     /// host only when there is more than one, so a rail of this machine
     /// alone looks as it always has.
     pub fn build_all_rows(&mut self) {
-        let mut rows = vec![Row::Title, Row::Agents, Row::Blank];
-        let mut hosts = vec![self.front.clone(), self.front.clone(), self.front.clone()];
+        let mut rows = vec![Row::Title, Row::Blank];
+        let mut hosts = vec![self.front.clone(), self.front.clone()];
         let names = self.host_names();
         let several = names.len() > 1;
         for name in names {
@@ -221,31 +228,37 @@ impl App {
         crate::tag_filter::layout(&self.h.tags, &windows, width)
     }
 
+    /// One line of the tag list: a dot in the tag's colour, the name and
+    /// the count at the column's right. Only a lit chip has a ground — its
+    /// colour, rounded, white text on it (the owner's choice, 2026-12-08) —
+    /// so two lines never run together into one block. All and Untagged
+    /// have no colour of their own: a hollow dot, and the selection's blue
+    /// when lit.
     pub(super) fn draw_chips(&self, buf: &mut Buffer, rail: Rect, y: u16, line: usize) {
         use crate::tag_filter::Chip;
         let paint = self.paint();
-        let right = rail.right();
         for placed in self.chips().into_iter().filter(|p| p.line == line) {
             let colour = match &placed.chip {
-                Chip::Tag(id) => self.h.tags.iter().find(|t| &t.id == id).map(|t| crate::host::tag_color(&t.color)).unwrap_or(DIM),
-                _ => paint.mix(1.0),
+                Chip::Tag(id) => self.h.tags.iter().find(|t| &t.id == id).map(|t| crate::host::tag_color(&t.color)),
+                _ => None,
             };
-            // A lit chip is its colour as the ground; an unlit one its
-            // colour as the ink, on the band a session heading uses.
-            let style = if self.h.tag_filter.is_lit(&placed.chip) {
-                // A lit chip: its colour as the ground, white text (the
-                // owner's choice, 2026-12-08). All has no colour of its
-                // own, so it takes the selection's blue.
-                let ground = match &placed.chip {
-                    Chip::Tag(_) => colour,
-                    _ => self.rail_highlight().0.map_or(colour, |(_, g)| g),
-                };
-                Style::new().fg(Color::White).bg(ground).add_modifier(Modifier::BOLD)
+            let x0 = rail.x + placed.x;
+            let end = x0 + placed.width;
+            let (dot, name, count) = if self.h.tag_filter.is_lit(&placed.chip) {
+                let ground = colour.and_then(colour_rgb).unwrap_or_else(|| self.chip_accent());
+                let base = self.chip_ground(buf, x0, y, placed.width, ground).fg(Color::White);
+                (base, base.add_modifier(Modifier::BOLD), base.add_modifier(Modifier::BOLD))
             } else {
-                Style::new().fg(colour).bg(paint.mix(0.12))
+                (Style::new().fg(colour.unwrap_or(paint.dim())), Style::new(), Style::new().fg(paint.dim()))
             };
-            let mut x = rail.x + placed.x;
-            put(buf, &mut x, y, right, &placed.label, style);
+            let mut x = x0 + 1;
+            put(buf, &mut x, y, end, if colour.is_some() { "● " } else { "○ " }, dot);
+            let number = placed.count.to_string();
+            let count_x = end.saturating_sub(1 + number.width() as u16);
+            let room = count_x.saturating_sub(x + 1) as usize;
+            put(buf, &mut x, y, count_x, &truncate_end(&placed.name, room), name);
+            let mut cx = count_x;
+            put(buf, &mut cx, y, end, &number, count);
         }
     }
 
@@ -303,7 +316,7 @@ impl App {
             let underline = if drop == Some(i) { Modifier::UNDERLINED } else { Modifier::empty() };
             match row {
                 Row::Title => {
-                    put(buf, &mut x, y, right, TITLE, Style::new().add_modifier(Modifier::BOLD));
+                    self.draw_brand(buf, rail, y);
                     for (mut bx, tool, label) in tool_buttons(rail) {
                         let style = if self.side_open && self.side.tool == tool {
                             Style::new().add_modifier(Modifier::REVERSED)
@@ -314,7 +327,6 @@ impl App {
                     }
                 }
                 Row::Blank => {}
-                Row::Agents => self.draw_agents_button(buf, rail, y),
                 Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) => self.draw_host_heading(buf, rail, y, name, 0),
                 Row::HostInfo(name) => self.draw_host_heading(buf, rail, y, name, 1),
@@ -987,13 +999,16 @@ impl App {
             .is_some_and(|(r, t)| *r == clicked && t.elapsed() < Duration::from_millis(400));
         self.last_click = if double { None } else { Some((clicked.clone(), Instant::now())) };
         match clicked {
-            Row::Agents => self.toggle_dashboard(),
             Row::Title => {
                 let hit = tool_buttons(rail)
                     .into_iter()
                     .find(|(x, _, label)| (*x..*x + label.width() as u16).contains(&(rail.x + column)));
                 if let Some((_, tool, _)) = hit {
                     self.show_tool(tool);
+                } else if column < TITLE_END {
+                    // The title is the dashboard's button (the owner's
+                    // choice, 2026-12-08, in place of a row of its own).
+                    self.toggle_dashboard();
                 }
             }
             Row::Session(id) => {
@@ -1039,7 +1054,7 @@ impl App {
                 let hit = self
                     .chips()
                     .into_iter()
-                    .find(|p| p.line == line && (p.x..p.x + p.label.width() as u16).contains(&column));
+                    .find(|p| p.line == line && (p.x..p.x + p.width).contains(&column));
                 if let Some(placed) = hit {
                     self.h.tag_filter.toggle(&placed.chip);
                     self.rail_scroll = 0;
@@ -1438,6 +1453,23 @@ impl App {
             let result = image::load_from_memory(bytes).map(|i| (i.to_rgba8(), bytes.to_vec())).map_err(|e| e.to_string());
             self.chat.images.arrived(key, result);
         }
+        let brand = image::load_from_memory(BRAND_PNG).map(|i| (i.to_rgba8(), BRAND_PNG.to_vec())).map_err(|e| e.to_string());
+        self.chat.images.arrived(BRAND_KEY.to_string(), brand);
+    }
+
+    /// The title: the briefcase and the name, the dashboard's button. Where
+    /// pictures cannot be drawn the briefcase is a diamond.
+    pub(super) fn draw_brand(&self, buf: &mut Buffer, rail: Rect, y: u16) {
+        let right = rail.right();
+        if self.cards_shown() && self.chat.images.ready(BRAND_KEY).is_some() {
+            self.add_rail_picture(Placement { key: BRAND_KEY.into(), x: rail.x + 1, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: ICON_Z });
+        } else {
+            let accent = self.rail_highlight().0.map_or(DIM, |(_, accent)| accent);
+            let mut x = rail.x + 1;
+            put(buf, &mut x, y, right, "◆", Style::new().fg(accent));
+        }
+        let mut x = rail.x + 4;
+        put(buf, &mut x, y, right, "Attaché", Style::new().add_modifier(Modifier::BOLD));
     }
 
     /// A project icon was read: make its copy for the selected row, laid

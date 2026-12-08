@@ -121,9 +121,8 @@ card that is working, waiting or done carries a colour. On a terminal with kitty
 (Ghostty, kitty, WezTerm) the cards and bars are rounded pictures; elsewhere
 they are coloured cells.
 
-The row under the rail's title is the dashboard's button: "◆ Agents" and how
-many agents wait on you, have finished and are working; click it to open
-the dashboard. From outside the terminal, `attache-tui --dashboard` opens it
+The rail's title — the Mac app's briefcase and "Attaché" — is the
+dashboard's button: click it to open the dashboard. From outside the terminal, `attache-tui --dashboard` opens it
 in the attache-tui you looked at last (or puts it away if it is up in front
 of you) and brings that terminal app forward — bind it to a global shortcut
 in whatever runs commands on a key (HyperCapsLock, Raycast, skhd…). It finds

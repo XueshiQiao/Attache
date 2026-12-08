@@ -623,47 +623,6 @@ impl App {
         }
     }
 
-    /// The rail's button for the dashboard (`Row::Agents`): a band across
-    /// the rail, "◆ Agents" and a count in each state's colour for the
-    /// states anyone is in — waiting on the person first. The whole row is
-    /// the button.
-    pub(crate) fn draw_agents_button(&self, buf: &mut Buffer, rail: Rect, y: u16) {
-        let pal = self.dash_pal();
-        let (x0, x1) = (rail.x + 1, rail.right().saturating_sub(1));
-        let ground = Style::new().bg(self.rgb(pal.tone(if pal.dark { 0.10 } else { 0.07 })));
-        for x in x0..x1 {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.reset();
-                cell.set_style(ground);
-            }
-        }
-        let mut x = x0 + 1;
-        put(buf, &mut x, y, x1, "◆ ", self.ink(ground, pal.blue()));
-        put(buf, &mut x, y, x1, "Agents", self.ink(ground, pal.fg).add_modifier(Modifier::BOLD));
-        let mut counts = [0usize; 4];
-        for name in self.host_names() {
-            let Some(h) = self.host_ref(&name) else { continue };
-            for w in h.windows.iter().filter(|w| !h.hidden.contains(&w.id)) {
-                if let Some(a) = window_agent(h, &w.id) {
-                    counts[a.phase as usize] += 1;
-                }
-            }
-        }
-        let mut parts: Vec<(String, Rgb)> = Vec::new();
-        for p in [Phase::NeedsYou, Phase::Done, Phase::Working] {
-            let n = counts[p as usize];
-            if n > 0 {
-                parts.push((format!("● {n}"), pal.phase(p)));
-            }
-        }
-        let width: u16 = parts.iter().map(|(t, _)| t.width() as u16 + 1).sum();
-        let mut cx = x1.saturating_sub(width).max(x + 1);
-        for (text, colour) in parts {
-            put(buf, &mut cx, y, x1, &text, self.ink(ground, colour).add_modifier(Modifier::BOLD));
-            cx += 1;
-        }
-    }
-
     /// Every host's windows with an agent, as one board: a column per tag
     /// name — the same name on two hosts is one column — in the order the
     /// hosts list their tags, and Untagged last.

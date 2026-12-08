@@ -1,6 +1,7 @@
 #!/bin/bash
 # TuiRestoreCheck: the TUI's rail without sessions, end to end — the tag
-# chips, dragging an entry (which moves nothing in tmux), the order kept on
+# chips, the title opening the dashboard, dragging an entry (which moves
+# nothing in tmux), the order kept on
 # attache-cli's cards so it comes back after the TUI quits outright, and
 # the menus that resume a conversation from before tmux restarted and open
 # a window it did not bring back (issues #49, #50).
@@ -94,6 +95,13 @@ chip "Daily"
 [ "$(titles)" = "GrokBot daily;FunnyDog;menupeek;" ] && ok "Dev and Daily list both: $(titles)" || bad "Dev and Daily list both: $(titles)"
 chip "All"
 [ "$(titles)" = "GrokBot daily;FunnyDog;menupeek;Truss;" ] && ok "All lists every window: $(titles)" || bad "All lists every window: $(titles)"
+
+# The title is the dashboard's button. The dashboard covers the whole
+# screen, rail included, so it is put away with its own Esc.
+click 5 1
+screen | grep -q 'Shelf' && ok "clicking the title opens the dashboard" || bad "clicking the title opens the dashboard"
+driver send-keys -t drv Escape; sleep 1
+screen | grep -q 'Shelf' && bad "Esc puts the dashboard away" || ok "Esc puts the dashboard away"
 
 # Drag Truss onto the first entry: the rail's order changes, tmux's not.
 before=$(local_ list-windows -a -F '#{session_name}:#{window_index}:#{pane_title}' | tr '\n' ';')

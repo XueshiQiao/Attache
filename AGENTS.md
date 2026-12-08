@@ -155,8 +155,8 @@ one control client sits in one session, a `@*` subscription covers only
 that session's windows, and a global option's subscription fires from any.
 `HostTags` is the cache the rail draws from.
 Tags are also how the rail is grouped now, instead of tmux sessions
-(issue #50): the TUI draws a row of chips under the title — All, each
-tag, Untagged — and lists only the windows they let through, by the
+(issue #50): the TUI lists chips under the title, in two columns like
+Finder's tags — All, each tag, Untagged — and lists only the windows they let through, by the
 owner's rule in `tui/src/tag_filter.rs` (All clears the rest, several
 tags show the union, the last tag off is All again). Which chips are lit
 is the client's own state, like a folded session; each window's entry is

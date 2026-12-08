@@ -18,7 +18,7 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    CARD_Z, ICON_Z, SHAPE_PREFIX, TITLE, age, head_truncate, kind_mark, now, picture_colour, tool_buttons, truncate_end,
+    CARD_Z, ICON_Z, SHAPE_PREFIX, age, head_truncate, kind_mark, now, picture_colour, tool_buttons, truncate_end,
 };
 use crate::chat::images::Placement;
 use crate::model::Window;
@@ -187,6 +187,18 @@ impl App {
         }
     }
 
+    /// A lit tag's ground: a one-row rounded band `cols` wide, standing in
+    /// from the row's top and bottom so two lit lines keep a gap between
+    /// them; plain cells in the colour where pictures cannot be drawn.
+    pub(super) fn chip_ground(&self, buf: &mut Buffer, x: u16, y: u16, cols: u16, rgb: Rgb) -> Style {
+        self.surface(buf, y, Surface { rgb, x, cols, from: 0, total: 1, radius: 0.5, ix: 0.05, iy: 0.1, z: PILL_Z })
+    }
+
+    /// The selection's blue, which All and Untagged take when lit.
+    pub(super) fn chip_accent(&self) -> Rgb {
+        self.tones().accent
+    }
+
     /// A one-row pill with `text` in it, its right edge at `edge`; returns
     /// where it starts.
     fn pill(&self, buf: &mut Buffer, y: u16, edge: u16, text: &str, fill: Rgb, ink: Rgb, bold: bool) -> u16 {
@@ -265,7 +277,6 @@ impl App {
             let mut x = rail.x;
             match row {
                 Row::Title => self.look_title(buf, rail, y, look, &t),
-                Row::Agents => self.draw_agents_button(buf, rail, y),
                 Row::Blank => {}
                 Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) | Row::HostInfo(name) => {
@@ -425,32 +436,8 @@ impl App {
 
     fn look_title(&self, buf: &mut Buffer, rail: Rect, y: u16, look: u8, t: &Tones) {
         let right = rail.right();
-        let mut x = rail.x;
         let fg = self.rgb(t.fg);
-        match look {
-            1 => {
-                put(buf, &mut x, y, right, " ◆ ", Style::new().fg(self.rgb(t.accent)));
-                put(buf, &mut x, y, right, TITLE.trim_start(), Style::new().fg(fg).add_modifier(Modifier::BOLD));
-            }
-            2 => {
-                put(buf, &mut x, y, right, " ", Style::new());
-                put(buf, &mut x, y, right, "◆", Style::new().fg(self.rgb(t.accent)).add_modifier(Modifier::BOLD));
-                put(buf, &mut x, y, right, " Attaché", Style::new().fg(fg).add_modifier(Modifier::BOLD));
-            }
-            _ => {
-                // A logo tile: two cells, square on screen.
-                if self.cards_shown() {
-                    let (a, b) = (t.on_accent(), t.accent);
-                    let key = format!("{GLYPH_PREFIX}logo:{:02x}{:02x}{:02x}:{:02x}{:02x}{:02x}:2:1", a.0, a.1, a.2, b.0, b.1, b.2);
-                    self.add_rail_picture(Placement { key, x: rail.x + 1, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: PILL_Z });
-                } else {
-                    let mut lx = rail.x + 1;
-                    put(buf, &mut lx, y, right, "◆", Style::new().fg(self.rgb(t.accent)));
-                }
-                x = rail.x + 4;
-                put(buf, &mut x, y, right, "Attaché", Style::new().fg(fg).add_modifier(Modifier::BOLD));
-            }
-        }
+        self.draw_brand(buf, rail, y);
         let buttons = tool_buttons(rail);
         if look == 3 {
             // One segmented control behind the three buttons.

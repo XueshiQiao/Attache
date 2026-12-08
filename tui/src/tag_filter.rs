@@ -13,7 +13,6 @@
 
 use std::collections::BTreeSet;
 
-use unicode_width::UnicodeWidthStr;
 
 use crate::host::Tag;
 
@@ -107,20 +106,24 @@ impl TagFilter {
     }
 }
 
-/// A chip where it is drawn: which line of the chip rows, and its first
-/// column counted from the rail's left edge.
+/// A chip where it is drawn: which line of the chip rows, its first
+/// column counted from the rail's left edge, and how wide it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub chip: Chip,
     pub line: usize,
     pub x: u16,
-    pub label: String,
+    pub width: u16,
+    pub name: String,
+    /// How many windows the chip would list on its own.
+    pub count: usize,
 }
 
-/// Lay the chips out in lines that fit `width`: All, the host's tags in
+/// Lay the chips out as a list in two columns, like Finder's tags (the
+/// owner's pick of the styles shown, 2026-12-08): All, the host's tags in
 /// their own order, Untagged, each with how many windows it would list.
-/// None when the host has no tags, so a rail without them looks as it
-/// always has.
+/// A rail too narrow for two readable columns gets one. None when the host
+/// has no tags, so a rail without them looks as it always has.
 pub fn layout(tags: &[Tag], windows: &[Vec<String>], width: u16) -> Vec<Placed> {
     if tags.is_empty() {
         return Vec::new();
@@ -134,25 +137,20 @@ pub fn layout(tags: &[Tag], windows: &[Vec<String>], width: u16) -> Vec<Placed> 
     chips.extend(tags.iter().map(|t| (Chip::Tag(t.id.clone()), t.name.clone())));
     chips.push((Chip::Untagged, "Untagged".to_string()));
 
-    let (left, right) = (1u16, width.saturating_sub(1));
-    let mut placed = Vec::new();
-    let (mut line, mut x) = (0usize, left);
-    for (chip, name) in chips {
-        let n = count(&chip);
-        let room = right.saturating_sub(left) as usize;
-        let mut label = format!(" {name} {n} ");
-        if label.width() > room {
-            label = format!(" {} ", crate::rail::truncate_end(&format!("{name} {n}"), room.saturating_sub(2)));
-        }
-        let w = label.width() as u16;
-        if x > left && x + w > right {
-            line += 1;
-            x = left;
-        }
-        placed.push(Placed { chip, line, x, label });
-        x += w + 1;
-    }
-    placed
+    // A column of each line from the rail's second cell to one short of its
+    // edge; a column's last cell stays blank, the gap to the next.
+    let inner = width.saturating_sub(2);
+    let columns: u16 = if inner >= 24 { 2 } else { 1 };
+    let column = inner / columns;
+    chips
+        .into_iter()
+        .enumerate()
+        .map(|(i, (chip, name))| {
+            let count = count(&chip);
+            let at = i as u16 % columns;
+            Placed { chip, line: i / columns as usize, x: 1 + at * column, width: column.saturating_sub(1), name, count }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -222,18 +220,28 @@ mod tests {
     }
 
     #[test]
-    fn chips_wrap_to_the_rail_and_count_windows() {
+    fn chips_are_a_two_column_list_that_counts_windows() {
         let tags = [tag("a", "Daily"), tag("b", "Dev"), tag("c", "持续跟进")];
         let windows = vec![ids(&["a"]), ids(&["b", "c"]), ids(&["b"]), vec![]];
-        let placed = layout(&tags, &windows, 24);
-        let labels: Vec<(&str, usize, u16)> = placed.iter().map(|p| (p.label.as_str(), p.line, p.x)).collect();
+        let placed = layout(&tags, &windows, 34);
+        let cells: Vec<(&str, usize, usize, u16, u16)> =
+            placed.iter().map(|p| (p.name.as_str(), p.count, p.line, p.x, p.width)).collect();
         assert_eq!(
-            labels,
-            vec![(" All 4 ", 0, 1), (" Daily 1 ", 0, 9), (" Dev 2 ", 1, 1), (" 持续跟进 1 ", 1, 9), (" Untagged 1 ", 2, 1)]
+            cells,
+            vec![
+                ("All", 4, 0, 1, 15),
+                ("Daily", 1, 0, 17, 15),
+                ("Dev", 2, 1, 1, 15),
+                ("持续跟进", 1, 1, 17, 15),
+                ("Untagged", 1, 2, 1, 15),
+            ]
         );
         for p in &placed {
-            assert!(p.x + p.label.width() as u16 <= 23, "{p:?} runs past the rail");
+            assert!(p.x + p.width <= 33, "{p:?} runs past the rail");
         }
+        // Too narrow for two: one column, every chip a line of its own.
+        let narrow = layout(&tags, &windows, 20);
+        assert!(narrow.iter().enumerate().all(|(i, p)| p.line == i && p.x == 1 && p.width == 17));
         assert!(layout(&[], &windows, 24).is_empty());
     }
 }
