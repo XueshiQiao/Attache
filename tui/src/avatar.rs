@@ -1,51 +1,25 @@
-//! DESIGN STUDY: what a window whose folder has no icon chosen gets on the
-//! rail, two candidates beside today's, switched live with Ctrl-] I while
-//! the owner compares them (2026-12-08). Today's is the repository's
-//! initials written in cells over a tile — cells can only sit on the
-//! tile's top or bottom row, so the letters are never centred — and an
-//! empty outline for a folder in no repository.
+//! What a window whose folder has no icon chosen gets on the rail: a
+//! rounded tile in a pale shade of a hue worked out from the name, with the
+//! repository's first letter centred on it in a deep shade of the same hue
+//! — on a dark scheme a dark shade with a light letter — and a folder on a
+//! neutral tile for a folder in no repository. The owner chose this from
+//! two candidates tried live on the rail (2026-12-08); before it, the
+//! initials were written in cells over a tile, which can only sit on the
+//! tile's top or bottom row and so were never centred, and a folder in no
+//! repository got an empty outline.
 //!
-//! A · Gradient: one capital centred on a tile in two neighbouring hues
-//!     worked out from the name (Raycast's avatar).
-//! B · Soft: the same capital in a deep shade of the hue on a pale one
-//!     (a dark shade with a light capital on a dark scheme).
-//!
-//! Both draw a folder for a folder in no repository. The letter is drawn
-//! into the picture, so it needs a font: the system's own, read once by a
-//! thread at start (`warm`) — nothing ships one. Where none is found, or
-//! the font has no glyph for the letter (a name that starts in Chinese),
-//! the tile has no letter. The chosen look becomes the rail's and the
-//! other goes.
+//! The letter is drawn into the picture, so it needs a font: the system's
+//! own, read once by a thread at start (`warm`) — nothing ships one. Where
+//! none is found the rail draws the old cells; where the font has no glyph
+//! for the letter (a name that starts in Chinese), the tile has no letter.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use ab_glyph::{Font, FontVec, PxScale, VariableFont, point};
 use image::RgbaImage;
 
 /// What every one of these pictures' keys starts with.
 pub const PREFIX: &str = "avatar:";
-
-/// The styles by number, as the status line names them; 0 is today's.
-pub const NAMES: [&str; 3] = ["now", "A · gradient + letter", "B · soft + letter"];
-
-/// 255 until first asked: then the environment's choice, after that
-/// whatever Ctrl-] I or a restart's carried value set.
-static STYLE: AtomicU8 = AtomicU8::new(255);
-
-pub fn style() -> u8 {
-    let style = STYLE.load(Ordering::Relaxed);
-    if style != 255 {
-        return style;
-    }
-    let first = std::env::var("ATTACHE_TUI_ICON_STYLE").ok().and_then(|v| v.parse().ok()).filter(|n| *n < 3).unwrap_or(0);
-    STYLE.store(first, Ordering::Relaxed);
-    first
-}
-
-pub fn set_style(style: u8) {
-    STYLE.store(style % 3, Ordering::Relaxed);
-}
 
 static FONT: OnceLock<Option<FontVec>> = OnceLock::new();
 
@@ -82,22 +56,22 @@ fn load_font() -> Option<FontVec> {
 }
 
 /// A name's hue, by the same hash `rail::picture_colour` uses, from a set
-/// that reads well both as a gradient and as a pale ground.
+/// that reads well as a pale ground under a deep letter.
 fn hue(name: &str) -> f32 {
     const HUES: [f32; 10] = [212.0, 262.0, 330.0, 18.0, 38.0, 150.0, 178.0, 196.0, 286.0, 0.0];
     let hash = name.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     HUES[hash as usize % HUES.len()]
 }
 
-/// The key of the picture for a window: the style, the scheme's darkness,
-/// the hue (none for a folder in no repository) and the letter, as its
-/// code point — a key never carries the name's own text.
-pub fn key(style: u8, dark: bool, name: &str, letter: Option<char>, cols: u16, rows: u16) -> String {
+/// The key of the picture for a window: the scheme's darkness, the hue
+/// (none for a folder in no repository) and the letter, as its code point —
+/// a key never carries the name's own text.
+pub fn key(dark: bool, name: &str, letter: Option<char>, cols: u16, rows: u16) -> String {
     let (h, c) = match letter {
         Some(c) => (hue(name) as u32, c as u32),
         None => (999, 0),
     };
-    format!("{PREFIX}{style}:{}:{h}:{c}:{cols}:{rows}", dark as u8)
+    format!("{PREFIX}{}:{h}:{c}:{cols}:{rows}", dark as u8)
 }
 
 fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
@@ -114,18 +88,16 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
 /// folder on it.
 pub fn image(key: &str, w: u32, h: u32) -> Option<RgbaImage> {
     let f: Vec<&str> = key.strip_prefix(PREFIX)?.split(':').collect();
-    let [style, dark, hue, letter, _, _] = f[..] else { return None };
-    let (style, dark, hue, letter): (u8, bool, u32, u32) = (style.parse().ok()?, dark == "1", hue.parse().ok()?, letter.parse().ok()?);
+    let [dark, hue, letter, _, _] = f[..] else { return None };
+    let (dark, hue, letter): (bool, u32, u32) = (dark == "1", hue.parse().ok()?, letter.parse().ok()?);
     let folder = hue == 999;
     let hue = hue as f32;
-    // The tile's two colours (one, for B) and the ink.
-    let (top, bottom, ink) = match (style, folder, dark) {
-        (1, false, _) => (hsl(hue, 0.75, 0.62), hsl(hue + 28.0, 0.70, 0.46), [1.0, 1.0, 1.0]),
-        (1, true, _) => (hsl(40.0, 0.10, 0.74), hsl(40.0, 0.08, 0.58), [1.0, 1.0, 1.0]),
-        (_, false, false) => (hsl(hue, 0.70, 0.90), hsl(hue, 0.70, 0.90), hsl(hue, 0.55, 0.38)),
-        (_, true, false) => (hsl(40.0, 0.18, 0.88), hsl(40.0, 0.18, 0.88), hsl(40.0, 0.10, 0.50)),
-        (_, false, true) => (hsl(hue, 0.30, 0.24), hsl(hue, 0.30, 0.24), hsl(hue, 0.70, 0.75)),
-        (_, true, true) => (hsl(40.0, 0.06, 0.26), hsl(40.0, 0.06, 0.26), hsl(40.0, 0.08, 0.62)),
+    // The tile's colour and the ink; a folder's are a warm grey.
+    let (ground, ink) = match (folder, dark) {
+        (false, false) => (hsl(hue, 0.70, 0.90), hsl(hue, 0.55, 0.38)),
+        (true, false) => (hsl(40.0, 0.18, 0.88), hsl(40.0, 0.10, 0.50)),
+        (false, true) => (hsl(hue, 0.30, 0.24), hsl(hue, 0.70, 0.75)),
+        (true, true) => (hsl(40.0, 0.06, 0.26), hsl(40.0, 0.08, 0.62)),
     };
     let side = w.min(h) as f32 * 0.805;
     let (x0, y0) = ((w as f32 - side) / 2.0, (h as f32 - side) / 2.0);
@@ -179,13 +151,8 @@ pub fn image(key: &str, w: u32, h: u32) -> Option<RgbaImage> {
     Some(RgbaImage::from_fn(w, h, |x, y| {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let tile = (0.5 - sd_box(px, py, cx, cy, side / 2.0, side / 2.0, radius)).clamp(0.0, 1.0);
-        // The gradient runs from the top left corner to the bottom right.
-        let t = (((px - x0) + (py - y0)) / (2.0 * side)).clamp(0.0, 1.0);
         let m = mark[(y * w + x) as usize];
-        let channel = |i: usize| {
-            let ground = top[i] + (bottom[i] - top[i]) * t;
-            ((ground + (ink[i] - ground) * m) * 255.0).round() as u8
-        };
+        let channel = |i: usize| ((ground[i] + (ink[i] - ground[i]) * m) * 255.0).round() as u8;
         image::Rgba([channel(0), channel(1), channel(2), (tile * 255.0).round() as u8])
     }))
 }
@@ -197,9 +164,9 @@ mod tests {
     #[test]
     fn a_tile_is_rounded_and_carries_its_letter_or_folder() {
         let _ = FONT.get_or_init(load_font);
-        for style in [1, 2] {
+        for dark in [false, true] {
             for (letter, name) in [(Some('F'), "FunnyDogHub"), (None, "Code")] {
-                let img = image(&key(style, false, name, letter, 4, 2), 80, 80).unwrap();
+                let img = image(&key(dark, name, letter, 4, 2), 80, 80).unwrap();
                 // Corners are clear, the middle is solid.
                 assert_eq!(img.get_pixel(0, 0)[3], 0);
                 assert_eq!(img.get_pixel(40, 10)[3], 255);
@@ -211,7 +178,7 @@ mod tests {
                     (0..3).any(|i| (p[i] as i32 - ground[i] as i32).abs() > 60)
                 }));
                 if letter.is_none() || FONT.get().is_some_and(Option::is_some) {
-                    assert!(marked, "style {style}, {name}: nothing drawn on the tile");
+                    assert!(marked, "dark {dark}, {name}: nothing drawn on the tile");
                 }
             }
         }
@@ -219,8 +186,8 @@ mod tests {
 
     #[test]
     fn keys_hold_no_text_of_the_name() {
-        let k = key(1, true, "my:repo", Some('M'), 4, 2);
-        assert_eq!(k.matches(':').count(), 6);
+        let k = key(true, "my:repo", Some('M'), 4, 2);
+        assert_eq!(k.matches(':').count(), 5);
         assert!(!k.contains("repo"));
     }
 }

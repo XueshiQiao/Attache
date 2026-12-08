@@ -103,7 +103,6 @@ pub struct Carried {
     pub show_rail: Option<bool>,
     pub rail_width: Option<u16>,
     pub rail_look: Option<u8>,
-    pub icon_style: Option<u8>,
     pub tag_filter: HashMap<String, crate::tag_filter::TagFilter>,
     /// The rail's order of windows per host, kept in order.
     pub order: HashMap<String, Vec<String>>,
@@ -157,9 +156,7 @@ impl Carried {
         if let Some(look) = self.rail_look {
             out += &format!("rail_look {look}\n");
         }
-        if let Some(style) = self.icon_style {
-            out += &format!("icon_style {style}\n");
-        }
+
         out
     }
 
@@ -180,7 +177,6 @@ impl Carried {
                 "show_rail" => c.show_rail = rest.parse().ok(),
                 "rail_width" => c.rail_width = rest.parse().ok(),
                 "rail_look" => c.rail_look = rest.parse().ok().filter(|n: &u8| *n < 4),
-                "icon_style" => c.icon_style = rest.parse().ok().filter(|n: &u8| *n < 3),
                 "tag_filter" => {
                     let (host, words) = rest.split_once(' ').unwrap_or((rest, ""));
                     if let Some(host) = unhex(host) {
@@ -272,7 +268,6 @@ mod tests {
             show_rail: Some(false),
             rail_width: Some(36),
             rail_look: Some(2),
-            icon_style: Some(1),
             tag_filter: [
                 ("local".to_string(), crate::tag_filter::TagFilter::Tags(["74759900".to_string(), "cc6b1a1f".to_string()].into())),
                 ("my mini".to_string(), crate::tag_filter::TagFilter::Untagged),

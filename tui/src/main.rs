@@ -214,9 +214,6 @@ pub enum Row {
     /// The briefcase and the name, which open the dashboard, and the tools'
     /// buttons.
     Title,
-    /// DESIGN STUDY: the default icons' switch, under the title
-    /// (`avatar.rs`); goes when one is chosen.
-    IconStudy,
     Blank,
     /// A host's heading, when the rail lists more than one.
     Host(String),
@@ -876,9 +873,6 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         if let Some(look) = c.rail_look {
             rail::look::set_rail_look(look);
         }
-        if let Some(style) = c.icon_style {
-            avatar::set_style(style);
-        }
         // Back to the host the person was on: at once for this machine,
         // once its connection is made for another.
         if let Some(front) = c.front.filter(|f| *f != app.front) {
@@ -897,7 +891,6 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             show_rail: Some(app.show_rail),
             rail_width: Some(app.rail_width),
             rail_look: Some(rail::look::rail_look()),
-            icon_style: Some(avatar::style()),
             ..Default::default()
         };
         for name in app.host_names() {
@@ -1839,10 +1832,6 @@ impl App {
                 self.build_all_rows();
                 let name = rail::look::LOOK_NAMES[look as usize];
                 self.status = Some((format!("Rail: {name} · Ctrl-] L next"), false));
-            }
-            KeyCode::Char('I') => {
-                // DESIGN STUDY: the next of the default icons' candidates.
-                self.set_icon_style(avatar::style() + 1);
             }
             KeyCode::Char('g') => self.show_tool(sidebar::Tool::Git),
             KeyCode::Char('P') => self.show_tool(sidebar::Tool::Prs),
