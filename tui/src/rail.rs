@@ -94,6 +94,7 @@ struct DropPlan {
     line_row: usize,
 }
 
+#[derive(Clone)]
 pub enum UsageLine {
     Text(Vec<(String, Style)>, Option<String>),
     Bar { label: String, short: &'static str, used: f64, elapsed: Option<f64>, provider: String },
@@ -159,13 +160,26 @@ impl App {
     /// `self.h`'s sessions and windows, without a heading.
     pub fn build_rows(&self) -> Vec<(Row, Line<'static>)> {
         let mut rows = Vec::new();
+        let chip_lines = self.chips().iter().map(|c| c.line + 1).max().unwrap_or(0);
+        if chip_lines > 0 {
+            rows.extend((0..chip_lines).map(|n| (Row::Chips(n), Line::default())));
+            rows.push((Row::Blank, Line::default()));
+        }
+        let filter = &self.h.tag_filter;
         for session in &self.h.sessions {
+            let listed: Vec<&Window> = self.h.windows.iter().filter(|w| w.session == session.id && filter.shows(&w.tags)).collect();
+            // A session with nothing the chips let through is left out
+            // whole; with every window let through it is listed as always,
+            // empty or not.
+            if listed.is_empty() && *filter != crate::tag_filter::TagFilter::All {
+                continue;
+            }
             rows.push((Row::Session(session.id.clone()), Line::default()));
             if self.h.collapsed.contains(&session.id) {
                 continue;
             }
             let mut hidden = 0;
-            for window in self.h.windows.iter().filter(|w| w.session == session.id) {
+            for window in listed {
                 if self.h.hidden.contains(&window.id) {
                     hidden += 1;
                 } else {
@@ -189,6 +203,35 @@ impl App {
             }
         }
         rows
+    }
+
+    /// The tag chips as they are drawn on this host's rail; none when the
+    /// host has no tags.
+    pub fn chips(&self) -> Vec<crate::tag_filter::Placed> {
+        let width = self.layout().rail.map(|r| r.width).unwrap_or(self.rail_width);
+        let windows: Vec<Vec<String>> = self.h.windows.iter().map(|w| w.tags.clone()).collect();
+        crate::tag_filter::layout(&self.h.tags, &windows, width)
+    }
+
+    pub(super) fn draw_chips(&self, buf: &mut Buffer, rail: Rect, y: u16, line: usize) {
+        use crate::tag_filter::Chip;
+        let paint = self.paint();
+        let right = rail.right();
+        for placed in self.chips().into_iter().filter(|p| p.line == line) {
+            let colour = match &placed.chip {
+                Chip::Tag(id) => self.h.tags.iter().find(|t| &t.id == id).map(|t| crate::host::tag_color(&t.color)).unwrap_or(DIM),
+                _ => paint.mix(1.0),
+            };
+            // A lit chip is its colour as the ground; an unlit one its
+            // colour as the ink, on the band a session heading uses.
+            let style = if self.h.tag_filter.is_lit(&placed.chip) {
+                Style::new().fg(colour).add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            } else {
+                Style::new().fg(colour).bg(paint.mix(0.12))
+            };
+            let mut x = rail.x + placed.x;
+            put(buf, &mut x, y, right, &placed.label, style);
+        }
     }
 
     fn list_height(&self, rail: Rect) -> u16 {
@@ -256,6 +299,7 @@ impl App {
                     }
                 }
                 Row::Blank => {}
+                Row::Chips(line) => self.draw_chips(buf, rail, y, *line),
                 Row::Host(name) => self.draw_host_heading(buf, rail, y, name, 0),
                 Row::HostInfo(name) => self.draw_host_heading(buf, rail, y, name, 1),
                 Row::Gap => {
@@ -430,8 +474,12 @@ impl App {
         let paint = self.paint();
         let fg = paint.mix(1.0);
         let arrow = if self.h.collapsed.contains(&session.id) { "▶" } else { "▼" };
-        let windows: Vec<&Window> =
-            self.h.windows.iter().filter(|w| w.session == session.id && !self.h.hidden.contains(&w.id)).collect();
+        let windows: Vec<&Window> = self
+            .h
+            .windows
+            .iter()
+            .filter(|w| w.session == session.id && !self.h.hidden.contains(&w.id) && self.h.tag_filter.shows(&w.tags))
+            .collect();
         let waiting = self
             .h.chat
             .agents
@@ -965,6 +1013,16 @@ impl App {
                     self.h.hidden.remove(&id);
                 }
             }
+            Row::Chips(line) => {
+                let hit = self
+                    .chips()
+                    .into_iter()
+                    .find(|p| p.line == line && (p.x..p.x + p.label.width() as u16).contains(&column));
+                if let Some(placed) = hit {
+                    self.h.tag_filter.toggle(&placed.chip);
+                    self.rail_scroll = 0;
+                }
+            }
             Row::Host(name) | Row::HostInfo(name) => self.click_host(&name),
             Row::Blank | Row::Gap | Row::Detail(..) => {}
         }
@@ -1304,6 +1362,10 @@ impl App {
             if self.chat.images.ready(&p.key).is_some() {
                 continue;
             }
+            if p.key.starts_with(crate::dashboard::DASH_PREFIX) {
+                self.make_dash_picture(&p.key, cw, ch);
+                continue;
+            }
             if let Some(rest) = p.key.strip_prefix(look::GLYPH_PREFIX) {
                 let f: Vec<&str> = rest.split(':').collect();
                 let [name, ink, ground, cols, rows] = f[..] else { continue };
@@ -1420,7 +1482,7 @@ impl App {
         placed.push(p);
     }
 
-    fn rgb(&self, (r, g, b): (u8, u8, u8)) -> Color {
+    pub(crate) fn rgb(&self, (r, g, b): (u8, u8, u8)) -> Color {
         if self.outer.truecolor {
             Color::Rgb(r, g, b)
         } else {

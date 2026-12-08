@@ -12,17 +12,32 @@
   window itself, so a rail beside it would say everything twice, and the
   workshop needs the width.
 - **The workshop metaphor**, chosen over a map of islands and over pets: host,
-  then tmux session, then one card per window with an agent in it. The card's
-  worker is the agent's state (hammering, hand up, holding a parcel, asleep).
+  then tmux session, then one card per window with an agent in it.
 - **Sessions are shown.** The first mockup grouped cards by host only and the
   owner asked for the session level.
 - **The shelf can be turned off** (`d`): the owner was not sure it is needed,
   so both are there to try. Off, finished cards are found in place and `n`
   goes to the newest.
-- **Usage is on the page**, the rail's own usage block in a box beside the
-  waiting band.
+- **Usage is on the page**: the rail's numbers, drawn as rounded bars, at
+  the top of the right-hand column above the shelf (beside the waiting band
+  when the shelf is off).
 - **Not looked at while covered**: a finished agent in the window under the
   dashboard is not reported `seen` until the dashboard is put away.
+
+- **An agent is its icon, never its name, and no square behind it** (second
+  pass, same day). Claude is Claude Code's own pixel crab, drawn in
+  `dashboard.rs` from the welcome screen's quadrant blocks with the pixels
+  the same half-cell shape, and it is the worker: it walks while it works,
+  waves both claws when it needs the person, shuts its eyes when idle.
+  Antigravity, Gemini and Grok are their marks with the chip taken off
+  (`tui/assets/agents/marks/`), Codex its own cloud.
+- **The look** (second pass, "ten times better"): on a terminal with kitty's
+  picture protocol every card, session panel, pill and usage bar is a
+  rounded picture under the text, in colours worked out from the terminal's
+  own text and background, so it reads on a light scheme and a dark one; a
+  card has a band down its left edge in its state's colour and the selected
+  card a ring in the accent. Where pictures cannot be drawn the same shapes
+  are cells filled in their colour and the marks are coloured signs.
 
 The HTML mockup the owner looked at was a scratch file and is not kept.
 

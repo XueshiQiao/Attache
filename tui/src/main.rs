@@ -30,6 +30,7 @@ mod remote;
 mod restart;
 mod settings;
 mod sidebar;
+mod tag_filter;
 mod tmux;
 
 use std::collections::{HashMap, HashSet};
@@ -206,6 +207,8 @@ pub enum Row {
     Host(String),
     /// The heading's second line: how the connection is, and what is on it.
     HostInfo(String),
+    /// A line of the tag chips under the title (`tag_filter::layout`).
+    Chips(usize),
     Session(String),
     Window(String, String),
     /// A window's second or third line (1 or 2): what its conversation is
@@ -284,6 +287,8 @@ pub struct HostState {
     /// which sessions are folded and which windows are hidden from the rail.
     pub collapsed: HashSet<String>,
     pub hidden: HashSet<String>,
+    /// Which windows the rail lists, by their tags (`tag_filter`).
+    pub tag_filter: tag_filter::TagFilter,
     /// A window hidden while it was the active one, until tmux reports the
     /// selection has moved off it — otherwise "tmux made a hidden window
     /// active, so show it again" would undo the hide at once (AGENTS.md).
@@ -322,6 +327,7 @@ impl HostState {
             repos_asked: 0,
             collapsed: HashSet::new(),
             hidden: HashSet::new(),
+            tag_filter: tag_filter::TagFilter::All,
             hiding_active: None,
             chat: chat::HostChat::default(),
             link: hosts::Link::Up,
@@ -805,6 +811,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         }
     }
     app.load_badges();
+    app.load_dash_marks();
     // The rail alone has no `tmux attach` whose first frame would start its
     // control client (`on_term`). That ordering only keeps a control client
     // from being the first in a session; this one reports the real colours
@@ -820,7 +827,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
                 map.remove(&name).or_else(|| (name == front_now).then(|| map.remove("")).flatten()).unwrap_or_default()
             };
             let (hidden, collapsed, terminal) = (mine(&mut c.hidden), mine(&mut c.collapsed), mine(&mut c.terminal));
+            let filter = c.tag_filter.remove(&name).unwrap_or_default();
             app.with_host(&name, |a| {
+                a.h.tag_filter = filter;
                 a.h.hidden = hidden;
                 a.h.collapsed = collapsed;
                 a.h.chat.terminal = terminal;
@@ -855,6 +864,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             app.with_host(&name, |a| {
                 c.hidden.insert(name.clone(), std::mem::take(&mut a.h.hidden));
                 c.collapsed.insert(name.clone(), std::mem::take(&mut a.h.collapsed));
+                c.tag_filter.insert(name.clone(), std::mem::take(&mut a.h.tag_filter));
                 c.terminal.insert(name.clone(), std::mem::take(&mut a.h.chat.terminal));
             });
         }
@@ -1436,9 +1446,6 @@ impl App {
     /// iTerm2, where pictures are in the cells, the pictures are hidden
     /// while it is open.
     pub fn pictures_hidden(&self) -> bool {
-        if self.dash.open {
-            return true;
-        }
         let covered = self.overlay.is_some() || self.prefix_pending;
         covered && (self.outer.graphics == outer::Graphics::Iterm || !overlay::has_ground())
     }
@@ -2014,7 +2021,9 @@ impl App {
             self.chat.images.placed.clear();
         }
         self.tip_was = tip;
-        let mut now = if hidden { Vec::new() } else { self.chat.placements.clone() };
+        // The dashboard covers the chat page, so only its own pictures (laid
+        // among the rail's) are shown while it is up.
+        let mut now = if hidden || self.dash.open { Vec::new() } else { self.chat.placements.clone() };
         let rail_pictures = std::mem::take(&mut *self.rail_pictures.borrow_mut());
         self.make_rail_pictures(&rail_pictures);
         if !hidden {

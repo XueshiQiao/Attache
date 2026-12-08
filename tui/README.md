@@ -109,10 +109,14 @@ one are gone the children go too, and the entry is that agent's again.
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
 
 The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
-the ones waiting on you in a band at the top, the subscriptions' usage beside
-them, a workshop below — host, then tmux session, then a card per window
-with an agent in it — and a shelf of the ones that finished and that you
-have not looked at yet. Click a card (or select one with the arrow keys and
+the ones waiting on you in a band at the top, a workshop below — host, then
+tmux session, then a card per window with an agent in it — and on the right
+the subscriptions' usage above a shelf of the ones that finished and that
+you have not looked at yet. Each agent is shown by its icon: Claude is
+Claude Code's pixel crab, which walks while it works, waves when it needs
+you and sleeps when idle. On a terminal with kitty's picture protocol
+(Ghostty, kitty, WezTerm) the cards and bars are rounded pictures; elsewhere
+they are coloured cells. Click a card (or select one with the arrow keys and
 press Enter) to go to its window; `n` goes to the newest finished one, `d`
 turns the shelf off and on, Esc puts the dashboard away. Every word on it is
 attache-cli's, the same `agents --watch` the rail reads; a window under the
