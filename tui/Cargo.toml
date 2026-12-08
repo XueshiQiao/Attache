@@ -11,7 +11,7 @@ path = "src/main.rs"
 # Refreshes the AI subscriptions' usage in this process (src/aiusage.rs). The
 # same revision the Mac app pins in project.yml, so both write the shared
 # cache with the same code; move the two together.
-aiusagekit = { git = "https://github.com/XueshiQiao/AIUsageKit.git", rev = "bdb0a7b6596bfd48eb9d27025c47efd18ea4e4ec" }
+aiusagekit = { git = "https://github.com/XueshiQiao/AIUsageKit.git", rev = "576793c676a3e0963c2a42670c9e85d6e5053d85" }
 alacritty_terminal = "0.26.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 libc = "0.2.191"

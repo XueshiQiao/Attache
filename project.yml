@@ -32,7 +32,7 @@ packages:
     exactVersion: 2.9.6
   AIUsageKit:
     url: https://github.com/XueshiQiao/AIUsageKit.git
-    revision: bdb0a7b6596bfd48eb9d27025c47efd18ea4e4ec
+    revision: 576793c676a3e0963c2a42670c9e85d6e5053d85
   Aptabase:
     url: https://github.com/aptabase/aptabase-swift
     exactVersion: 0.3.11
