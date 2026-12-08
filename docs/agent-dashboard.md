@@ -12,7 +12,8 @@
   window itself, so a rail beside it would say everything twice, and the
   workshop needs the width.
 - **The workshop metaphor**, chosen over a map of islands and over pets: host,
-  then tag, then one card per window with an agent in it.
+  then tag, then one card per window with an agent in it (a board since
+  the third pass, below).
 - **Grouped by tag, not by tmux session** (later the same day). The first
   mockup grouped cards by host only and the owner asked for the session
   level; then the owner decided to move to one tmux session per host with
@@ -53,6 +54,19 @@
   HyperCapsLock. It signals the TUI looked at last (SIGUSR2) and brings its
   terminal app forward; pressed again with the dashboard up in front of
   the person, it puts it away.
+
+- **A board, cards led by the title** (third pass, same day, from a
+  screenshot of the real thing). Rows of cards left nothing to run the eye
+  down, and every card opened with its repository's name — the same on
+  five cards at once — with the agent's picture, two kinds across
+  seventeen cards, as the big icon. Now: a column per tag (one column for
+  a tag name on every host), the window's name first in bold, the
+  project's own picture from the rail on the left and the project's name
+  under the title, the agent's picture small at the end of that line. No
+  model and no "Idle" on a card; only one that is working, waiting or done
+  carries a colour. The waiting band is left out when nobody waits, and
+  the hosts' state sits at the top right. On a light scheme cards are
+  white with a hairline and a soft shadow on a grey column.
 
 The HTML mockup the owner looked at was a scratch file and is not kept.
 

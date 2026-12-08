@@ -109,12 +109,15 @@ one are gone the children go too, and the entry is that agent's again.
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
 
 The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
-the ones waiting on you in a band at the top, a workshop below — host, then
-tag, then a card per window with an agent in it — and on the right
-the subscriptions' usage above a shelf of the ones that finished and that
-you have not looked at yet. Each agent is shown by its icon: Claude is
-Claude Code's pixel crab, which walks while it works, waves when it needs
-you and sleeps when idle. On a terminal with kitty's picture protocol
+the ones waiting on you in a band at the top (only when someone is), a
+board below — a column per tag, the same tag on two hosts one column, a
+card per window with an agent in it — and on the right the subscriptions'
+usage above a shelf of the ones that finished and that you have not looked
+at yet. A card leads with the window's name; the project is the rail's
+picture on its left and its name under the title; the agent is its small
+icon at the end of that line (Claude is Claude Code's pixel crab, which
+walks while it works, waves when it needs you and sleeps when idle). Only a
+card that is working, waiting or done carries a colour. On a terminal with kitty's picture protocol
 (Ghostty, kitty, WezTerm) the cards and bars are rounded pictures; elsewhere
 they are coloured cells.
 

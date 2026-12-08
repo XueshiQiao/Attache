@@ -1,7 +1,7 @@
 //! The agents dashboard (Ctrl-] a): every agent on every host at once, drawn
 //! over the rail and the content half. The owner's design, 2026-12-08: a
-//! workshop — host, then tag, then one card per window with an agent in
-//! it — under a band of the agents that are waiting on the person,
+//! board of every agent — a column per tag, one card per window with an
+//! agent in it — under a band of the agents that are waiting on the person,
 //! beside a shelf of the ones that finished and have not been looked at, and
 //! the subscriptions' usage.
 //!
@@ -15,13 +15,20 @@
 //! not tell attache-cli a finished agent was seen just because its window
 //! happens to be the current one under the dashboard.
 //!
-//! Windows are grouped by their tags, never by tmux session: the owner is
+//! The board is a column per tag, never per tmux session: the owner is
 //! moving to one session per host with tags telling windows apart
-//! (2026-12-08), so a session's name says nothing and is not shown. A
-//! window with several tags is under the first of them in the host's tag
-//! order, once, with a dot for each of its tags; one with none is under
-//! Untagged, last. The tmux session id is still carried, only to select the
-//! window.
+//! (2026-12-08), so a session's name says nothing and is not shown. The
+//! same tag name on two hosts is one column. A window with several tags is
+//! in the column of the first in its host's tag order, once, with a dot for
+//! each of the others; one with none is under Untagged, last. The tmux
+//! session id is still carried, only to select the window.
+//!
+//! A card leads with the window's name — of everything on it the line that
+//! tells one window from another (the owner, third pass): the project is
+//! the picture on its left, the same picture as on the rail, and its name
+//! the quiet second line; the agent is its small picture at the end of
+//! that line. An idle card carries no colour; one that is working, waiting
+//! or done has a band in its state's colour and its state by the time.
 //!
 //! How it looks (the owner's second pass, same day: "ten times better", and
 //! an agent is its icon, never its name, with no square behind it): on a
@@ -62,13 +69,14 @@ pub const DASH_PREFIX: &str = "dash:";
 /// The agents' marks as read, before they are fitted to a box.
 const MARK_BASE: &str = "dashmark:";
 
-/// A card, its 1-column gap included (the shape stands half a column in
-/// from each side); five rows, of which the shape covers the middle three
-/// and a little of the two around them, so cards stack with no blank row.
-const CARD_W: u16 = 34;
-const CARD_H: u16 = 5;
-/// The agent's picture on a card: five columns by two rows.
-const ICON_W: u16 = 5;
+/// A card is four rows: the shape covers the middle two and a little of
+/// the rows around them, so cards stack down a column with a sliver
+/// between them.
+const CARD_H: u16 = 4;
+/// A tag column's width: no narrower than this, and no wider either, so
+/// a title's line stays short enough to read at a glance.
+const COL_MIN: u16 = 42;
+const COL_MAX: u16 = 62;
 /// The usage panel and the shelf.
 const SIDE_W: u16 = 44;
 /// The narrowest card in the band of agents waiting on the person.
@@ -168,6 +176,18 @@ enum Hit {
     Close,
 }
 
+/// What stands for a window's project on its card, as the rail draws it:
+/// the picture the person chose, else letters on a colour.
+enum Pic {
+    /// A picture among `Images`, with the letters for a terminal that
+    /// shows none.
+    Image { key: String, letters: String, colour: Rgb },
+    Emoji(String),
+    Letters(String, Rgb),
+    /// A folder in no repository.
+    Outline(String),
+}
+
 /// One window with an agent in it.
 struct Card {
     host: String,
@@ -178,33 +198,43 @@ struct Card {
     tags: Vec<(String, Rgb)>,
     /// The repository's folder, else the window's folder.
     project: String,
-    /// The window's name by `cli/README.md`'s rule, as the rail shows it.
+    /// The window's name by `cli/README.md`'s rule, as the rail shows it:
+    /// the line that tells one card from another, so it leads.
     heading: String,
+    pic: Pic,
     agent: AgentRow,
 }
 
-/// The cards under one tag, or under none (`colour` None: Untagged).
-struct TagGroup {
+/// The cards under one tag name, from every host; `colour` None is the
+/// column of windows with no tag.
+struct Column {
     name: String,
     colour: Option<Rgb>,
     cards: Vec<Card>,
 }
 
-struct HostGroup {
+struct HostLine {
     name: String,
     link: Link,
-    tags: Vec<TagGroup>,
-    /// Windows with no agent in them, which get no card.
-    plain: usize,
 }
 
-/// What the bottom-right of a card says.
+struct Board {
+    columns: Vec<Column>,
+    hosts: Vec<HostLine>,
+}
+
+impl Board {
+    fn cards(&self) -> impl Iterator<Item = &Card> {
+        self.columns.iter().flat_map(|c| c.cards.iter())
+    }
+}
+
+/// What the second line of a card says after the project.
 #[derive(Clone, Copy, PartialEq)]
 enum Corner {
-    /// The model, and a dot for each tag, on the floor, where the tag and
-    /// the host are around the card.
-    Model,
-    /// The tag and the host, in the band and on the shelf.
+    /// On the board, where the column already says the tag.
+    Board,
+    /// In the band and on the shelf: the tag too.
     Place,
 }
 
@@ -266,23 +296,6 @@ fn ago(since: i64) -> String {
     if now() - since < 45 { "just now".into() } else { format!("{} ago", age(since)) }
 }
 
-/// `claude-opus-5-5` → `Opus 5.5`, `gemini-4` → `Gemini 4`, `gpt-6` →
-/// `GPT 6`: the model as a person says it, for a card's corner.
-fn short_model(model: &str) -> String {
-    let rest = model.strip_prefix("claude-").unwrap_or(model);
-    let mut words = rest.split('-');
-    let Some(first) = words.next() else { return String::new() };
-    let name = match first {
-        "gpt" => "GPT".to_string(),
-        w => {
-            let mut c = w.chars();
-            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-        }
-    };
-    let numbers: Vec<&str> = words.take_while(|w| w.chars().all(|c| c.is_ascii_digit())).collect();
-    if numbers.is_empty() { name } else { format!("{name} {}", numbers.join(".")) }
-}
-
 fn lerp(a: Rgb, b: Rgb, t: f64) -> Rgb {
     let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round().clamp(0.0, 255.0) as u8;
     (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
@@ -341,13 +354,18 @@ impl Pal {
             Phase::Idle => self.tone(0.42),
         }
     }
-    /// A panel: the tag groups, the usage, the shelf.
+    /// A panel: the tag columns, the usage, the shelf.
     fn panel(&self) -> Rgb {
-        self.tone(if self.dark { 0.045 } else { 0.035 })
+        self.tone(if self.dark { 0.045 } else { 0.045 })
     }
-    /// A card on a panel.
+    /// A card on a panel: lighter than the panel on either scheme — white
+    /// on a light one, where a hairline and a soft shadow give it its edge.
     fn card(&self) -> Rgb {
-        self.tone(if self.dark { 0.10 } else { 0.075 })
+        if self.dark { self.tone(0.10) } else { lerp(self.bg, (255, 255, 255), 0.85) }
+    }
+    /// A card's hairline edge.
+    fn hairline(&self) -> Rgb {
+        self.tone(if self.dark { 0.17 } else { 0.11 })
     }
     /// A pill's ground in `c`.
     fn pill(&self, c: Rgb) -> Rgb {
@@ -366,12 +384,16 @@ struct Shape {
     iy: f32,
     stripe: Option<Rgb>,
     ring: Option<Rgb>,
+    /// The ring a hairline (1) or a selection's weight (2).
+    ring_weight: u8,
+    /// A soft shadow under it, for a card on a light scheme.
+    shadow: bool,
     z: i32,
 }
 
 impl Shape {
     fn new(fill: Rgb, radius: f32, ix: f32, iy: f32, z: i32) -> Shape {
-        Shape { fill, radius, ix, iy, stripe: None, ring: None, z }
+        Shape { fill, radius, ix, iy, stripe: None, ring: None, ring_weight: 1, shadow: false, z }
     }
 }
 
@@ -383,15 +405,36 @@ fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) ->
     (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-fn shape_image(w: u32, h: u32, ix: f32, iy: f32, radius: f32, fill: Rgb, stripe: Option<(Rgb, f32)>, ring: Option<(Rgb, f32)>) -> RgbaImage {
+/// A rounded shape's picture. `shadow` is (how far down, how soft) in
+/// pixels: a faint dark halo under the shape, drawn inside the insets.
+#[allow(clippy::too_many_arguments)]
+fn shape_image(
+    w: u32,
+    h: u32,
+    ix: f32,
+    iy: f32,
+    radius: f32,
+    fill: Rgb,
+    stripe: Option<(Rgb, f32)>,
+    ring: Option<(Rgb, f32)>,
+    shadow: Option<(f32, f32)>,
+) -> RgbaImage {
     let (hx, hy) = ((w as f32 - 2.0 * ix) / 2.0, (h as f32 - 2.0 * iy) / 2.0);
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     RgbaImage::from_fn(w, h, |x, y| {
         let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
         let d = sd_round_box(px, py, cx, cy, hx, hy, radius);
         let a = (0.5 - d).clamp(0.0, 1.0);
+        // The shadow's own alpha where the shape does not cover it.
+        let sa = match shadow {
+            Some((down, soft)) => {
+                let ds = sd_round_box(px, py - down, cx, cy, hx, hy, radius);
+                0.10 * (1.0 - (ds / soft).clamp(0.0, 1.0)).powi(2)
+            }
+            None => 0.0,
+        };
         if a <= 0.0 {
-            return image::Rgba([0, 0, 0, 0]);
+            return image::Rgba([0, 0, 0, (sa * 255.0).round() as u8]);
         }
         let mut c = fill;
         if let Some((s, sw)) = stripe {
@@ -402,7 +445,11 @@ fn shape_image(w: u32, h: u32, ix: f32, iy: f32, radius: f32, fill: Rgb, stripe:
             let t = (d + rw + 0.5).clamp(0.0, 1.0);
             c = lerp(c, r, t as f64);
         }
-        image::Rgba([c.0, c.1, c.2, (a * 255.0).round() as u8])
+        // The shape over its shadow (black at `sa`).
+        let total = a + sa * (1.0 - a);
+        let k = a / total;
+        let m = |v: u8| (v as f32 * k).round() as u8;
+        image::Rgba([m(c.0), m(c.1), m(c.2), (total * 255.0).round() as u8])
     })
 }
 
@@ -529,15 +576,16 @@ impl App {
         let num = |s: &str| s.parse::<u32>().ok();
         let flt = |s: &str| s.parse::<f32>().ok();
         match f[..] {
-            ["shape", fill, cols, rows, radius, ix, iy, stripe, ring] => {
-                let (Some(fill), Some(cols), Some(rows), Some(radius), Some(ix), Some(iy)) =
-                    (unhex(fill), num(cols), num(rows), flt(radius), flt(ix), flt(iy))
+            ["shape", fill, cols, rows, radius, ix, iy, stripe, ring, weight, shadow] => {
+                let (Some(fill), Some(cols), Some(rows), Some(radius), Some(ix), Some(iy), Some(weight)) =
+                    (unhex(fill), num(cols), num(rows), flt(radius), flt(ix), flt(iy), num(weight))
                 else {
                     return;
                 };
                 let stripe = unhex(stripe).map(|c| (c, cw as f32 * 0.32));
-                let ring = unhex(ring).map(|c| (c, (ch as f32 / 16.0).max(1.5)));
-                let image = shape_image(cols * cw, rows * ch, ix * cw as f32, iy * ch as f32, radius * ch as f32, fill, stripe, ring);
+                let ring = unhex(ring).map(|c| (c, (ch as f32 * if weight > 1 { 0.075 } else { 0.03 }).max(1.0)));
+                let shadow = (shadow == "s").then(|| (ch as f32 * 0.06, ch as f32 * 0.2));
+                let image = shape_image(cols * cw, rows * ch, ix * cw as f32, iy * ch as f32, radius * ch as f32, fill, stripe, ring, shadow);
                 self.chat.images.made(key.to_string(), image);
             }
             ["crab", variant, cols, rows] => {
@@ -606,53 +654,80 @@ impl App {
         }
     }
 
-    fn dash_model(&self) -> Vec<HostGroup> {
-        let mut out = Vec::new();
+    /// Every host's windows with an agent, as one board: a column per tag
+    /// name — the same name on two hosts is one column — in the order the
+    /// hosts list their tags, and Untagged last.
+    fn dash_model(&self) -> Board {
+        let mut columns: Vec<Column> = Vec::new();
+        let mut untagged = Column { name: "Untagged".into(), colour: None, cards: Vec::new() };
+        let mut hosts = Vec::new();
         for name in self.host_names() {
             let Some(h) = self.host_ref(&name) else { continue };
-            let mut groups: Vec<TagGroup> =
-                h.tags.iter().map(|t| TagGroup { name: t.name.clone(), colour: Some(tag_rgb(&t.color)), cards: Vec::new() }).collect();
-            let mut untagged = TagGroup { name: "Untagged".into(), colour: None, cards: Vec::new() };
-            let mut plain = 0;
+            hosts.push(HostLine { name: name.clone(), link: h.link.clone() });
+            for t in &h.tags {
+                if !columns.iter().any(|c| c.name == t.name) {
+                    columns.push(Column { name: t.name.clone(), colour: Some(tag_rgb(&t.color)), cards: Vec::new() });
+                }
+            }
             // Windows in the order the rail lists them.
             for s in &h.sessions {
                 let mut windows: Vec<&crate::model::Window> =
                     h.windows.iter().filter(|w| w.session == s.id && !h.hidden.contains(&w.id)).collect();
                 windows.sort_by_key(|w| w.index);
                 for w in windows {
-                    let Some(agent) = window_agent(h, &w.id) else {
-                        plain += 1;
-                        continue;
-                    };
-                    let project = match h.repos.get(&w.id) {
+                    let Some(agent) = window_agent(h, &w.id) else { continue };
+                    let repo = h.repos.get(&w.id);
+                    let project = match repo {
                         Some(repo) => repo.name.clone(),
                         None => folder(agent.cwd.as_deref().unwrap_or(&w.path)),
                     };
-                    // Tags the host's list knows, in its order; an id it does
-                    // not know (a tag removed elsewhere) is left out.
-                    let known: Vec<usize> = h.tags.iter().enumerate().filter(|(_, t)| w.tags.contains(&t.id)).map(|(i, _)| i).collect();
+                    // Tags the host's list knows, in its order; an id it
+                    // does not know (a tag removed elsewhere) is left out.
+                    let known: Vec<&crate::host::Tag> = h.tags.iter().filter(|t| w.tags.contains(&t.id)).collect();
                     let card = Card {
                         host: name.clone(),
                         session: s.id.clone(),
                         window: w.id.clone(),
-                        tags: known.iter().map(|&i| (h.tags[i].name.clone(), tag_rgb(&h.tags[i].color))).collect(),
+                        tags: known.iter().map(|t| (t.name.clone(), tag_rgb(&t.color))).collect(),
+                        pic: self.project_pic(h, &w.path, &project, repo.is_some()),
                         project,
                         heading: heading(h, agent),
                         agent: agent.clone(),
                     };
-                    match known.first() {
-                        Some(&i) => groups[i].cards.push(card),
+                    match known.first().and_then(|t| columns.iter_mut().find(|c| c.name == t.name)) {
+                        Some(column) => column.cards.push(card),
                         None => untagged.cards.push(card),
                     }
                 }
             }
-            groups.retain(|g| !g.cards.is_empty());
-            if !untagged.cards.is_empty() {
-                groups.push(untagged);
-            }
-            out.push(HostGroup { name: name.clone(), link: h.link.clone(), tags: groups, plain });
         }
-        out
+        columns.retain(|c| !c.cards.is_empty());
+        if !untagged.cards.is_empty() {
+            columns.push(untagged);
+        }
+        Board { columns, hosts }
+    }
+
+    /// The rail's picture for a folder (`draw_picture`), as a card draws it.
+    fn project_pic(&self, h: &HostState, path: &str, name: &str, in_repo: bool) -> Pic {
+        let letters = crate::rail::initials(name);
+        let worked_out = crate::rail::colour_rgb(crate::rail::picture_colour(name)).unwrap_or((90, 110, 140));
+        match crate::host::icon_for(&h.icons, path) {
+            Some(icon) => {
+                let colour = icon.colour.unwrap_or(worked_out);
+                match &icon.kind {
+                    crate::host::IconKind::Image(file) => {
+                        let key = crate::rail::icon_key(&h.name, file);
+                        if self.chat.images.ready(&key).is_some() { Pic::Image { key, letters, colour } } else { Pic::Letters(letters, colour) }
+                    }
+                    crate::host::IconKind::Emoji(e) => Pic::Emoji(e.clone()),
+                    crate::host::IconKind::Letters(l) => Pic::Letters(l.clone(), colour),
+                    crate::host::IconKind::Colour => Pic::Letters(letters, colour),
+                }
+            }
+            None if in_repo => Pic::Letters(letters, worked_out),
+            None => Pic::Outline(letters),
+        }
     }
 
     fn dash_pal(&self) -> Pal {
@@ -685,7 +760,7 @@ impl App {
             clear(buf, r);
             let opt = |c: Option<Rgb>| c.map(hex).unwrap_or_else(|| "-".into());
             let key = format!(
-                "{DASH_PREFIX}shape:{}:{}:{}:{:.2}:{:.2}:{:.2}:{}:{}",
+                "{DASH_PREFIX}shape:{}:{}:{}:{:.2}:{:.2}:{:.2}:{}:{}:{}:{}",
                 hex(s.fill),
                 r.width,
                 r.height,
@@ -693,7 +768,9 @@ impl App {
                 s.ix,
                 s.iy,
                 opt(s.stripe),
-                opt(s.ring)
+                opt(s.ring),
+                s.ring_weight,
+                if s.shadow { "s" } else { "-" }
             );
             pics.push(Placement { key, x: r.x, y: r.y, cols: r.width, rows: r.height, from: 0, rows_total: r.height, z: s.z });
             return Style::new();
@@ -780,59 +857,54 @@ impl App {
             return;
         }
         let mut pics = Vec::new();
-        let groups = self.dash_model();
-        let all: Vec<&Card> = groups.iter().flat_map(|g| g.tags.iter().flat_map(|t| t.cards.iter())).collect();
+        let board = self.dash_model();
+        let all: Vec<&Card> = board.cards().collect();
         if !self.dash.selected.as_ref().is_some_and(|(h, w)| all.iter().any(|c| &c.host == h && &c.window == w)) {
             self.dash.selected = all.first().map(|c| (c.host.clone(), c.window.clone()));
         }
         let left = area.x + 1;
         let right = area.right().saturating_sub(1);
+        self.draw_dash_header(buf, &mut pics, Rect { x: left, y: area.y, width: right - left, height: 1 }, &all, &board.hosts, &pal);
 
-        self.draw_dash_header(buf, &mut pics, Rect { x: left, y: area.y, width: right - left, height: 1 }, &all, &pal);
-
-        // Two columns when the shelf is up: on the left who is waiting on
-        // the person, then the floor; on the right the usage, then the
-        // shelf. With the shelf off the usage sits beside the waiting band.
+        // On the left, who is waiting on the person (only when someone is),
+        // then the board; on the right the usage, then the shelf.
         let usage = self.usage_block();
         let usage_rows = self.dash_usage_rows(&usage);
         let usage_h = if usage.is_empty() { 0 } else { 1 + usage_rows.len() as u16 + 2 };
         let top = area.y + 2;
         let bottom = area.bottom().saturating_sub(2);
-        let shelf_on = self.dash.shelf && right - left >= 100;
-        let side_w = SIDE_W.min((right - left) / 2);
+        let shelf_on = self.dash.shelf && right - left >= 110;
         let side = shelf_on || usage_h > 0;
+        let side_w = SIDE_W.min((right - left) / 3);
         let main_w = if side { right - left - side_w - 2 } else { right - left };
         let side_x = right - side_w;
 
         let mut waiting: Vec<&Card> = all.iter().copied().filter(|c| c.agent.phase == Phase::NeedsYou).collect();
         waiting.sort_by_key(|c| c.agent.since);
-        let lane_w = main_w;
-        let cols = (lane_w / LANE_MIN).max(1);
+        let cols = (main_w / LANE_MIN).max(1);
         let lane_rows = (waiting.len() as u16).div_ceil(cols).min(2);
-        let lane_h = 1 + if waiting.is_empty() { 3 } else { lane_rows * CARD_H };
-        let band_h = if shelf_on { lane_h } else { lane_h.max(usage_h) };
-        let band_h = band_h.min(bottom.saturating_sub(top + 8));
-        self.draw_lane(buf, &mut pics, Rect { x: left, y: top, width: lane_w, height: band_h }, &waiting, cols, &pal);
+        let lane_h = if waiting.is_empty() { 0 } else { 1 + lane_rows * CARD_H + 1 };
+        let lane_h = lane_h.min(bottom.saturating_sub(top + 8));
+        if lane_h > 0 {
+            self.draw_lane(buf, &mut pics, Rect { x: left, y: top, width: main_w, height: lane_h - 1 }, &waiting, cols, &pal);
+        }
         if usage_h > 0 {
-            let h = if shelf_on { usage_h.min(bottom.saturating_sub(top + 6)) } else { band_h };
+            let h = usage_h.min(bottom.saturating_sub(top + 6));
             self.draw_usage(buf, &mut pics, Rect { x: side_x, y: top, width: side_w, height: h }, &usage_rows, &pal);
         }
-
-        let floor_y = top + band_h + 1;
-        let floor_h = bottom.saturating_sub(floor_y);
-        let floor_w = if shelf_on { main_w } else { right - left };
-        self.draw_floor(buf, &mut pics, Rect { x: left, y: floor_y, width: floor_w, height: floor_h }, &groups, &pal);
+        let board_y = top + lane_h;
+        self.draw_board(buf, &mut pics, Rect { x: left, y: board_y, width: main_w, height: bottom.saturating_sub(board_y) }, &board, &pal);
         if shelf_on {
             let shelf_y = if usage_h > 0 { top + usage_h + 1 } else { top };
-            let shelf_h = bottom.saturating_sub(shelf_y);
-            self.draw_shelf(buf, &mut pics, Rect { x: side_x, y: shelf_y, width: side_w, height: shelf_h }, &all, &pal);
+            self.draw_shelf(buf, &mut pics, Rect { x: side_x, y: shelf_y, width: side_w, height: bottom.saturating_sub(shelf_y) }, &all, &pal);
         }
 
         self.draw_dash_footer(buf, &mut pics, Rect { x: left, y: area.bottom() - 1, width: right - left, height: 1 }, &pal);
         self.rail_pictures.borrow_mut().extend(pics);
     }
 
-    fn draw_dash_header(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, r: Rect, all: &[&Card], pal: &Pal) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_dash_header(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, r: Rect, all: &[&Card], hosts: &[HostLine], pal: &Pal) {
         let y = r.y;
         let mut x = r.x;
         if self.dash_shapes() {
@@ -846,50 +918,52 @@ impl App {
         put(buf, &mut x, y, r.right(), "Agents", self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
         x += 3;
         let count = |p: Phase| all.iter().filter(|c| c.agent.phase == p).count();
-        for (p, word) in [(Phase::NeedsYou, "need you"), (Phase::Done, "done"), (Phase::Working, "working"), (Phase::Idle, "idle")] {
+        for (p, word) in [(Phase::NeedsYou, "need you"), (Phase::Working, "working"), (Phase::Done, "done"), (Phase::Idle, "idle")] {
             let n = count(p);
             let text = format!("● {n} {word}");
-            let (fill, ink) = if n > 0 { (pal.pill(pal.phase(p)), pal.phase(p)) } else { (pal.tone(0.06), pal.faint()) };
+            let (fill, ink) = if n > 0 && p != Phase::Idle { (pal.pill(pal.phase(p)), pal.phase(p)) } else { (pal.tone(0.06), pal.faint()) };
             x = self.dash_pill(buf, pics, x, y, r.right(), &text, fill, ink, n > 0 && p == Phase::NeedsYou) + 1;
         }
-        // The two buttons on the right: the shelf's switch, and close.
+        // On the right: the hosts and whether each is reachable, then the
+        // shelf's switch and close.
         let close = "Esc  Close";
-        let shelf = if self.dash.shelf { "▣  Shelf on" } else { "▢  Shelf off" };
+        let shelf = if self.dash.shelf { "▣  Shelf" } else { "▢  Shelf" };
         let cw = close.width() as u16 + 2;
         let sw = shelf.width() as u16 + 2;
         let cx = r.right().saturating_sub(cw);
         let sx = cx.saturating_sub(sw + 1);
-        if sx > x {
-            let on = if self.dash.shelf { (pal.pill(pal.green()), pal.green()) } else { (pal.tone(0.08), pal.dim()) };
-            self.dash_pill(buf, pics, sx, y, r.right(), shelf, on.0, on.1, false);
-            self.dash.hits.push((Rect { x: sx, y, width: sw, height: 1 }, Hit::Shelf));
-            self.dash_pill(buf, pics, cx, y, r.right(), close, pal.tone(0.08), pal.dim(), false);
-            self.dash.hits.push((Rect { x: cx, y, width: cw, height: 1 }, Hit::Close));
+        if sx <= x {
+            return;
         }
-    }
-
-    /// A section's title: its name, and a count in a pill of its colour.
-    #[allow(clippy::too_many_arguments)]
-    fn section_title(&self, buf: &mut Buffer, pics: &mut Vec<Placement>, x: u16, y: u16, limit: u16, name: &str, count: Option<usize>, colour: Rgb, pal: &Pal) -> u16 {
-        let mut tx = x;
-        put(buf, &mut tx, y, limit, name, self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
-        if let Some(n) = count {
-            let (fill, ink) = if n > 0 { (pal.pill(colour), colour) } else { (pal.tone(0.07), pal.faint()) };
-            tx = self.dash_pill(buf, pics, tx + 1, y, limit, &n.to_string(), fill, ink, true);
+        let on = if self.dash.shelf { (pal.pill(pal.green()), pal.green()) } else { (pal.tone(0.08), pal.dim()) };
+        self.dash_pill(buf, pics, sx, y, r.right(), shelf, on.0, on.1, false);
+        self.dash.hits.push((Rect { x: sx, y, width: sw, height: 1 }, Hit::Shelf));
+        self.dash_pill(buf, pics, cx, y, r.right(), close, pal.tone(0.08), pal.dim(), false);
+        self.dash.hits.push((Rect { x: cx, y, width: cw, height: 1 }, Hit::Close));
+        let labels: Vec<(String, Rgb)> = hosts
+            .iter()
+            .map(|h| {
+                let colour = match &h.link {
+                    Link::Up => pal.green(),
+                    Link::Connecting => pal.amber(),
+                    Link::Down(_) => pal.red(),
+                };
+                (host_label(&h.name), colour)
+            })
+            .collect();
+        let width: u16 = labels.iter().map(|(l, _)| l.width() as u16 + 4).sum();
+        let mut hx = sx.saturating_sub(width + 1);
+        if hx > x + 2 {
+            for (label, colour) in labels {
+                put(buf, &mut hx, y, sx, "● ", self.ink(Style::new(), colour));
+                put(buf, &mut hx, y, sx, &label, self.ink(Style::new(), pal.dim()));
+                hx += 2;
+            }
         }
-        tx
     }
 
     fn draw_lane(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, r: Rect, waiting: &[&Card], cols: u16, pal: &Pal) {
         let end = self.section_title(buf, pics, r.x, r.y, r.right(), "Needs you", Some(waiting.len()), pal.amber(), pal);
-        if waiting.is_empty() {
-            let box_ = Rect { x: r.x, y: r.y + 1, width: r.width.min(48), height: 3 };
-            let ground = self.shape(buf, pics, box_, Shape::new(pal.panel(), 0.5, 0.0, 0.3, CARD_Z));
-            let mut x = box_.x + 2;
-            put(buf, &mut x, box_.y + 1, box_.right(), "✓  ", self.ink(ground, pal.green()).add_modifier(Modifier::BOLD));
-            put(buf, &mut x, box_.y + 1, box_.right() - 1, "Nobody is waiting on you", self.ink(ground, pal.dim()));
-            return;
-        }
         let rows = (r.height.saturating_sub(1) / CARD_H).max(1);
         let shown = (cols * rows) as usize;
         let w = r.width / cols;
@@ -903,6 +977,18 @@ impl App {
         if waiting.len() > shown {
             put_right(buf, r.right(), end + 2, r.y, &format!("+{} more", waiting.len() - shown), self.ink(Style::new(), pal.amber()));
         }
+    }
+
+    /// A section's title: its name, and a count in a pill of its colour.
+    #[allow(clippy::too_many_arguments)]
+    fn section_title(&self, buf: &mut Buffer, pics: &mut Vec<Placement>, x: u16, y: u16, limit: u16, name: &str, count: Option<usize>, colour: Rgb, pal: &Pal) -> u16 {
+        let mut tx = x;
+        put(buf, &mut tx, y, limit, name, self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
+        if let Some(n) = count {
+            let (fill, ink) = if n > 0 { (pal.pill(colour), colour) } else { (pal.tone(0.07), pal.faint()) };
+            tx = self.dash_pill(buf, pics, tx + 1, y, limit, &n.to_string(), fill, ink, true);
+        }
+        tx
     }
 
     /// The usage as rows: a provider's name above its bars.
@@ -1000,110 +1086,95 @@ impl App {
         self.dash.selected.as_ref().is_some_and(|(h, w)| *h == c.host && *w == c.window)
     }
 
-    fn draw_floor(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, floor: Rect, groups: &[HostGroup], pal: &Pal) {
-        let n: usize = groups.iter().map(|g| g.tags.iter().map(|t| t.cards.len()).sum::<usize>()).sum();
-        let tags: usize = groups.iter().map(|g| g.tags.iter().filter(|t| t.colour.is_some()).count()).sum();
-        let end = self.section_title(buf, pics, floor.x, floor.y, floor.right(), "Workshop", None, pal.blue(), pal);
-        let mut x = end + 2;
-        let summary = format!(
-            "{n} agent{} · {tags} tag{} · {} host{}",
-            if n == 1 { "" } else { "s" },
-            if tags == 1 { "" } else { "s" },
-            groups.len(),
-            if groups.len() == 1 { "" } else { "s" }
-        );
-        put(buf, &mut x, floor.y, floor.right(), &summary, self.ink(Style::new(), pal.faint()));
-
-        let vw = floor.width;
-        let view_y = floor.y + 1;
-        let view_h = floor.height.saturating_sub(1);
-        if vw < CARD_W + 4 || view_h == 0 {
+    /// The board: a column per tag, cards stacked down it, columns side by
+    /// side as many as fit and wrapping onto a second band after that.
+    fn draw_board(&mut self, buf: &mut Buffer, pics: &mut Vec<Placement>, area: Rect, board: &Board, pal: &Pal) {
+        let vw = area.width;
+        let view_h = area.height;
+        self.dash.cards.clear();
+        if vw < COL_MIN || view_h < 3 {
             return;
         }
-        let per_row = ((vw - 2) / CARD_W).max(1);
+        let mut notes: Vec<(String, Rgb)> = Vec::new();
+        for h in &board.hosts {
+            match &h.link {
+                Link::Down(why) => notes.push((format!("{} · not connected · {why}", host_label(&h.name)), pal.red())),
+                Link::Connecting => notes.push((format!("{} · connecting…", host_label(&h.name)), pal.amber())),
+                Link::Up => {}
+            }
+        }
+        let several_hosts = board.hosts.len() > 1;
+        let per = (vw / COL_MIN).max(1) as usize;
+        let in_band = board.columns.len().clamp(1, per);
+        let col_w = (vw / in_band as u16).min(COL_MAX);
 
         // Where everything goes, top to bottom, before any scrolling.
-        enum Item<'a> {
-            Host(&'a HostGroup),
-            Note(String, Rgb),
-            Group(&'a TagGroup, Rect, u16),
-        }
-        let mut items: Vec<(u16, Item)> = Vec::new();
-        let mut cards: Vec<((String, String), Rect)> = Vec::new();
         let mut y: u16 = 0;
-        for g in groups {
-            items.push((y, Item::Host(g)));
-            y += 2;
-            if g.tags.is_empty() {
-                let (text, colour) = match &g.link {
-                    Link::Down(why) => (format!("Not connected · {why}"), pal.red()),
-                    Link::Connecting => ("Connecting…".to_string(), pal.amber()),
-                    Link::Up => ("No agents running".to_string(), pal.faint()),
-                };
-                items.push((y, Item::Note(text, colour)));
-                y += 2;
-                continue;
-            }
-            let mut x: u16 = 0;
-            let mut row_h: u16 = 0;
-            for s in &g.tags {
-                let count = s.cards.len() as u16;
-                let cols = count.min(per_row);
-                let rows = count.div_ceil(cols);
-                let w = cols * CARD_W + 2;
-                let h = 1 + rows * CARD_H;
-                if x > 0 && x + w > vw {
-                    x = 0;
-                    y += row_h + 1;
-                    row_h = 0;
-                }
-                let r = Rect { x, y, width: w, height: h };
-                for (i, c) in s.cards.iter().enumerate() {
-                    let i = i as u16;
-                    let cr = Rect { x: x + 1 + (i % cols) * CARD_W, y: y + 1 + (i / cols) * CARD_H, width: CARD_W, height: CARD_H };
-                    cards.push(((c.host.clone(), c.window.clone()), cr));
-                }
-                items.push((y, Item::Group(s, r, cols)));
-                x += w + 1;
-                row_h = row_h.max(h);
-            }
-            y += row_h + 1;
+        let mut note_rows = Vec::new();
+        for n in notes {
+            note_rows.push((y, n));
+            y += 1;
         }
-        let total = y;
-        let max_scroll = total.saturating_sub(view_h);
-        self.dash.scroll = self.dash.scroll.min(max_scroll);
-        self.dash.cards = cards;
+        if !note_rows.is_empty() {
+            y += 1;
+        }
+        let mut placed: Vec<(&Column, Rect)> = Vec::new();
+        for band in board.columns.chunks(per) {
+            let mut band_h = 0;
+            for (i, column) in band.iter().enumerate() {
+                let h = 1 + column.cards.len() as u16 * CARD_H;
+                placed.push((column, Rect { x: i as u16 * col_w, y, width: col_w, height: h }));
+                band_h = band_h.max(h);
+            }
+            y += band_h + 1;
+        }
+        let total = y.max(1);
+        self.dash.scroll = self.dash.scroll.min(total.saturating_sub(view_h));
 
-        // Drawn on a floor of its own, as tall as everything, then the part
+        // Drawn on a board of its own, as tall as everything, then the part
         // in view copied over, pictures cut to it.
-        let mut vbuf = Buffer::empty(Rect { x: 0, y: 0, width: vw, height: total.max(1) });
+        let mut vbuf = Buffer::empty(Rect { x: 0, y: 0, width: vw, height: total });
         let mut vpics: Vec<Placement> = Vec::new();
-        for (y, item) in &items {
-            match item {
-                Item::Host(g) => self.dash_host_heading(&mut vbuf, &mut vpics, *y, vw, g, pal),
-                Item::Note(text, colour) => {
-                    let mut x = 3;
-                    put(&mut vbuf, &mut x, *y, vw, &truncate_end(text, (vw - 4) as usize), self.ink(Style::new(), *colour));
+        for (ny, (text, colour)) in &note_rows {
+            let mut x = 1;
+            put(&mut vbuf, &mut x, *ny, vw, "● ", self.ink(Style::new(), *colour));
+            put(&mut vbuf, &mut x, *ny, vw, &truncate_end(text, (vw - 4) as usize), self.ink(Style::new(), pal.dim()));
+        }
+        let mut cards: Vec<((String, String), Rect)> = Vec::new();
+        for (column, r) in &placed {
+            let tint = match column.colour {
+                Some(c) => lerp(pal.panel(), c, if pal.dark { 0.07 } else { 0.06 }),
+                None => pal.panel(),
+            };
+            let ground = self.shape(&mut vbuf, &mut vpics, *r, Shape::new(tint, 0.6, 0.25, 0.0, PANEL_Z));
+            let mut tx = r.x + 2;
+            let end = r.right().saturating_sub(2);
+            match column.colour {
+                Some(c) => put(&mut vbuf, &mut tx, r.y, end, "● ", self.ink(ground, c)),
+                None => put(&mut vbuf, &mut tx, r.y, end, "○ ", self.ink(ground, pal.faint())),
+            }
+            let name = truncate_end(&column.name, end.saturating_sub(tx + 12) as usize);
+            put(&mut vbuf, &mut tx, r.y, end, &name, self.ink(ground, pal.fg).add_modifier(Modifier::BOLD));
+            put(&mut vbuf, &mut tx, r.y, end, &format!("  {}", column.cards.len()), self.ink(ground, pal.faint()));
+            // What in the column is not idle, in its colours, on the right.
+            let mut busy: Vec<(String, Rgb)> = Vec::new();
+            for p in [Phase::NeedsYou, Phase::Working, Phase::Done] {
+                let n = column.cards.iter().filter(|c| c.agent.phase == p).count();
+                if n > 0 {
+                    busy.push((format!("● {n}"), pal.phase(p)));
                 }
-                Item::Group(s, r, cols) => {
-                    let ground = self.shape(&mut vbuf, &mut vpics, *r, Shape::new(pal.panel(), 0.7, 0.25, 0.0, PANEL_Z));
-                    let mut tx = r.x + 2;
-                    let name = truncate_end(&s.name, (r.width as usize).saturating_sub(12));
-                    match s.colour {
-                        Some(c) => {
-                            put(&mut vbuf, &mut tx, r.y, r.right() - 2, "● ", self.ink(ground, c));
-                            put(&mut vbuf, &mut tx, r.y, r.right() - 2, &name, self.ink(ground, pal.fg).add_modifier(Modifier::BOLD));
-                        }
-                        None => put(&mut vbuf, &mut tx, r.y, r.right() - 2, &name, self.ink(ground, pal.dim()).add_modifier(Modifier::BOLD)),
-                    }
-                    put(&mut vbuf, &mut tx, r.y, r.right() - 2, &format!("  {}", s.cards.len()), self.ink(ground, pal.faint()));
-                    for (i, c) in s.cards.iter().enumerate() {
-                        let i = i as u16;
-                        let cr = Rect { x: r.x + 1 + (i % cols) * CARD_W, y: r.y + 1 + (i / cols) * CARD_H, width: CARD_W, height: CARD_H };
-                        let selected = self.dash_is_selected(c);
-                        self.draw_card(&mut vbuf, &mut vpics, cr, c, selected, Corner::Model, pal);
-                    }
-                }
+            }
+            let bw: u16 = busy.iter().map(|(t, _)| t.width() as u16 + 1).sum();
+            let mut bx = end.saturating_sub(bw).max(tx + 1);
+            for (t, c) in busy {
+                put(&mut vbuf, &mut bx, r.y, end, &t, self.ink(ground, c));
+                bx += 1;
+            }
+            for (i, c) in column.cards.iter().enumerate() {
+                let cr = Rect { x: r.x + 1, y: r.y + 1 + i as u16 * CARD_H, width: r.width.saturating_sub(2), height: CARD_H };
+                let selected = self.dash_is_selected(c);
+                self.draw_card(&mut vbuf, &mut vpics, cr, c, selected, if several_hosts { Corner::Place } else { Corner::Board }, pal);
+                cards.push(((c.host.clone(), c.window.clone()), cr));
             }
         }
         let scroll = self.dash.scroll;
@@ -1113,135 +1184,149 @@ impl App {
                 break;
             }
             for vx in 0..vw {
-                if let (Some(src), Some(dst)) = (vbuf.cell((vx, sy)).cloned(), buf.cell_mut((floor.x + vx, view_y + vy))) {
+                if let (Some(src), Some(dst)) = (vbuf.cell((vx, sy)).cloned(), buf.cell_mut((area.x + vx, area.y + vy))) {
                     *dst = src;
                 }
             }
         }
-        pics.extend(vpics.iter().filter_map(|p| crop(p, scroll, view_h, floor.x, view_y)));
+        pics.extend(vpics.iter().filter_map(|p| crop(p, scroll, view_h, area.x, area.y)));
         if scroll > 0 {
-            put_right(buf, floor.right(), floor.x + 2, floor.y, &format!("↑ {scroll} more"), self.ink(Style::new(), pal.faint()));
+            put_right(buf, area.right(), area.x + 2, area.y.saturating_sub(1), &format!("↑ {scroll} more"), self.ink(Style::new(), pal.faint()));
         }
         if total > scroll + view_h {
-            put_right(buf, floor.right(), floor.x + 2, floor.bottom(), &format!("↓ {} more", total - scroll - view_h), self.ink(Style::new(), pal.faint()));
+            put_right(buf, area.right(), area.x + 2, area.bottom(), &format!("↓ {} more", total - scroll - view_h), self.ink(Style::new(), pal.faint()));
         }
         // A click on a card is a click on its window, wherever it shows.
-        let all: Vec<&Card> = groups.iter().flat_map(|g| g.tags.iter().flat_map(|t| t.cards.iter())).collect();
-        for ((host, window), r) in self.dash.cards.clone() {
+        let all: Vec<&Card> = board.cards().collect();
+        for ((host, window), r) in &cards {
             let top = r.y.max(scroll);
             let bottom = r.bottom().min(scroll + view_h);
             if top >= bottom {
                 continue;
             }
-            let Some(c) = all.iter().find(|c| c.host == host && c.window == window) else { continue };
-            let screen = Rect { x: floor.x + r.x, y: view_y + top - scroll, width: r.width, height: bottom - top };
+            let Some(c) = all.iter().find(|c| &c.host == host && &c.window == window) else { continue };
+            let screen = Rect { x: area.x + r.x, y: area.y + top - scroll, width: r.width, height: bottom - top };
             self.dash.hits.push((screen, open_hit(c)));
         }
+        self.dash.cards = cards;
     }
 
-    /// A host's heading on the floor: its picture, its name, what it holds,
-    /// and whether it is reachable.
-    fn dash_host_heading(&self, buf: &mut Buffer, pics: &mut Vec<Placement>, y: u16, vw: u16, g: &HostGroup, pal: &Pal) {
-        let mut x = 0;
-        let glyph = if g.name == "local" { "laptop" } else { "server" };
-        if self.dash_shapes() {
-            let key = format!("{}{glyph}:{}:{}:2:1", crate::rail::look::GLYPH_PREFIX, hex(pal.tone(0.85)), hex(pal.tone(0.16)));
-            pics.push(Placement { key, x, y, cols: 2, rows: 1, from: 0, rows_total: 1, z: MARK_Z });
-        } else {
-            let mut gx = x;
-            put(buf, &mut gx, y, vw, if g.name == "local" { "▭" } else { "▤" }, self.ink(Style::new(), pal.dim()));
-        }
-        x += 3;
-        put(buf, &mut x, y, vw, &host_label(&g.name), self.ink(Style::new(), pal.fg).add_modifier(Modifier::BOLD));
-        let (state, colour) = match &g.link {
-            Link::Up => ("Online", pal.green()),
-            Link::Connecting => ("Connecting", pal.amber()),
-            Link::Down(_) => ("Offline", pal.red()),
+    /// The project's picture, four columns by two rows, as on the rail.
+    fn project_icon(&self, buf: &mut Buffer, pics: &mut Vec<Placement>, x: u16, y: u16, pic: &Pic, ground: Style, pal: &Pal) {
+        let tile = |buf: &mut Buffer, pics: &mut Vec<Placement>, letters: &str, colour: Rgb, ink: Rgb| {
+            let text = format!(" {letters}{}", " ".repeat(3usize.saturating_sub(letters.width())));
+            let style = Style::new().fg(self.rgb(ink)).add_modifier(Modifier::BOLD);
+            if self.dash_shapes() {
+                clear(buf, Rect { x, y, width: 4, height: 2 });
+                let key = format!("{}{}", crate::rail::TILE_PREFIX, hex(colour));
+                pics.push(Placement { key, x, y, cols: 4, rows: 2, from: 0, rows_total: 2, z: PILL_Z });
+                let mut tx = x;
+                put(buf, &mut tx, y, x + 4, &text, style);
+            } else {
+                let block = style.bg(self.rgb(colour));
+                let mut tx = x;
+                put(buf, &mut tx, y, x + 4, &text, block);
+                let mut tx = x;
+                put(buf, &mut tx, y + 1, x + 4, "    ", block);
+            }
         };
-        x = self.dash_pill(buf, pics, x + 2, y, vw, &format!("● {state}"), pal.pill(colour), colour, false);
-        let n: usize = g.tags.iter().map(|t| t.cards.len()).sum();
-        let mut about = format!("  {n} agent{}", if n == 1 { "" } else { "s" });
-        if g.plain > 0 {
-            about.push_str(&format!(" · {} other window{}", g.plain, if g.plain == 1 { "" } else { "s" }));
+        let white_or_black = |c: Rgb| if 0.299 * c.0 as f64 + 0.587 * c.1 as f64 + 0.114 * c.2 as f64 > 170.0 { (20, 20, 20) } else { (255, 255, 255) };
+        match pic {
+            Pic::Image { key, .. } if self.dash_marks() => {
+                clear(buf, Rect { x, y, width: 4, height: 2 });
+                pics.push(Placement { key: key.clone(), x, y, cols: 4, rows: 2, from: 0, rows_total: 2, z: MARK_Z });
+            }
+            Pic::Image { letters, colour, .. } | Pic::Letters(letters, colour) => tile(buf, pics, letters, *colour, white_or_black(*colour)),
+            Pic::Emoji(e) => {
+                let mut tx = x + 1;
+                put(buf, &mut tx, y, x + 4, e, ground);
+            }
+            Pic::Outline(letters) => tile(buf, pics, letters, pal.tone(0.14), pal.dim()),
         }
-        put(buf, &mut x, y, vw, &about, self.ink(Style::new(), pal.faint()));
     }
 
-    /// One agent's card in the five rows of `r`: its picture, the project
-    /// and how long, the window's name, what it is doing in a pill, and the
-    /// model or where it is in the corner.
+    /// One agent's card in the four rows of `r`: the project's picture, the
+    /// window's name in bold with how long on its right, then the project
+    /// (and where it is, off the board) with the agent's own picture on
+    /// the right. Only a card that is not idle carries a colour: a band
+    /// down its edge and its state by the time.
     #[allow(clippy::too_many_arguments)]
     fn draw_card(&self, buf: &mut Buffer, pics: &mut Vec<Placement>, r: Rect, c: &Card, selected: bool, corner: Corner, pal: &Pal) {
         let a = &c.agent;
         let frame = self.dash.frame;
         let colour = pal.phase(a.phase);
-        let fill = if selected { lerp(pal.card(), pal.blue(), if pal.dark { 0.16 } else { 0.10 }) } else { pal.card() };
-        let shape = Shape { fill, radius: 0.55, ix: 0.5, iy: 0.4, stripe: Some(colour), ring: selected.then(|| pal.blue()), z: CARD_Z };
+        let active = a.phase != Phase::Idle;
+        let fill = if selected { lerp(pal.card(), pal.blue(), if pal.dark { 0.14 } else { 0.06 }) } else { pal.card() };
+        let shape = Shape {
+            fill,
+            radius: 0.5,
+            ix: 0.5,
+            iy: 0.35,
+            stripe: active.then_some(colour),
+            ring: Some(if selected { pal.blue() } else { pal.hairline() }),
+            ring_weight: if selected { 2 } else { 1 },
+            shadow: !pal.dark,
+            z: CARD_Z,
+        };
         let ground = self.shape(buf, pics, r, shape);
+        self.project_icon(buf, pics, r.x + 2, r.y + 1, &c.pic, ground, pal);
+        let tx = r.x + 7;
+        let end = r.right().saturating_sub(2);
+
+        // The first line: the window's name, and the state by how long.
+        let (when, when_ink, bold) = match a.phase {
+            Phase::NeedsYou => {
+                let mark = if (frame / 2) % 2 == 0 { "!" } else { " " };
+                (format!("{mark} waiting {}", age(a.since)), pal.amber(), true)
+            }
+            Phase::Working => {
+                let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(frame % 10) as usize];
+                (format!("{spin} {}", age(a.since)), pal.blue(), false)
+            }
+            Phase::Done => (format!("✓ {}", ago(a.since)), pal.green(), false),
+            Phase::Idle if a.unknown => (String::new(), pal.faint(), false),
+            Phase::Idle => (age(a.since), pal.faint(), false),
+        };
+        let mut when_style = self.ink(ground, when_ink);
+        if bold {
+            when_style = when_style.add_modifier(Modifier::BOLD);
+        }
+        let room = end.saturating_sub(tx + when.width() as u16 + 2) as usize;
+        let mut x = tx;
+        let title_ink = if active || selected { pal.fg } else { pal.tone(0.86) };
+        put(buf, &mut x, r.y + 1, end, &truncate_end(&c.heading, room), self.ink(ground, title_ink).add_modifier(Modifier::BOLD));
+        put_right(buf, end, x + 1, r.y + 1, &when, when_style);
+
+        // The second line: the project, then the agent's picture.
+        let mark_w = 3;
+        let mark_x = end.saturating_sub(mark_w);
         let pose = match a.phase {
             Phase::Working if frame % 2 == 1 => "step",
             Phase::NeedsYou if (frame / 2) % 2 == 0 => "wave",
             Phase::Idle if !a.unknown => "sleep",
             _ => "base",
         };
-        self.agent_mark(buf, pics, r.x + 2, r.y + 1, ICON_W, 2, &a.kind, pose, ground, pal);
-        let tx = r.x + 3 + ICON_W;
-        let end = r.right().saturating_sub(2);
-
-        // The first line: the project, and how long it has been in this state.
-        let (when, when_colour) = match a.phase {
-            Phase::NeedsYou => (format!("waiting {}", age(a.since)), pal.amber()),
-            Phase::Working => (age(a.since), pal.dim()),
-            Phase::Done => (ago(a.since), pal.dim()),
-            Phase::Idle if a.unknown => (String::new(), pal.dim()),
-            Phase::Idle => (age(a.since), pal.faint()),
-        };
-        let room = end.saturating_sub(tx + when.width() as u16 + 1) as usize;
-        let mut x = tx;
-        let project_ink = if a.phase == Phase::Idle { pal.tone(0.8) } else { pal.fg };
-        put(buf, &mut x, r.y + 1, end, &truncate_end(&c.project, room), self.ink(ground, project_ink).add_modifier(Modifier::BOLD));
-        put_right(buf, end, x + 1, r.y + 1, &when, self.ink(ground, when_colour));
-
-        // The second line: the window's name.
-        let mut x = tx;
-        let heading_ink = if a.phase == Phase::Idle { pal.dim() } else { pal.tone(0.82) };
-        put(buf, &mut x, r.y + 2, end, &truncate_end(&c.heading, end.saturating_sub(tx) as usize), self.ink(ground, heading_ink));
-
-        // The third line: the state's pill, then the corner.
-        let (text, pill_fill, pill_ink) = match a.phase {
-            Phase::Working => {
-                let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][(frame % 10) as usize];
-                (format!("{spin} Working"), pal.pill(colour), colour)
+        self.agent_mark(buf, pics, mark_x, r.y + 2, mark_w, 1, &a.kind, pose, ground, pal);
+        let mut meta = c.project.clone();
+        if corner == Corner::Place {
+            if let Some((tag, _)) = c.tags.first() {
+                meta.push_str(" · ");
+                meta.push_str(tag);
             }
-            Phase::NeedsYou => {
-                let strong = (frame / 2) % 2 == 0;
-                ("! Needs you".to_string(), pal.tint(colour, if strong { 0.36 } else { 0.2 }), colour)
+            if c.host != "local" {
+                meta.push_str(" · ");
+                meta.push_str(&c.host);
             }
-            Phase::Done => ("✓ Done".to_string(), pal.pill(colour), colour),
-            Phase::Idle if a.unknown => ("Running".to_string(), pal.tone(0.12), pal.dim()),
-            Phase::Idle => ("z Idle".to_string(), pal.tone(0.12), pal.dim()),
-        };
-        let px = self.dash_pill(buf, pics, r.x + 2, r.y + 3, end, &text, pill_fill, pill_ink, a.phase == Phase::NeedsYou);
-        let corner_text = match corner {
-            _ if selected && corner == Corner::Place => "↵ open".to_string(),
-            Corner::Model => a.model.as_deref().map(short_model).unwrap_or_default(),
-            Corner::Place => match c.tags.first() {
-                Some((tag, _)) => format!("{tag} · {}", host_label(&c.host)),
-                None => host_label(&c.host),
-            },
-        };
-        let corner_ink = if selected && corner == Corner::Place { pal.blue() } else { pal.faint() };
-        let text = truncate_end(&corner_text, end.saturating_sub(px + 1) as usize);
-        put_right(buf, end, px + 1, r.y + 3, &text, self.ink(ground, corner_ink));
-        // On the floor, a dot in each of the window's tags' colours before
-        // the model, so a window under one tag shows the others it carries.
-        if corner == Corner::Model && !c.tags.is_empty() {
-            let dots = c.tags.len() as u16;
-            let start = end.saturating_sub(text.width() as u16 + if text.is_empty() { 0 } else { 1 } + dots);
-            if start > px {
-                let mut dx = start;
-                for (_, colour) in &c.tags {
-                    put(buf, &mut dx, r.y + 3, end, "●", self.ink(ground, *colour));
+        }
+        let mut x = tx;
+        put(buf, &mut x, r.y + 2, mark_x.saturating_sub(1), &truncate_end(&meta, mark_x.saturating_sub(tx + 1) as usize), self.ink(ground, pal.dim()));
+        // The window's other tags, as dots before the agent's picture.
+        if c.tags.len() > 1 {
+            let dots = c.tags.len() as u16 - 1;
+            let mut dx = mark_x.saturating_sub(dots + 1);
+            if dx > x {
+                for (_, colour) in &c.tags[1..] {
+                    put(buf, &mut dx, r.y + 2, mark_x, "●", self.ink(ground, *colour));
                 }
             }
         }
@@ -1252,14 +1337,12 @@ impl App {
         done.sort_by(|a, b| b.agent.since.cmp(&a.agent.since));
         let end = self.section_title(buf, pics, shelf.x, shelf.y, shelf.right(), "Delivered", Some(done.len()), pal.green(), pal);
         let room = shelf.height.saturating_sub(1);
-        let wanted = if done.is_empty() { 4 } else { done.len() as u16 * CARD_H };
+        let wanted = if done.is_empty() { 3 } else { done.len() as u16 * CARD_H };
         let panel = Rect { x: shelf.x, y: shelf.y + 1, width: shelf.width, height: wanted.min(room) };
-        let ground = self.shape(buf, pics, panel, Shape::new(pal.panel(), 0.7, 0.0, 0.0, PANEL_Z));
+        let ground = self.shape(buf, pics, panel, Shape::new(pal.panel(), 0.6, 0.0, 0.0, PANEL_Z));
         if done.is_empty() {
             let mut x = panel.x + 2;
-            put(buf, &mut x, panel.y + 1, panel.right() - 1, "Nothing finished that you have", self.ink(ground, pal.faint()));
-            let mut x = panel.x + 2;
-            put(buf, &mut x, panel.y + 2, panel.right() - 1, "not looked at yet.", self.ink(ground, pal.faint()));
+            put(buf, &mut x, panel.y + 1, panel.right() - 1, "Nothing finished you have not seen", self.ink(ground, pal.faint()));
             return;
         }
         let fits = (panel.height / CARD_H) as usize;
@@ -1311,8 +1394,10 @@ impl App {
                     None => self.status = Some(("Nothing finished that you have not seen".into(), false)),
                 }
             }
-            KeyCode::Left | KeyCode::Char('h') => self.dash_step(false),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.dash_step(true),
+            KeyCode::Left | KeyCode::Char('h') => self.dash_horizontal(false),
+            KeyCode::Right | KeyCode::Char('l') => self.dash_horizontal(true),
+            KeyCode::Tab => self.dash_step(true),
+            KeyCode::BackTab => self.dash_step(false),
             KeyCode::Up | KeyCode::Char('k') => self.dash_vertical(false),
             KeyCode::Down | KeyCode::Char('j') => self.dash_vertical(true),
             KeyCode::PageUp => self.dash.scroll = self.dash.scroll.saturating_sub(10),
@@ -1337,6 +1422,23 @@ impl App {
             None => 0,
         };
         self.dash_select(i);
+    }
+
+    /// The nearest card in the column to the left or right.
+    fn dash_horizontal(&mut self, right: bool) {
+        let Some(i) = self.dash_index() else { return self.dash_step(true) };
+        let here = self.dash.cards[i].1;
+        let best = self
+            .dash
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, r))| if right { r.x > here.x } else { r.x < here.x })
+            .min_by_key(|(_, (_, r))| (r.x.abs_diff(here.x), r.y.abs_diff(here.y)))
+            .map(|(j, _)| j);
+        if let Some(j) = best {
+            self.dash_select(j);
+        }
     }
 
     /// The nearest card in the row above or below.
@@ -1425,15 +1527,6 @@ fn open_hit(c: &Card) -> Hit {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn models_read_as_a_person_says_them() {
-        assert_eq!(short_model("claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(short_model("claude-sonnet-5-5"), "Sonnet 5.5");
-        assert_eq!(short_model("gemini-4"), "Gemini 4");
-        assert_eq!(short_model("gpt-6"), "GPT 6");
-        assert_eq!(short_model("claude-haiku-5-5-20261201"), "Haiku 5.5.20261201");
-    }
 
     #[test]
     fn every_pose_of_the_crab_is_the_same_size() {
