@@ -489,7 +489,7 @@ impl App {
                 let key = if name == "local" { "local_label".to_string() } else { format!("label in the [[host]] block named {name}") };
                 d.message = vec![
                     "Only the rail's heading changes; ssh and the host itself are not touched.".into(),
-                    format!("Saved in ~/.config/attache-tui.toml as {key}. An empty name gives the default back."),
+                    format!("Saved in ~/.config/attache/config.toml as {key}. An empty name gives the default back."),
                 ];
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
@@ -499,7 +499,7 @@ impl App {
                 d.message = vec![
                     "Any terminal program, shown on the right like Git: macmon, htop, btop, yazi…".into(),
                     "Type its name; its full path is found on this machine and on every connected host,".into(),
-                    "and a [[tool]] block is added to ~/.config/attache-tui.toml.".into(),
+                    "and a [[tool]] block is added to ~/.config/attache/config.toml.".into(),
                 ];
                 d.fields.push(Field::new("Name", ""));
                 d.fields.push(Field::new("Command (a name or a full path, then arguments)", ""));
@@ -516,7 +516,7 @@ impl App {
                 let mut d = Dialog::new("Add a host", Purpose::AddHost);
                 d.message = vec![
                     "Another machine, reached over ssh; it needs tmux, and attache-cli is put there.".into(),
-                    "The block is added at the end of ~/.config/attache-tui.toml.".into(),
+                    "The block is added at the end of ~/.config/attache/config.toml.".into(),
                 ];
                 d.fields.push(Field::new("Name", ""));
                 d.fields.push(Field::new("ssh (an ~/.ssh/config name, or user@host)", ""));

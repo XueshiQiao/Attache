@@ -1,9 +1,11 @@
-//! The TUI's own settings: `~/.config/attache-tui.toml`.
-//!
-//! Its own file and not the Mac app's (`attache.toml`): the owner decided on
-//! 2026-12-05 that the TUI stands as a client of its own. `[[host]]` blocks
-//! use the Mac app's field names, so one can be copied between the two
-//! files. What a host *holds* — tags, projects, icons, the guard — is not a
+//! The TUI's settings: its keys and its `[[host]]` and `[[tool]]` blocks in
+//! `~/.config/attache/config.toml`, the one configuration file on a machine
+//! (the owner's rule, 2026-12-09, issue #51), which attache-cli's tables
+//! (`[[tag]]`, `[[project]]`, `[[icon]]`, `[guard]`) share. Every write is a
+//! read-modify-write under `~/.local/state/attache/config.lock`, the lock
+//! attache-cli takes too, and changes only what it means to; until 2026-12-09
+//! the settings were `~/.config/attache-tui.toml`, moved in once by `load`.
+//! What a host *holds* — tags, projects, icons, the guard — is not a
 //! setting of any client; it stays on the host, read through attache-cli.
 //! `docs/tui-remote.md` has the design.
 
@@ -108,7 +110,7 @@ pub struct Settings {
     /// What the rail's heading calls this machine instead of "This
     /// machine" (`local_label`).
     pub local_label: Option<String>,
-    /// What could not be used, each completing "attache-tui.toml …". Said
+    /// What could not be used, each completing "config.toml …". Said
     /// out loud, never skipped quietly: a host that silently fails to
     /// appear reads as data loss to whoever wrote its block.
     pub problems: Vec<String>,
@@ -129,16 +131,124 @@ impl Default for Settings {
     }
 }
 
-pub fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".config/attache-tui.toml"))
+fn home() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?))
 }
 
-/// The file as it is now; a missing file is every default.
+/// The file's path, through a link into a dotfiles folder when there is
+/// one, so a rename lands on the real file.
+pub fn path() -> Option<PathBuf> {
+    let path = home()?.join(".config/attache/config.toml");
+    Some(std::fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// The settings file until 2026-12-09.
+fn older_path() -> Option<PathBuf> {
+    Some(home()?.join(".config/attache-tui.toml"))
+}
+
+/// The lock every writer of the file holds, attache-cli included.
+fn lock() -> Result<std::fs::File, String> {
+    use std::os::unix::io::AsRawFd;
+    let path = home().ok_or("There is no home folder.")?.join(".local/state/attache/config.lock");
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(file);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("Another program is still changing the settings file.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Writes `text` so that no reader ever sees half of it.
+fn write_whole(path: &std::path::Path, text: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = path.parent().ok_or("There is no folder for the settings file.")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(meta.permissions().mode()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not write {}: {e}", path.display())
+    })
+}
+
+/// The file as it is now; a missing file is every default. The older
+/// settings file is moved in first, once.
 pub fn load() -> Settings {
+    if let Err(why) = move_older_in() {
+        let mut s = match path().map(std::fs::read_to_string) {
+            Some(Ok(text)) => parse(&text),
+            _ => Settings::default(),
+        };
+        s.problems.push(format!("could not take in ~/.config/attache-tui.toml: {why}"));
+        return s;
+    }
     match path().map(std::fs::read_to_string) {
         Some(Ok(text)) => parse(&text),
         _ => Settings::default(),
     }
+}
+
+/// `~/.config/attache-tui.toml` into the one file, then removed. Run before
+/// the interface is up, so its file work is allowed on the main thread.
+fn move_older_in() -> Result<(), String> {
+    let Some(old_path) = older_path() else { return Ok(()) };
+    let Ok(old) = std::fs::read_to_string(&old_path) else { return Ok(()) };
+    let _lock = lock()?;
+    let path = path().ok_or("There is no home folder.")?;
+    let current = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
+    };
+    let merged = merged(&current, &old)?;
+    write_whole(&path, &merged)?;
+    let _ = std::fs::remove_file(&old_path);
+    Ok(())
+}
+
+/// `current` with the older file's settings in it: its keys where
+/// `current` has none of the same name (the one already in force wins),
+/// its `[[host]]` and `[[tool]]` blocks after any already there, any other
+/// table where `current` has none. Everything already in `current` stays as
+/// it was written.
+pub fn merged(current: &str, old: &str) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item};
+    let mut doc: DocumentMut = current.parse().map_err(|e: toml_edit::TomlError| format!("~/.config/attache/config.toml could not be read: {}", e.message()))?;
+    let old: DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| format!("it could not be read: {}", e.message()))?;
+    for (key, item) in old.iter() {
+        match item {
+            Item::ArrayOfTables(blocks) => {
+                if !doc.contains_key(key) {
+                    doc.insert(key, Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+                }
+                if let Some(Item::ArrayOfTables(into)) = doc.get_mut(key) {
+                    for block in blocks.iter() {
+                        let mut block = block.clone();
+                        block.set_position(None);
+                        into.push(block);
+                    }
+                }
+            }
+            _ if doc.contains_key(key) => {}
+            _ => {
+                doc.insert(key, item.clone());
+            }
+        }
+    }
+    Ok(doc.to_string())
 }
 
 pub fn parse(text: &str) -> Settings {
@@ -293,6 +403,7 @@ fn parse_tool(block: &toml::Table) -> Result<ToolConfig, String> {
 /// Reads the settings file, applies `edit` to it, and writes it back with
 /// everything else, comments included, as it was. Off the main thread only.
 pub fn edit_file(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    let _lock = lock()?;
     let path = path().ok_or("There is no home folder.")?;
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -300,10 +411,10 @@ pub fn edit_file(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<()
         Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
     };
     let out = edit(&text)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if out == text {
+        return Ok(());
     }
-    std::fs::write(&path, out).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    write_whole(&path, &out)
 }
 
 /// The file's text with `tool` added at the end as a `[[tool]]` block.
@@ -421,17 +532,7 @@ fn parse_host(block: &toml::Table) -> Result<HostConfig, String> {
 /// `[[host]]` block. An empty label removes the key, giving the default
 /// back. Everything else in the file, comments included, stays as it was.
 pub fn save_label(host: &str, label: &str) -> Result<(), String> {
-    let path = path().ok_or("There is no home folder.")?;
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("Could not read {}: {e}", path.display())),
-    };
-    let out = with_label(&text, host, label)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, out).map_err(|e| format!("Could not write {}: {e}", path.display()))
+    edit_file(|text| with_label(text, host, label))
 }
 
 /// `save_label` on the file's text.
@@ -484,6 +585,25 @@ fn refuse(value: &str, field: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_older_file_moves_in_beside_what_is_there() {
+        let current = "# mine\ncommands = [\"cyolo\"]\nlocal_label = \"Kept\"\n\n[[tag]]\nid = \"a1\"\n\n[[host]]\nname = \"one\"\nssh = \"one\"\n";
+        let old = "# the TUI's\ntmux_socket = \"x\"\nlocal_label = \"Old\"\n\n[[host]]\nname = \"two\" # note\nssh = \"two\"\n\n[[tool]]\nname = \"t\"\nprogram = \"/bin/t\"\nscope = \"local\"\n";
+        let out = merged(current, old).unwrap();
+        assert!(out.starts_with("# mine\ncommands = [\"cyolo\"]\nlocal_label = \"Kept\"\n"), "{out}");
+        let s = parse(&out);
+        assert_eq!(s.local_label.as_deref(), Some("Kept"), "the key already in force wins");
+        assert_eq!(s.local_server, vec!["-L".to_string(), "x".to_string()]);
+        assert_eq!(s.hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(s.tools.len(), 1);
+        assert!(s.problems.is_empty(), "{:?}", s.problems);
+        assert!(out.contains("[[tag]]\nid = \"a1\""), "attache-cli's tables stay: {out}");
+        assert!(out.contains("# note"), "a block's comment comes with it: {out}");
+        // Into nothing: the older file as it was, give or take spacing.
+        let s = parse(&merged("", old).unwrap());
+        assert_eq!((s.hosts.len(), s.tools.len()), (1, 1));
+    }
 
     #[test]
     fn a_label_is_written_and_nothing_else_moves() {

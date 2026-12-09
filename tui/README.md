@@ -62,7 +62,7 @@ agent's mark in text (only where the badge cannot be drawn), the repository and 
 `git` started; the branch left out when it is `main`) and, at the right,
 what the agent is doing: needs you, working, done, idle.
 `sidebar_shows_git = false` and `sidebar_shows_agent_text = false` in
-`~/.config/attache-tui.toml` (see Settings, below) take the place or the
+`~/.config/attache/config.toml` (see Settings, below) take the place or the
 state away (the state then becomes a dot on the first line); an entry is
 always two lines, the picture's height.
 
@@ -143,7 +143,7 @@ Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
 which the TUI installs at start from `cli/dist/` — see "Other machines");
 without it those items are greyed out. The
 Git tool runs
-`git_tool_command` from `~/.config/attache-tui.toml` when set, else
+`git_tool_command` from `~/.config/attache/config.toml` when set, else
 lazygit — as this program's child, not a tmux window.
 
 ### Your own tools
@@ -168,7 +168,7 @@ place, and a click looks it up there. `docs/tui-tools.md` has the design.
 
 ## Settings
 
-`~/.config/attache-tui.toml` holds the TUI's settings. A missing file uses
+`~/.config/attache/config.toml` holds the TUI's settings. A missing file uses
 defaults. Any invalid line is reported in the footer at startup rather than
 silently ignored.
 
@@ -217,7 +217,7 @@ under it, and clicking it again brings them back; a restart keeps the fold.
 `local_label` for this machine, `label` in the host's block — and nothing
 else: an empty name gives the default back.
 **Add Host…** on the rail's right-click menu takes a name and an ssh
-destination, appends the block to `attache-tui.toml` (nothing above it is
+destination, appends the block to `config.toml` (nothing above it is
 touched) and connects it the same way. To start with a host in front:
 
 ```sh

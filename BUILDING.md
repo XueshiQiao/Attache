@@ -26,7 +26,7 @@ non-default tmux server.
 ### Multi-platform `attache-cli` for remote SSH hosts
 
 If you connect `attache-tui` to remote machines over SSH (`[[host]]` in
-`~/.config/attache-tui.toml`), build all four release binaries into `cli/dist/`:
+`~/.config/attache/config.toml`), build all four release binaries into `cli/dist/`:
 
 ```sh
 (cd cli && ./build-all.sh)

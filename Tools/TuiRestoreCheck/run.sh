@@ -47,6 +47,8 @@ FAILED=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
 
+# The TUI's settings in the file it used until 2026-12-09, which it moves
+# into config.toml when it starts (issue #51).
 printf 'tmux_socket = "%s"\n' "$LOCAL" > "$RUN/home/.config/attache-tui.toml"
 cat > "$RUN/home/.config/attache/config.toml" <<'CFG'
 [[tag]]
@@ -91,6 +93,8 @@ CARDS="$RUN/home/.local/state/attache/restore/cards.json"
 start_tui
 for i in $(seq 30); do [ -s "$CARDS" ] && [ "$(grep -c "\"pane\"" "$CARDS")" -ge 4 ] && break; sleep 0.5; done
 [ "$(grep -c '"pane"' "$CARDS" 2>/dev/null)" -ge 4 ] && ok "the TUI's watch wrote a card per pane" || bad "the TUI's watch wrote a card per pane"
+[ ! -e "$RUN/home/.config/attache-tui.toml" ] && grep -q "^tmux_socket = \"$LOCAL\"" "$RUN/home/.config/attache/config.toml" && grep -q '^\[\[tag\]\]' "$RUN/home/.config/attache/config.toml" \
+    && ok "the old settings file moved into config.toml, beside the tags" || bad "the old settings file moved into config.toml"
 
 
 # The rail: no session headings, the chips filter, and a tag set lit.

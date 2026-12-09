@@ -75,7 +75,8 @@ while True:
         pass
 PY
 chmod +x "$RUN/bin/ticker"
-cat > "$RUN/home/.config/attache-tui.toml" <<CFG
+mkdir -p "$RUN/home/.config/attache"
+cat > "$RUN/home/.config/attache/config.toml" <<CFG
 tmux_socket = "$LOCAL"
 git_tool_command = "$RUN/bin/ticker"
 
@@ -177,10 +178,10 @@ again=$(shown_pid); remember "$again"
 prefix T; click_text "Add Tool"; sleep 0.5
 driver send-keys -t drv -l "Tock"; driver send-keys -t drv Tab; driver send-keys -t drv -l "ticker -x"
 driver send-keys -t drv Tab; driver send-keys -t drv Right; driver send-keys -t drv Enter; sleep 3
-grep -q "program = \"$RUN/bin/ticker\"" "$RUN/home/.config/attache-tui.toml" && grep -q 'args = \["-x"\]' "$RUN/home/.config/attache-tui.toml" \
-    && grep -q 'scope = "host"' "$RUN/home/.config/attache-tui.toml" \
-    && ok "Add Tool… wrote the full path, the arguments and the scope" || bad "Add Tool… wrote the block: $(tail -6 "$RUN/home/.config/attache-tui.toml")"
-grep -q '^tmux_socket' "$RUN/home/.config/attache-tui.toml" && grep -q 'name = "Where"' "$RUN/home/.config/attache-tui.toml" \
+grep -q "program = \"$RUN/bin/ticker\"" "$RUN/home/.config/attache/config.toml" && grep -q 'args = \["-x"\]' "$RUN/home/.config/attache/config.toml" \
+    && grep -q 'scope = "host"' "$RUN/home/.config/attache/config.toml" \
+    && ok "Add Tool… wrote the full path, the arguments and the scope" || bad "Add Tool… wrote the block: $(tail -6 "$RUN/home/.config/attache/config.toml")"
+grep -q '^tmux_socket' "$RUN/home/.config/attache/config.toml" && grep -q 'name = "Where"' "$RUN/home/.config/attache/config.toml" \
     && ok "the rest of the file is as it was" || bad "the rest of the file is as it was"
 tock=$(shown_pid); remember "$tock"
 [ -n "$tock" ] && [ "$tock" != "$again" ] && ok "the added tool is put up" || bad "the added tool is put up: '$tock'"

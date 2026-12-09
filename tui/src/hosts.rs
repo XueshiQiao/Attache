@@ -1,5 +1,5 @@
 //! Several hosts in one rail: this machine and every `[[host]]` of
-//! `attache-tui.toml`, each a `HostState` with its own connections.
+//! `~/.config/attache/config.toml`, each a `HostState` with its own connections.
 //!
 //! The code that reads tmux and attache-cli works on `self.h`, one host. The
 //! host in front — the one the content half shows — sits there; the others
@@ -276,19 +276,17 @@ impl App {
         if self.order.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             return Err(format!("There is a host named {name} already."));
         }
-        let path = settings::path().ok_or("There is no home folder.")?;
-        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&block);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&path, text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        settings::edit_file(|current| {
+            let mut text = current.to_string();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&block);
+            Ok(text)
+        })?;
         let tmux = Tmux { bin: "tmux".into(), server: config.tmux_server.clone(), ssh: Some(remote::Ssh::for_host(&config)) };
         let mut state = HostState::new(config.name.clone(), Some(config), tmux);
         state.link = Link::Connecting;

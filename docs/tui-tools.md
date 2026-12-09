@@ -53,7 +53,7 @@ shell prompt. Measured 2026-12-09 with yazi 26.1: a window passed through
 
 ## The configuration: always full paths
 
-`[[tool]]` blocks in `~/.config/attache-tui.toml`. **The file holds full
+`[[tool]]` blocks in `~/.config/attache/config.toml`. **The file holds full
 paths only** (the owner's rule): a person types a name in Add Tool…, and what
 is written is that program's full path, found where it will run. The path
 keeps its symlink (`/opt/homebrew/bin/htop`, never the Cellar path that

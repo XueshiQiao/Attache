@@ -17,11 +17,13 @@ launcher it shows one host at a time and has to be installed and kept current
 on every host, Linux included. `ssh host` and then `attache-tui` there keeps
 working as it always has, for a device that has only a terminal.
 
-## Settings: `~/.config/attache-tui.toml`
+## Settings: `~/.config/attache/config.toml`
 
-The TUI's own file (the owner, 2026-12-05: the TUI is meant to be the client
-they use most, so it does not lean on the Mac app's settings). Nothing is read
-from `~/.config/attache.toml` any more, and nothing is imported from it.
+The one configuration file on the machine (the owner, 2026-12-09, issue
+#51), shared with attache-cli's tables; the TUI's keys and its `[[host]]` and
+`[[tool]]` blocks are in it. Until then the TUI had a file of its own,
+`~/.config/attache-tui.toml`, which it moves in once when it starts. The
+removed Mac app's `~/.config/attache.toml` is not read.
 
 ```toml
 sidebar_shows_git = true

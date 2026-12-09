@@ -116,7 +116,8 @@ Host dead
 CFG
 : > "$RUN/known_hosts_fresh"
 mkdir -p "$RUN/home/.config"
-cat > "$RUN/home/.config/attache-tui.toml" <<CFG
+mkdir -p "$RUN/home/.config/attache"
+cat > "$RUN/home/.config/attache/config.toml" <<CFG
 # a comment of the person's own, which adding a host must keep
 tmux_socket = "$LOCAL"
 
@@ -240,7 +241,7 @@ for _ in $(seq 1 10); do screen | grep -q "no full path on" && break; sleep 0.5;
 screen | grep -q "Echo has no full path on testhost" && pass "a host tool with no path there says so" || fail "a host tool with no path there says so"
 click 0 120 "$(row_of 'no full path on')"
 for _ in $(seq 1 20); do screen | grep -q "tool-[0-9]*-remote" && break; sleep 0.5; done
-grep -q '^testhost = "/bin/sh"$' "$RUN/home/.config/attache-tui.toml" && pass "a click looked it up there and wrote its full path" || fail "a click looked it up there and wrote its full path"
+grep -q '^testhost = "/bin/sh"$' "$RUN/home/.config/attache/config.toml" && pass "a click looked it up there and wrote its full path" || fail "a click looked it up there and wrote its full path"
 far=$(screen | grep -o "tool-[0-9]*-remote" | head -1)
 [ -n "$far" ] && pass "and it runs on testhost" || fail "and it runs on testhost"
 prefix n
@@ -268,8 +269,8 @@ click 0 5 "$(row_of 'TESTHOST')"
 click 2 5 "$(row_of 'TESTHOST')"
 click 0 8 "$(row_of 'Rename…')"
 driver send-keys -t drv C-u; driver send-keys -t drv -l "Studio 甲"; driver send-keys -t drv Enter; sleep 1
-screen | grep -q "STUDIO 甲" && grep -q '^label = "Studio 甲"$' "$RUN/home/.config/attache-tui.toml" \
-    && head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" \
+screen | grep -q "STUDIO 甲" && grep -q '^label = "Studio 甲"$' "$RUN/home/.config/attache/config.toml" \
+    && head -1 "$RUN/home/.config/attache/config.toml" | grep -q "a comment of the person's own" \
     && pass "Rename names the host on the rail and in its block" || fail "Rename names the host on the rail and in its block"
 
 # A host whose key ssh has not seen is refused in batch mode; clicking its
@@ -296,7 +297,7 @@ driver send-keys -t drv -l "new box"; driver send-keys -t drv Tab; driver send-k
 sleep 3
 for _ in $(seq 1 40); do driver send-keys -t drv -l $'\e[<65;5;10M'; done
 for _ in $(seq 1 30); do screen | grep -q "NEW BOX · " && break; sleep 0.5; done
-head -1 "$RUN/home/.config/attache-tui.toml" | grep -q "a comment of the person's own" && tail -3 "$RUN/home/.config/attache-tui.toml" | grep -q 'ssh = "ssh://nobody@127.0.0.1:1"' \
+head -1 "$RUN/home/.config/attache/config.toml" | grep -q "a comment of the person's own" && tail -3 "$RUN/home/.config/attache/config.toml" | grep -q 'ssh = "ssh://nobody@127.0.0.1:1"' \
     && pass "Add Host appends its block and keeps the file's comment" || fail "Add Host appends its block and keeps the file's comment"
 screen | grep -q "NEW BOX · ssh: connect to h" && pass "and the new host says why ssh could not reach it" || fail "and the new host says why ssh could not reach it ($(screen | grep -i "new box" | cut -c1-40))"
 

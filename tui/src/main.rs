@@ -486,7 +486,7 @@ pub struct App {
     focus: Focus,
     rail_scroll: u16,
     /// What a window row's second line shows: `sidebar_shows_git` and
-    /// `sidebar_shows_agent_text` from `~/.config/attache-tui.toml`, read at
+    /// `sidebar_shows_agent_text` from `~/.config/attache/config.toml`, read at
     /// startup.
     rail_git: bool,
     rail_agent_text: bool,
@@ -554,7 +554,7 @@ fn main() {
             "-h" | "--help" => {
                 println!(
                     "usage: attache-tui [-L socket-name | -S socket-path | --host name] [--rail-only | --content-only]\n\n\
-                     --host name      a [[host]] of ~/.config/attache-tui.toml, over ssh\n\
+                     --host name      a [[host]] of ~/.config/attache/config.toml, over ssh\n\
                      --rail-only      only the rail; it drives the --content-only one beside it\n\
                      --content-only   only the content half (chat page or tmux), no rail\n\
                      --dashboard      open the agents dashboard in the attache-tui looked at last\n\
@@ -599,8 +599,8 @@ fn main() {
 fn remote_tmux(name: &str, settings: &settings::Settings) -> Result<Tmux, String> {
     let host = settings.hosts.iter().find(|h| h.name == name).ok_or_else(|| {
         let known: Vec<&str> = settings.hosts.iter().map(|h| h.name.as_str()).collect();
-        let problems = settings.problems.iter().map(|p| format!("\n  ~/.config/attache-tui.toml {p}")).collect::<String>();
-        format!("no [[host]] named {name:?} in ~/.config/attache-tui.toml (there: {known:?}){problems}")
+        let problems = settings.problems.iter().map(|p| format!("\n  ~/.config/attache/config.toml {p}")).collect::<String>();
+        format!("no [[host]] named {name:?} in ~/.config/attache/config.toml (there: {known:?}){problems}")
     })?;
     let ssh = remote::Ssh::for_host(host);
     if !ssh.master_alive() {
@@ -836,7 +836,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         size,
         cell_px,
         // A block that could not be used is said, not skipped quietly.
-        status: settings.problems.first().map(|p| (format!("~/.config/attache-tui.toml {p}"), true)).or(match &installed_here {
+        status: settings.problems.first().map(|p| (format!("~/.config/attache/config.toml {p}"), true)).or(match &installed_here {
             Ok(install::Outcome::Installed { version, .. }) => Some((format!("Installed attache-cli {version}"), false)),
             Ok(install::Outcome::Current(_)) => None,
             Err(why) => Some((format!("attache-cli: {why}"), true)),

@@ -54,7 +54,7 @@ exactly the same path a menu click does.
   re-reads the pane before pressing anything — so an idle prompt never receives
   a stray `Esc` or `Tab`.
 - **Multi-host over SSH.** Add `[[host]]` entries in
-  `~/.config/attache-tui.toml` (or use **Add Host…** from the rail menu). Every
+  `~/.config/attache/config.toml` (or use **Add Host…** from the rail menu). Every
   host shares the same rail over a single SSH master connection, with automatic
   `attache-cli` deployment when `cli/dist/` is built.
 - **Right-hand tools.** Open **Git** (`lazygit` by default, configurable via
@@ -74,9 +74,10 @@ exactly the same path a menu click does.
 - **Browser access.** [attache-web](web/README.md) serves the exact same
   `attache-tui` to a browser tab over a localhost-only authenticated WebSocket,
   ideal over `ssh -L`.
-- **Plain-text configuration.** TUI settings live in
-  `~/.config/attache-tui.toml`; per-host projects, tags, icons and guard rules
-  live in `~/.config/attache-{projects,tags,icons,guard}.toml`.
+- **Plain-text configuration.** One file per machine,
+  `~/.config/attache/config.toml`: the TUI's settings and hosts, and that
+  machine's projects, tags, icons and guard rules. Everything the programs
+  make for themselves is under `~/.local/state/attache/`.
 
 ## Privacy
 
@@ -162,12 +163,12 @@ MIT — see [LICENSE](LICENSE).
 
 - **Agent 对话页。** 运行 Claude Code 或 Antigravity 的窗口默认展示结构化对话页（按 `Ctrl-] t` 可随时切回原始 tmux 面板）。支持 Markdown、代码高亮、方框表格、内联图片与 Mermaid 图表（自动适配 kitty 图形协议、iTerm2 内联图或半块字符回退）、可折叠的思考与工具 diff、交互式审批/提问/面板 Dock、提示词建议补全（`Tab` 或 `→`），以及每轮耗时、缓存命中率、`tok/s` 与按公开价计算的费用。单窗口内多个分屏跑着不同 Agent 时，顶部会自动列出各自标签页。
 - **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-cli input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
-- **多主机 SSH 管理。** 在 `~/.config/attache-tui.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `cli/dist/` 后还会自动将 `attache-cli` 部署到远端主机。
+- **多主机 SSH 管理。** 在 `~/.config/attache/config.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `cli/dist/` 后还会自动将 `attache-cli` 部署到远端主机。
 - **右侧工具栏。** 在当前窗口所在仓库打开 **Git**（默认 `lazygit`，可通过 `git_tool_command` 替换），或通过 `gh` 查看 **PRs** 与 **Issues**（仅在打开、切换筛选或手动刷新时请求，绝不定时轮询）。
 - **左栏与工作流。** 拖拽排序或跨会话移动窗口、双击改名、隐藏窗口但不杀进程（从 `N hidden · show` 恢复）、保存常用项目、给窗口打彩色标签、设置项目图标（`~/.config/attache/config.toml` 里的 `[[icon]]`），并内置 AI 订阅用量监控，无需再依赖单独的桌面 App。
 - **快捷键。** 按 `Ctrl-]` 后接 `n`/`p`（上/下个窗口）、`1`–`9`（当前会话窗口）、`s`/`S`（上/下个会话）、`c`（新窗口）、`r`/`h`/`x`（改名/隐藏/杀掉）、`t`（切换对话/终端）、`g`（Git）、`P`/`i`（PRs/Issues）、`Tab`（切换焦点）、`b`（收起/展开左栏）、`q`（退出 `attache-tui`）。完整快捷键见 [tui/README.md](tui/README.md)。
 - **浏览器访问。** [attache-web](web/README.md) 可通过仅监听本机回环地址且带令牌校验的 WebSocket，把同一个 `attache-tui` 直接放进浏览器标签页，配合 `ssh -L` 即可远程使用。
-- **纯文本配置。** TUI 设置保存在 `~/.config/attache-tui.toml`；各主机上的项目、标签、图标与隐私规则分别保存在 `~/.config/attache-{projects,tags,icons,guard}.toml`。
+- **纯文本配置。** 每台机器只有一个配置文件 `~/.config/attache/config.toml`：TUI 的设置和主机列表，以及这台机器上的项目、标签、图标与隐私规则。程序自己生成的数据都在 `~/.local/state/attache/`。
 
 ## 隐私说明
 

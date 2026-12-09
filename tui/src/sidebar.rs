@@ -166,7 +166,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The Git tool's command: `git_tool_command` in `~/.config/attache-tui.toml`
+/// The Git tool's command: `git_tool_command` in `~/.config/attache/config.toml`
 /// when set, read each time the tool starts, else lazygit. The first word is
 /// the program, found by its full path.
 fn git_tool_command() -> (String, Vec<String>) {
@@ -481,7 +481,7 @@ impl App {
                 let found = if name.contains('/') { Some(PathBuf::from(&name)).filter(|p| p.is_file()) } else { find_on_path(&name) };
                 let Some(program) = found else {
                     return Want::Say(
-                        format!("{name} was not found. Install it, or set git_tool_command in ~/.config/attache-tui.toml."),
+                        format!("{name} was not found. Install it, or set git_tool_command in ~/.config/attache/config.toml."),
                         None,
                     );
                 };
@@ -500,7 +500,7 @@ impl App {
             }
             Tool::Custom(name) => {
                 let Some(config) = self.side.tools.iter().find(|t| &t.name == name) else {
-                    return Want::Say(format!("There is no tool named {name} in ~/.config/attache-tui.toml any more."), None);
+                    return Want::Say(format!("There is no tool named {name} in ~/.config/attache/config.toml any more."), None);
                 };
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 let local = |program: &str, cwd: Option<PathBuf>, key: String, context: Option<String>| {
@@ -518,7 +518,7 @@ impl App {
                     Want::Say(
                         format!(
                             "{name} has no full path on {title} yet. Click here (or press Enter) to look it up there; \
-                             the path is written into ~/.config/attache-tui.toml."
+                             the path is written into ~/.config/attache/config.toml."
                         ),
                         Some((name.clone(), on.to_string())),
                     )
@@ -672,7 +672,7 @@ impl App {
         let settings = crate::settings::load();
         let problems: Vec<String> = settings.problems.iter().filter(|p| p.contains("tool")).cloned().collect();
         if let Some(problem) = problems.first() {
-            self.status = Some((format!("attache-tui.toml {problem}"), true));
+            self.status = Some((format!("config.toml {problem}"), true));
         }
         self.side.tools = settings.tools;
         let names: Vec<String> = self.side.tools.iter().map(|t| format!("tool:{}", t.name)).collect();
@@ -748,7 +748,7 @@ impl App {
                 Ok((name, missing)) => {
                     app.reload_tools();
                     app.status = Some(if missing.is_empty() {
-                        (format!("Added {name} to ~/.config/attache-tui.toml"), false)
+                        (format!("Added {name} to ~/.config/attache/config.toml"), false)
                     } else {
                         (format!("Added {name}; not found on {} (it is looked up again there when shown)", missing.join(", ")), false)
                     });
