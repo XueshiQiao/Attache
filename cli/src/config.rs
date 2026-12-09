@@ -192,6 +192,14 @@ fn move_older_in() -> Result<(), String> {
     }
     if let Some(text) = text {
         let path = file();
+        // A file that read before the move must read after it; otherwise
+        // nothing is written and nothing is removed, and the reason is said.
+        let before = read_file(&path)?.unwrap_or_default();
+        if before.parse::<toml::Table>().is_ok() {
+            if let Err(e) = text.parse::<toml::Table>() {
+                return Err(format!("moving the older files into {} would leave it unreadable ({}); nothing was moved", path.display(), e.message()));
+            }
+        }
         write_atomic(&path, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         if let (Some(old_mode), Ok(meta)) = (mode, fs::metadata(&path)) {
             let now = meta.permissions().mode() & 0o777;
@@ -393,6 +401,20 @@ mod tests {
             text.replace("image = \"~/.config/attache-icons/a.png\"", "image = \"~/.config/attache/icons/a.png\"")
                 .replace("image = \"/h/.config/attache-icons/b.png\"", "image = \"/h/.config/attache/icons/b.png\"")
         );
+    }
+
+    #[test]
+    fn a_move_that_would_not_read_is_refused_and_moves_nothing() {
+        crate::paths::TEST_HOME.with(|h| *h.borrow_mut() = Some(tempfile::tempdir().unwrap().keep()));
+        let config = crate::paths::home().join(".config");
+        fs::create_dir_all(config.join("attache")).unwrap();
+        fs::write(config.join("attache/config.toml"), "tag = 1\n").unwrap();
+        fs::write(config.join("attache-tags.toml"), "[[tag]]\nid = \"a1\"\n").unwrap();
+        let why = read().unwrap_err();
+        assert!(why.contains("nothing was moved"), "{why}");
+        assert_eq!(fs::read_to_string(config.join("attache/config.toml")).unwrap(), "tag = 1\n");
+        assert!(config.join("attache-tags.toml").exists());
+        crate::paths::TEST_HOME.with(|h| *h.borrow_mut() = None);
     }
 
     #[test]

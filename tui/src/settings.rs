@@ -219,36 +219,64 @@ fn move_older_in() -> Result<(), String> {
     Ok(())
 }
 
-/// `current` with the older file's settings in it: its keys where
-/// `current` has none of the same name (the one already in force wins),
-/// its `[[host]]` and `[[tool]]` blocks after any already there, any other
-/// table where `current` has none. Everything already in `current` stays as
-/// it was written.
+/// `current` with the older file's settings in it, as text: its keys above
+/// the first table go in above `current`'s first table (a key `current`
+/// already has is kept as a comment — the one in force wins), and its
+/// tables — `[[host]]`, `[[tool]]` with each one's `[tool.program_on]` —
+/// after everything, in the order they were written. Everything already in
+/// `current` stays byte for byte, and the older file's comments come along.
+///
+/// Text, not a TOML document re-rendered: the first version merged with
+/// toml_edit, which kept each `[tool.program_on]`'s position from the older
+/// file while the `[[tool]]` above it moved, so the table came out ahead of
+/// its tool and the whole file stopped parsing (2026-12-09, on the owner's
+/// machine). The result must parse, or nothing is written.
 pub fn merged(current: &str, old: &str) -> Result<String, String> {
-    use toml_edit::{DocumentMut, Item};
-    let mut doc: DocumentMut = current.parse().map_err(|e: toml_edit::TomlError| format!("~/.config/attache/config.toml could not be read: {}", e.message()))?;
-    let old: DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| format!("it could not be read: {}", e.message()))?;
-    for (key, item) in old.iter() {
-        match item {
-            Item::ArrayOfTables(blocks) => {
-                if !doc.contains_key(key) {
-                    doc.insert(key, Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
-                }
-                if let Some(Item::ArrayOfTables(into)) = doc.get_mut(key) {
-                    for block in blocks.iter() {
-                        let mut block = block.clone();
-                        block.set_position(None);
-                        into.push(block);
-                    }
-                }
-            }
-            _ if doc.contains_key(key) => {}
-            _ => {
-                doc.insert(key, item.clone());
-            }
+    let have: toml::Table = if current.trim().is_empty() {
+        toml::Table::new()
+    } else {
+        current.parse().map_err(|e: toml::de::Error| format!("~/.config/attache/config.toml could not be read: {}", e.message()))?
+    };
+    old.parse::<toml::Table>().map_err(|e| format!("it could not be read: {}", e.message()))?;
+    let old_lines: Vec<&str> = old.trim_end_matches('\n').split('\n').collect();
+    let is_header = |l: &str| l.trim_start().starts_with('[');
+    let split = old_lines.iter().position(|l| is_header(l)).unwrap_or(old_lines.len());
+    let mut keys: Vec<String> = Vec::new();
+    let mut comments: Vec<&str> = Vec::new();
+    for line in &old_lines[..split] {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            comments.push(line);
+            continue;
         }
+        let key = t.split('=').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+        keys.push(if have.contains_key(key) { format!("# {line}") } else { (*line).to_string() });
     }
-    Ok(doc.to_string())
+    let mut lines: Vec<String> = if current.is_empty() {
+        Vec::new()
+    } else {
+        current.trim_end_matches('\n').split('\n').map(str::to_string).collect()
+    };
+    if !keys.is_empty() {
+        let at = lines.iter().position(|l| is_header(l)).unwrap_or(lines.len());
+        let mut block = vec!["# moved here from ~/.config/attache-tui.toml".to_string()];
+        block.extend(keys);
+        if at < lines.len() {
+            block.push(String::new());
+        }
+        lines.splice(at..at, block);
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("# ---- moved here from ~/.config/attache-tui.toml ----\n");
+    for line in comments.iter().chain(old_lines[split..].iter()) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.parse::<toml::Table>().map_err(|e| format!("the two files would not make one that reads: {}", e.message()))?;
+    Ok(out)
 }
 
 pub fn parse(text: &str) -> Settings {
@@ -589,20 +617,24 @@ mod tests {
     #[test]
     fn the_older_file_moves_in_beside_what_is_there() {
         let current = "# mine\ncommands = [\"cyolo\"]\nlocal_label = \"Kept\"\n\n[[tag]]\nid = \"a1\"\n\n[[host]]\nname = \"one\"\nssh = \"one\"\n";
-        let old = "# the TUI's\ntmux_socket = \"x\"\nlocal_label = \"Old\"\n\n[[host]]\nname = \"two\" # note\nssh = \"two\"\n\n[[tool]]\nname = \"t\"\nprogram = \"/bin/t\"\nscope = \"local\"\n";
+        let old = "# the TUI's\ntmux_socket = \"x\"\nlocal_label = \"Old\"\n\n[[host]]\nname = \"two\" # note\nssh = \"two\"\n\n[[tool]]\nname = \"t\"\nprogram = \"/bin/t\"\nscope = \"host\"\n\n[tool.program_on]\ntwo = \"/opt/t\"\n\n[[tool]]\nname = \"u\"\nprogram = \"/bin/u\"\nscope = \"folder\"\n\n[tool.program_on]\ntwo = \"/opt/u\"\n";
         let out = merged(current, old).unwrap();
         assert!(out.starts_with("# mine\ncommands = [\"cyolo\"]\nlocal_label = \"Kept\"\n"), "{out}");
         let s = parse(&out);
         assert_eq!(s.local_label.as_deref(), Some("Kept"), "the key already in force wins");
         assert_eq!(s.local_server, vec!["-L".to_string(), "x".to_string()]);
         assert_eq!(s.hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
-        assert_eq!(s.tools.len(), 1);
+        // Each tool keeps its own `program_on` (the toml_edit version put
+        // these ahead of their tools and the file stopped parsing).
+        assert_eq!(s.tools.iter().map(|t| (t.name.as_str(), t.program_for("two"))).collect::<Vec<_>>(), [("t", Some("/opt/t")), ("u", Some("/opt/u"))]);
         assert!(s.problems.is_empty(), "{:?}", s.problems);
         assert!(out.contains("[[tag]]\nid = \"a1\""), "attache-cli's tables stay: {out}");
         assert!(out.contains("# note"), "a block's comment comes with it: {out}");
         // Into nothing: the older file as it was, give or take spacing.
         let s = parse(&merged("", old).unwrap());
-        assert_eq!((s.hosts.len(), s.tools.len()), (1, 1));
+        assert_eq!((s.hosts.len(), s.tools.len()), (1, 2));
+        // Two files that cannot make one that reads: nothing is made.
+        assert!(merged("tool = 1\n", old).is_err());
     }
 
     #[test]
