@@ -113,14 +113,13 @@ SSH hosts, build `cli/dist/` with `(cd cli && ./build-all.sh)`. See
 
 - [tui/README.md](tui/README.md) — `attache-tui` shortcuts, settings, multi-host SSH, chat page and internals
 - [cli/README.md](cli/README.md) — `attache-cli` commands, JSON protocol, projects, tags, icons and Privacy Guard
-- [web/README.md](web/README.md) — `attache-web` browser frontend for `attache-tui`
+- [web/README.md](web/README.md) — `attache-web` browser frontend for `attache-tui` (not released)
 - [BUILDING.md](BUILDING.md) — building, testing and cross-compiling `attache-cli`
 - [AGENTS.md](AGENTS.md) — architecture invariants and development notes
 - [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — open work
 
-This repository also contains an older native macOS app under `Attache/`, which
-is not currently the primary focus (see [BUILDING.md](BUILDING.md) if you need
-to build it).
+The earlier native macOS app was removed on 2026-12-09 (issue #52); it is in
+the git history before that date.
 
 ## Known limits
 
@@ -199,12 +198,12 @@ tui/target/release/attache-tui
 
 - [tui/README.md](tui/README.md) — `attache-tui` 快捷键、配置、多机 SSH、对话页与内部实现
 - [cli/README.md](cli/README.md) — `attache-cli` 命令、JSON 协议、项目/标签/图标与 Privacy Guard
-- [web/README.md](web/README.md) — `attache-web` 浏览器端入口
+- [web/README.md](web/README.md) — `attache-web` 浏览器端入口（不随发布版本提供）
 - [BUILDING.md](BUILDING.md) — 构建、测试与交叉编译 `attache-cli` 说明
 - [AGENTS.md](AGENTS.md) — 架构不变量与开发规范
 - [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — 待办事项
 
-本仓库中的 `Attache/` 目录还包含一个早期原生 macOS 应用，目前不再作为主推方向（如需自行构建，见 [BUILDING.md](BUILDING.md)）。
+早期的原生 macOS 应用已于 2026-12-09 移除（issue #52），需要时可在这之前的 git 历史里找到。
 
 ## 已知限制
 
