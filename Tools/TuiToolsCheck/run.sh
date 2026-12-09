@@ -22,7 +22,7 @@ RUN=$(mktemp -d /tmp/attache-tuitools.XXXXXX)
 RUN=$(cd "$RUN" && pwd -P)
 LOCAL="attache-tuitools-$$"
 DRIVER="attache-tuitools-driver-$$"
-mkdir -p "$RUN/home/.config" "$RUN/w/alpha" "$RUN/w/beta" "$RUN/bin"
+mkdir -p "$RUN/home/.config" "$RUN/w/alpha" "$RUN/w/beta" "$RUN/w/gamma" "$RUN/bin"
 local_() { "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
 driver() { "$TMUX_BIN" -u -L "$DRIVER" -f /dev/null "$@"; }
 tui_pid() { cat "$RUN/tui.pid" 2>/dev/null; }
@@ -92,6 +92,7 @@ CFG
 
 local_ new-session -d -s Dev -x 120 -y 40 -c "$RUN/w/alpha" /bin/sh -c 'exec sleep 100000'
 local_ new-window -d -t "=Dev:" -c "$RUN/w/beta" /bin/sh -c 'exec sleep 100000'
+local_ new-window -d -t "=Dev:" -c "$RUN/w/gamma" /bin/sh -c 'exec sleep 100000'
 # tmux's own status line names this machine; nothing here needs it.
 local_ set -g status off
 
@@ -128,18 +129,33 @@ prefix n
 # Where follows the folder: a copy in beta; Tick is paused meanwhile.
 click_text " Where "; sleep 1
 beta=$(shown_pid); remember "$beta"
+# Past starting (STARTING in sidebar.rs): only then is a copy paused.
+sleep 3
 [[ "$(shown_dir)" == */w/beta ]] && ok "Where runs in the window's folder" || bad "Where runs in the window's folder: $(shown_dir)"
 [ "$(shown_pwd)" = same ] && ok "Where's PWD names that folder too" || bad "Where's PWD names that folder too: $(shown_pwd)"
 paused "$tick" && ok "Tick is paused while out of sight" || bad "Tick is paused while out of sight: $(state "$tick")"
 
 prefix p
 alpha=$(shown_pid); remember "$alpha"
+sleep 3
 [[ "$(shown_dir)" == */w/alpha ]] && [ "$alpha" != "$beta" ] && ok "another folder, another copy of Where" || bad "another folder, another copy of Where: $(shown_dir) $alpha/$beta"
 paused "$beta" && ok "beta's copy is paused, not ended" || bad "beta's copy is paused, not ended: $(state "$beta")"
 
 prefix n
 [ "$(shown_pid)" = "$beta" ] && ! paused "$beta" && ok "back in beta, its copy is continued" || bad "back in beta, its copy is continued: $(shown_pid) $(state "$beta")"
 paused "$alpha" && ok "alpha's copy is paused now" || bad "alpha's copy is paused now: $(state "$alpha")"
+
+# A window passed through: its copy, still starting, is ended, not paused.
+# Paused there, yazi gave up waiting for the terminal's answers and read
+# them as typed keys when it was shown again.
+hups_before=$(cat "$RUN/hups" 2>/dev/null | wc -l | tr -d " ")
+local_ select-window -t "=Dev:2"; sleep 0.3; local_ select-window -t "=Dev:1"; sleep 3
+[ "$(shown_pid)" = "$beta" ] && ok "passing through gamma comes back to beta's copy" || bad "passing through gamma: $(shown_pid) vs $beta"
+gamma=$(tail -n +$((hups_before + 1)) "$RUN/hups" 2>/dev/null | head -1)
+stopped=$(ps -axo pid=,stat=,command= | awk -v r="$RUN/bin/ticker" '$2 ~ /^T/ && index($0, r)' | awk '{print $1}' | grep -vx -e "$alpha" -e "$tick" | tr '\n' ' ')
+[ -n "$gamma" ] && [ -z "$stopped" ] && ok "gamma's copy, still starting, was ended, not paused" \
+    || bad "gamma's copy was ended, not paused: hung up '$gamma', stopped '$stopped'"
+paused "$alpha" && ok "and alpha's paused copy was kept" || bad "alpha's paused copy was kept: $(state "$alpha")"
 
 click_text " Tick "; sleep 1
 [ "$(shown_pid)" = "$tick" ] && ! paused "$tick" && ok "Tick shown again is the same process, running" || bad "Tick shown again: $(shown_pid) $(state "$tick")"

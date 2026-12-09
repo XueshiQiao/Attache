@@ -29,7 +29,8 @@ the current window or host changes (only on a fresh list from tmux, never on a t
     else: start a new copy
 
 a copy goes out of sight (another tab, the side closed, another folder or host):
-    it is paused with SIGSTOP on its process group, not ended
+    if it was started less than 3 s ago (still starting): it is ended
+    else: it is paused with SIGSTOP on its process group, not ended
         (keep_running = true leaves it running instead)
     a folder tool keeps at most 3 copies; the one looked at longest ago is ended
 
@@ -41,6 +42,14 @@ Paused rather than left running because a hidden htop or macmon redraws every
 second for nobody, and lazygit fetches on its own timer: hidden work is
 exactly what the project's rules forbid. Paused rather than ended because the
 point of a `host` or `local` tool is that it does not restart.
+
+Ended rather than paused while it is still starting, because a program asks
+the terminal things as it starts and gives up waiting after about a second.
+yazi paused in the middle (a window passed through on the way to another)
+said "Terminal response timeout" when it was shown again, and the answers,
+arriving late, were read as typed keys: the `;` in `11;rgb:…` opened its
+shell prompt. Measured 2026-12-09 with yazi 26.1: a window passed through
+10–50 ms after the copy started did it every time.
 
 ## The configuration: always full paths
 

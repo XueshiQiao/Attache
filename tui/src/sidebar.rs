@@ -64,6 +64,16 @@ impl Tool {
 /// A folder tool keeps at most this many copies, the one shown included.
 const FOLDER_COPIES: usize = 3;
 
+/// How long a new copy is still starting. A program asks the terminal
+/// things as it starts and gives up waiting after about a second (yazi:
+/// "Terminal response timeout"); paused in the middle, it gives up as soon
+/// as it is continued, and the answers then arrive as typed keys — the `;`
+/// in `11;rgb:…` opened yazi's shell prompt. Measured with yazi 26.1 on
+/// 2026-12-09: a window passed through 10–50 ms after the copy started did
+/// it every time. A copy that young holds nothing worth keeping, so it is
+/// ended rather than paused.
+const STARTING: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// A copy out of sight.
 struct Parked {
     tool: String,
@@ -101,6 +111,9 @@ pub struct Sidebar {
     context: Option<String>,
     folder_scope: bool,
     keep_running: bool,
+    /// When the shown copy was started; None for one continued from paused,
+    /// which was past starting when it was paused.
+    started: Option<Instant>,
     /// The shown program quit: its last screen stays, and Enter or a click
     /// runs it again.
     exited: bool,
@@ -319,6 +332,11 @@ impl App {
         let Some(term) = self.side.term.take() else { return };
         let Some(key) = key.filter(|_| !exited) else { return };
         let paused = !self.side.keep_running;
+        if paused && self.side.started.take().is_some_and(|t| t.elapsed() < STARTING) {
+            // Dropping it hangs it up, off the main thread.
+            drop(term);
+            return;
+        }
         if paused {
             term.signal_group(libc::SIGSTOP);
         }
@@ -373,6 +391,7 @@ impl App {
         self.side.context = parked.context.clone();
         self.side.folder_scope = parked.folder_scope;
         self.side.keep_running = !paused;
+        self.side.started = None;
         let Some(mut term) = parked.term.take() else { return };
         drop(parked);
         let Some(body) = self.layout().side_body() else {
@@ -415,6 +434,7 @@ impl App {
                 self.side.context = launch.context;
                 self.side.folder_scope = launch.folder_scope;
                 self.side.keep_running = launch.keep_running;
+                self.side.started = Some(Instant::now());
                 self.side.message = None;
                 self.side.look_up = None;
             }
