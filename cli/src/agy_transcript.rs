@@ -20,7 +20,7 @@
 //!   call's arguments have it whole. A message from the person ends it.
 
 use crate::time::parse_iso;
-use crate::chat::{line_diff, lines, take, DiffLine, Item, PlanStep, Said, Transcript, Turn};
+use crate::chat::{line_diff, lines, take, Before, DiffLine, Item, PlanStep, Said, Transcript, Turn};
 use crate::claude_transcript::str_of;
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
@@ -51,9 +51,9 @@ pub struct AgyTranscript {
     /// The running turn. agy writes no time a request went out, so it has
     /// no model time and no rate.
     turn: Turn,
-    /// What the last request sent, which the next is compared with
-    /// (`chat::lost_cache`).
-    sent_before: Option<u64>,
+    /// The last request, which the next is judged against
+    /// (`chat::judge_cache`).
+    before: Option<Before>,
     files: HashSet<String>,
 }
 
@@ -71,7 +71,7 @@ impl AgyTranscript {
         self.last_at = None;
         self.people = self.people_before;
         self.turn = Turn::default();
-        self.sent_before = None;
+        self.before = None;
         self.files.clear();
         let steps = std::mem::take(&mut self.steps);
         for (index, line) in &steps {
@@ -144,9 +144,11 @@ impl AgyTranscript {
                 let n = |k: &str| step.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let in_window = n("input_tokens") + n("cache_read_tokens");
                 if in_window > 0 {
-                    self.turn
-                        .count_cache(self.sent_before, in_window, n("cache_read_tokens"));
-                    self.sent_before = Some(in_window);
+                    self.before = Some(self.turn.count_cache(
+                        self.before,
+                        in_window,
+                        n("cache_read_tokens"),
+                    ));
                 }
                 self.turn.requests += 1;
                 self.turn.input += in_window;
@@ -729,14 +731,20 @@ mod tests {
             )
         };
         let t = read(&[
+            // A new conversation: its first two requests both read nothing
+            // (seen on the owner's, 2026-11-30), which is a cache still
+            // being made, not one lost.
             user(0, "a"),
-            answer(1, "one"),
-            user(2, "b"),
-            // Half an hour later the whole conversation is sent again, then
-            // the next request in the turn hits.
-            cold(3),
-            answer(4, "two"),
-            user(5, "c"),
+            cold(1),
+            cold(2),
+            answer(3, "one"),
+            user(4, "b"),
+            // Later the whole conversation is sent again: lost. The request
+            // after it reads nothing too, and that is the same loss.
+            cold(5),
+            cold(6),
+            answer(7, "two"),
+            user(8, "c"),
         ]);
         let lost: Vec<_> = t
             .items()
@@ -746,7 +754,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // The conversation's first request has nothing to lose.
         assert_eq!(lost, vec![None, Some(0), Some(1)]);
     }
 

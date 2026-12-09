@@ -15,7 +15,7 @@
 //! - A tool's result can come in a later line than its call, so earlier
 //!   history is read by reading again from further back, not patched in.
 
-use crate::chat::{line_diff, lines, take, DiffLine, Item, Said, Transcript, Turn};
+use crate::chat::{judge_cache, line_diff, lines, take, Before, DiffLine, Item, Said, Transcript, Turn};
 use crate::time::{parse_iso, parse_iso_ms};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -43,9 +43,9 @@ pub struct ClaudeTranscript {
     /// in the order they went out, and the rest of its counts.
     requests: Vec<(String, Request)>,
     started: HashMap<String, u64>,
-    /// What the last request before the running turn sent, which the
-    /// turn's first request is compared with (`chat::lost_cache`).
-    sent_before: Option<u64>,
+    /// The last request before the running turn, which the turn's first
+    /// request is judged against (`chat::judge_cache`).
+    before: Option<Before>,
     turn: Turn,
     files: HashSet<String>,
 }
@@ -163,8 +163,8 @@ impl ClaudeTranscript {
             None
         } else {
             let t = self.turn_so_far();
-            if let Some((_, r)) = self.requests.last() {
-                self.sent_before = Some(r.sent());
+            for (_, r) in &self.requests {
+                self.before = Some(judge_cache(self.before, r.sent(), r.cache_read).1);
             }
             self.requests.clear();
             self.started.clear();
@@ -189,10 +189,9 @@ impl ClaudeTranscript {
         let mut t = self.turn.clone();
         t.requests = self.requests.len() as u64;
         t.files = self.files.len() as u64;
-        let mut previous = self.sent_before;
+        let mut before = self.before;
         for (_, r) in &self.requests {
-            t.count_cache(previous, r.sent(), r.cache_read);
-            previous = Some(r.sent());
+            before = Some(t.count_cache(before, r.sent(), r.cache_read));
             t.input += r.sent();
             t.cache_read += r.cache_read;
             t.cache_write += r.cache_write;

@@ -288,8 +288,11 @@ interrupted, cost_usd}`: `input` is everything sent, summed over the requests
 conversation again); `cache_lost` (0.3.41) is how many of the requests
 found the prompt cache gone — read back less than half of what they share
 with the request before them (the smaller of the two, so a compaction does
-not count), when that is at least 10,000 tokens; the conversation's first
-request is never one. The summed share cached cannot say this: one request
+not count), when that is at least 10,000 tokens, and only when the request
+before them read back its own share (0.3.42): the conversation's first
+request is never one, nor is a request right after one that started cold —
+Gemini often reads nothing in the second request of a new conversation, and
+after a loss a second empty read is the same loss. The summed share cached cannot say this: one request
 that sent everything again hides among sixty that hit; `output` includes `thinking`; `model_ms` is the
 requests' time from going out to their last record, and `timed_output`
 the output of those requests, so their ratio is a rate that includes the

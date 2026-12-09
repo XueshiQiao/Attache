@@ -176,7 +176,7 @@ pub struct Turn {
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// How many of its requests found the prompt cache gone (`lost_cache`).
+    /// How many of its requests found the prompt cache gone (`judge_cache`).
     /// The share cached cannot say it: summed over a long turn, one request
     /// that sent 170k tokens again hides among sixty that hit.
     pub cache_lost: u64,
@@ -214,12 +214,14 @@ impl Turn {
     }
 
     /// Counts one request: `sent` is everything it sent (fresh, read from
-    /// the cache and written to it), `read` what was read from the cache,
-    /// `previous` what the request before it sent.
-    pub fn count_cache(&mut self, previous: Option<u64>, sent: u64, read: u64) {
-        if lost_cache(previous, sent, read) {
+    /// the cache and written to it), `read` what was read from the cache.
+    /// Returns what the next request is judged against.
+    pub fn count_cache(&mut self, before: Option<Before>, sent: u64, read: u64) -> Before {
+        let (lost, next) = judge_cache(before, sent, read);
+        if lost {
             self.cache_lost += 1;
         }
+        next
     }
 
     /// Counts a file change shown as a diff.
@@ -405,24 +407,43 @@ pub mod line_diff {
     }
 }
 
-/// Whether a request found the prompt cache gone. Each request sends the
-/// conversation so far again, so everything the request before it sent is
-/// a prefix this one shares, and a warm cache serves it: a request that read
-/// back less than half of that paid to send it again. Counted against the
-/// smaller of the two, because a compaction or a rewind makes the next
-/// request shorter and the old prefix is then not this request's to read.
-/// Both kinds were seen in the owner's agy transcripts (2026-12-09): a
-/// request after a 30-minute gap that read back nothing of 170k, and one an
-/// hour later that read back only the 18k system prompt of a 200k
-/// conversation — which a bare "anything read" test would call a hit. The first request has nothing to compare
-/// with, and below 10k tokens a cache may never have been written at all
-/// (Claude caches nothing under 1,024–4,096 tokens, by model).
-pub fn lost_cache(previous: Option<u64>, sent: u64, read: u64) -> bool {
-    let Some(previous) = previous else {
-        return false;
+/// The request before, as the next one is judged against it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Before {
+    /// Everything it sent.
+    pub sent: u64,
+    /// It read back what it shared with the request before it: the cache
+    /// was there, so it can be lost now.
+    pub warm: bool,
+}
+
+/// Whether a request found the prompt cache gone, and what the next request
+/// is judged against. Each request sends the conversation so far again, so
+/// everything the request before it sent is a prefix this one shares: a
+/// request that read back less than half of that paid to send it again.
+/// Counted against the smaller of the two, because a compaction or a rewind
+/// makes the next request shorter and the old prefix is then not this
+/// request's to read. Half, not "anything read": a stale cache can still
+/// serve the system prompt alone (seen in the owner's agy transcripts,
+/// 2026-12-09: 18k read back of a 200k conversation an hour on).
+///
+/// Only a cache that was there can be lost, so a request is judged only
+/// when the one before it read back its own share. The conversation's first
+/// request reads nothing, and so does the one after it often enough: Gemini
+/// read back 0 of 17.5k ten seconds after the first request, and 0 of 26k
+/// twenty-five seconds after a hit on the system prompt alone — a cache
+/// that was never made, not one that lapsed. The owner's rule (2026-12-09):
+/// after a request that started cold, a request that reads nothing is a new
+/// conversation still starting, not a loss. Below 10k tokens a cache may
+/// never have been written (Claude caches nothing under 1,024–4,096 tokens,
+/// by model).
+pub fn judge_cache(before: Option<Before>, sent: u64, read: u64) -> (bool, Before) {
+    let Some(b) = before else {
+        return (false, Before { sent, warm: false });
     };
-    let shared = previous.min(sent);
-    shared >= 10_000 && read * 2 < shared
+    let shared = b.sent.min(sent);
+    let warm = read * 2 >= shared;
+    (b.warm && shared >= 10_000 && !warm, Before { sent, warm })
 }
 
 #[cfg(test)]
@@ -451,18 +472,25 @@ mod tests {
     }
 
     #[test]
-    fn a_request_that_reads_back_less_than_half_lost_the_cache() {
-        // Gemini 4 Hydrogen after 30 minutes: nothing read back.
-        assert!(lost_cache(Some(168_000), 170_000, 0));
+    fn only_a_cache_that_was_there_is_lost() {
+        let warm = |sent| Some(Before { sent, warm: true });
+        let cold = |sent| Some(Before { sent, warm: false });
+        let lost = |b, sent, read| judge_cache(b, sent, read).0;
+        // 26 minutes after a hit: nothing read back.
+        assert!(lost(warm(168_000), 170_000, 0));
         // Only the system prompt read back.
-        assert!(lost_cache(Some(199_000), 200_000, 18_000));
-        assert!(!lost_cache(Some(168_000), 170_000, 160_000));
-        // The conversation's first request has nothing to lose.
-        assert!(!lost_cache(None, 170_000, 0));
+        assert!(lost(warm(199_000), 200_000, 18_000));
+        assert!(!lost(warm(168_000), 170_000, 160_000));
+        // The conversation's first request, and the one after it.
+        assert_eq!(judge_cache(None, 17_580, 0), (false, Before { sent: 17_580, warm: false }));
+        assert!(!lost(cold(17_580), 18_462, 0));
+        // After a request that lost it, reading nothing again is no news.
+        assert!(!lost(cold(160_000), 162_000, 0));
         // After a compaction: 30k sent, the system prompt and tools read.
-        assert!(!lost_cache(Some(400_000), 30_000, 18_000));
+        assert!(!lost(warm(400_000), 30_000, 18_000));
+        assert!(judge_cache(warm(400_000), 30_000, 18_000).1.warm);
         // Too small for a cache to have been written.
-        assert!(!lost_cache(Some(6_000), 7_000, 0));
+        assert!(!lost(warm(6_000), 7_000, 0));
     }
 
     #[test]
