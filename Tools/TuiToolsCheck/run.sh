@@ -54,7 +54,11 @@ def hup(*_):
         f.write(f"{os.getpid()}\n")
     os._exit(0)
 signal.signal(signal.SIGHUP, hup)
+# PWD too: yazi believes it over getcwd, and an inherited one opened it
+# in the folder the TUI was started in.
+same = os.environ.get("PWD") == os.getcwd()
 print(f"pid={os.getpid()} in {os.getcwd()}", flush=True)
+print("pwd=" + ("same" if same else "other"), flush=True)
 try:
     tty.setcbreak(0)
 except termios.error:
@@ -103,6 +107,7 @@ prefix() { driver send-keys -t drv C-]; sleep 0.3; driver send-keys -t drv "$1";
 # The pid the tool on screen printed, and the folder it is in.
 shown_pid() { screen | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
 shown_dir() { screen | grep -o 'pid=[0-9]* in [^ │]*' | head -1 | sed 's/.* in //'; }
+shown_pwd() { screen | grep -o 'pwd=[^ │]*' | head -1 | sed 's/pwd=//'; }
 state() { ps -o stat= -p "$1" 2>/dev/null | tr -d ' '; }
 paused() { [[ "$(state "$1")" == T* ]]; }
 remember() { SEEN="$SEEN $1"; }
@@ -124,6 +129,7 @@ prefix n
 click_text " Where "; sleep 1
 beta=$(shown_pid); remember "$beta"
 [[ "$(shown_dir)" == */w/beta ]] && ok "Where runs in the window's folder" || bad "Where runs in the window's folder: $(shown_dir)"
+[ "$(shown_pwd)" = same ] && ok "Where's PWD names that folder too" || bad "Where's PWD names that folder too: $(shown_pwd)"
 paused "$tick" && ok "Tick is paused while out of sight" || bad "Tick is paused while out of sight: $(state "$tick")"
 
 prefix p

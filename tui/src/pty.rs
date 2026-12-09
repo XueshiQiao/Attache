@@ -66,6 +66,13 @@ impl Pty {
         for (k, v) in env {
             command.env(k, v);
         }
+        // A shell keeps the folder it is in in PWD as well, and some programs
+        // believe PWD over getcwd (yazi does, to keep a symlinked path as
+        // typed): left as inherited it names the folder this program was
+        // started in, and yazi opened there instead of in the window's folder.
+        if let Some(dir) = cwd.as_ref() {
+            command.env("PWD", dir);
+        }
         // Changed into in the child, and a folder that is gone is not a
         // reason not to start: no `stat` here, on the main thread.
         let cwd = cwd.and_then(|d| std::ffi::CString::new(d.into_os_string().into_vec()).ok());
