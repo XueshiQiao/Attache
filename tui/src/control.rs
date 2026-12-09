@@ -16,7 +16,7 @@ use std::sync::mpsc::Sender;
 use crate::AppEvent;
 use crate::tmux::Tmux;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Tag {
     Sessions,
     Windows,
@@ -26,6 +26,8 @@ pub enum Tag {
     Titles,
     /// `new-session -P`: the new session's id, to switch to it.
     NewSession,
+    /// `new-window -P`: the new window's id, to give it these tags.
+    NewWindow { tags: Vec<String> },
     Ignore,
 }
 

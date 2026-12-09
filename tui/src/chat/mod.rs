@@ -372,9 +372,31 @@ impl App {
                     return;
                 }
                 let Some(o) = agents::object(&line) else { return };
-                if o.get("t").and_then(|t| t.as_str()) == Some("agents") {
-                    self.h.chat.host_retry.reset();
-                    self.h.chat.agents = agents::parse_agents(&o);
+                match o.get("t").and_then(|t| t.as_str()) {
+                    Some("agents") => {
+                        self.h.chat.host_retry.reset();
+                        self.h.chat.agents = agents::parse_agents(&o);
+                    }
+                    // Each window's tags and each pane's name, whenever the
+                    // cards change (issue #51); also when a restore, resume
+                    // or reopen moved them, so the menus read them again.
+                    Some("cards") => {
+                        let cards = crate::model::Cards::parse(&o);
+                        if cards != self.h.cards {
+                            self.h.cards = cards;
+                            self.h.cards.apply_windows(&mut self.h.windows);
+                            self.h.cards.apply_titles(&mut self.h.pane_titles);
+                            self.h.refresh_wanted = true;
+                        }
+                        self.reload_restore();
+                    }
+                    Some("tags") => {
+                        if let Some(tags) = crate::host::parse_tags(&[line.clone()]) {
+                            self.h.tag_filter.keep_known(&tags);
+                            self.h.tags = tags;
+                        }
+                    }
+                    _ => {}
                 }
             }
             (Owner::Host, None) => {

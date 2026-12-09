@@ -23,8 +23,12 @@ RUN=$(mktemp -d /tmp/attache-tuirestore.XXXXXX)
 RUN=$(cd "$RUN" && pwd -P)
 LOCAL="attache-tuirestore-$$"
 DRIVER="attache-tuirestore-driver-$$"
-mkdir -p "$RUN/home/.config" "$RUN/w/orph"
+mkdir -p "$RUN/home/.config/attache" "$RUN/w/orph"
 local_() { "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
+# The attache-cli the TUI installs, run the way it is: on "this machine"'s
+# server, in the scratch HOME, with none of this shell's agent variables.
+CLI="$ROOT/cli/dist/darwin-$(uname -m)/attache-cli"
+cli_() { env -i HOME="$RUN/home" PATH=/usr/bin:/bin ATTACHE_TMUX_SOCKET="$LOCAL" "$CLI" "$@"; }
 driver() { "$TMUX_BIN" -u -L "$DRIVER" -f /dev/null "$@"; }
 # The TUI under test by the pid it wrote itself — never by its command
 # line: the person's own attache-tui is the same binary.
@@ -44,7 +48,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
 
 printf 'tmux_socket = "%s"\n' "$LOCAL" > "$RUN/home/.config/attache-tui.toml"
-cat > "$RUN/home/.config/attache-tags.toml" <<'CFG'
+cat > "$RUN/home/.config/attache/config.toml" <<'CFG'
 [[tag]]
 id = "aa11"
 name = "Daily"
@@ -63,8 +67,11 @@ mk() { # session title tags
         local_ new-session -d -s "$s" -x 120 -y 40 -c "$RUN/w" /bin/sh -c 'exec sleep 100000'
         w=$(local_ display -p -t "=$s:" '#{window_id}')
     fi
-    local_ set -w -t "$w" allow-set-title off; local_ set -w -t "$w" @attache_renamed 1; local_ select-pane -t "$w" -T "$title"
-    [ -n "$tags" ] && local_ set -w -t "$w" @attache_tags "$tags"
+    # Named and tagged through attache-cli, onto its cards, as the clients do
+    # (issue #51): tmux holds neither.
+    local pane; pane=$(local_ display -p -t "$w" '#{pane_id}')
+    cli_ rename "$pane" --name "$(printf %s "$title" | base64)" > /dev/null
+    [ -n "$tags" ] && cli_ tag window "$w" "$tags" > /dev/null
     return 0
 }
 mk Daily "GrokBot daily" aa11; mk Dev "FunnyDog" bb22; mk Dev "menupeek" bb22; mk Video "Truss" ""
@@ -152,8 +159,11 @@ click $((c + 3)) "$r"
 r=$(row_of "Old chat"); c=$(col_of "Old chat")
 [ -n "$r" ] && click $((c + 1)) "$r"
 sleep 2
-w=$(local_ list-windows -a -F '#{window_id} #{@attache_tags} #{pane_title} #{pane_current_path}' | grep "Old chat")
-[[ "$w" == *" aa11 Old chat $RUN/w/orph" ]] && ok "reopening made the window with its tag, title and folder: $w" || bad "reopening made the window: '$w'"
+w=$(local_ list-windows -a -F '#{window_id} #{pane_title} #{pane_current_path}' | grep "Old chat")
+wid=${w%% *}
+tags=$(cli_ cards | python3 -c "import json,sys;v=json.load(sys.stdin);print(','.join(next((r['tags'] for r in v['panes'] if r['window']==sys.argv[1]),[])))" "$wid")
+[[ "$w" == *" Old chat $RUN/w/orph" && "$tags" == "aa11" ]] && ok "reopening made the window with its tag, title and folder: $w [$tags]" || bad "reopening made the window: '$w' [$tags]"
+[ -z "$(local_ list-windows -a -F '#{@attache_tags}#{@attache_tags_rev}' | tr -d '\n')" ] && ok "tmux holds no tags" || bad "tmux holds no tags"
 driver send-keys -t drv Escape; sleep 0.5
 
 # The window's own menu offers its conversation.

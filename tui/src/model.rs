@@ -3,18 +3,16 @@
 
 pub const SEP: char = '\u{01}';
 
-/// `@attache_order` is the position the Mac app's rail was dragged into;
-/// sessions are drawn in that order so both rails agree.
-pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{@attache_order}\u{01}#{session_name}";
-/// `@attache_tags` is the window's tag ids, joined by commas (attache-cli's
-/// protocol); the three `pane_` fields are the active pane's: its folder,
-/// its id (the pane a window with no agent is named after) and the program
-/// running in it (the name when nobody gave one).
-pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{@attache_tags}\u{01}#{pane_current_path}\u{01}#{pane_id}\u{01}#{pane_current_command}\u{01}#{window_name}";
-/// Every pane's title, and whether a person gave it: attache-cli's `rename`
-/// marks those panes `@attache_renamed`; and its place in its window, which
-/// orders a window's agents the way tmux numbers its panes.
-pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{@attache_renamed}\u{01}#{pane_index}\u{01}#{pane_title}";
+pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{session_name}";
+/// The three `pane_` fields are the active pane's: its folder, its id (the
+/// pane a window with no agent is named after) and the program running in
+/// it (the name when nobody gave one). A window's tags are not tmux's: they
+/// come from attache-cli's cards (`Cards`).
+pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{pane_current_path}\u{01}#{pane_id}\u{01}#{pane_current_command}\u{01}#{window_name}";
+/// Every pane's title, and its place in its window, which orders a window's
+/// agents the way tmux numbers its panes. Whether a person gave the title
+/// comes from the cards.
+pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{pane_index}\u{01}#{pane_title}";
 /// The last field is the global `@attache_tui_content` (`Split` in main.rs),
 /// the same on every line; `parse_clients` does not read it.
 pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}\u{01}#{@attache_tui_content}";
@@ -59,27 +57,71 @@ pub struct Client {
     pub session: String,
 }
 
-/// Sorted the way the Mac app sorts them: by `@attache_order` where it is
-/// set, tmux's own order for ties and for sessions that were never dragged.
+/// In tmux's own order.
 pub fn parse_sessions(lines: &[String]) -> Vec<Session> {
-    let mut listed: Vec<(usize, Option<i64>, Session)> = lines
+    lines
         .iter()
-        .enumerate()
-        .filter_map(|(i, line)| {
+        .filter_map(|line| {
             let mut f = line.split(SEP);
             let id = f.next()?.to_string();
-            let order = f.next()?.trim().parse().ok();
             let name = printable(&f.collect::<Vec<_>>().join("\u{01}"));
-            Some((i, order, Session { id, name }))
+            Some(Session { id, name })
         })
-        .collect();
-    listed.sort_by(|a, b| match (a.1, b.1) {
-        (Some(x), Some(y)) if x != y => x.cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        _ => a.0.cmp(&b.0),
-    });
-    listed.into_iter().map(|(_, _, s)| s).collect()
+        .collect()
+}
+
+/// What attache-cli's cards say about this host's panes (the `cards` line
+/// of `agents --watch`, issue #51): each window's tags and each name a
+/// person gave a pane. tmux holds neither.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cards {
+    pub tags: std::collections::HashMap<String, Vec<String>>,
+    pub names: std::collections::HashMap<String, String>,
+}
+
+impl Cards {
+    pub fn parse(o: &serde_json::Map<String, serde_json::Value>) -> Cards {
+        let mut cards = Cards::default();
+        for row in o.get("panes").and_then(|p| p.as_array()).into_iter().flatten() {
+            let text = |k: &str| row.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let (pane, window) = (text("pane"), text("window"));
+            let tags: Vec<String> = row
+                .get("tags")
+                .and_then(|t| t.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str())
+                .filter(|t| crate::host::is_safe_id(t))
+                .map(str::to_string)
+                .collect();
+            if !tags.is_empty() && !window.is_empty() {
+                cards.tags.insert(window, tags);
+            }
+            let name = text("name");
+            if !name.is_empty() && !pane.is_empty() {
+                cards.names.insert(pane, printable(&name));
+            }
+        }
+        cards
+    }
+
+    pub fn apply_windows(&self, windows: &mut [Window]) {
+        for w in windows {
+            w.tags = self.tags.get(&w.id).cloned().unwrap_or_default();
+        }
+    }
+
+    pub fn apply_titles(&self, titles: &mut std::collections::HashMap<String, PaneTitle>) {
+        for (pane, t) in titles.iter_mut() {
+            match self.names.get(pane) {
+                Some(name) => {
+                    t.renamed = true;
+                    t.title = name.clone();
+                }
+                None => t.renamed = false,
+            }
+        }
+    }
 }
 
 pub fn parse_windows(lines: &[String]) -> Vec<Window> {
@@ -92,12 +134,7 @@ pub fn parse_windows(lines: &[String]) -> Vec<Window> {
                 id: f.next()?.to_string(),
                 index: f.next()?.parse().ok()?,
                 active: f.next()? == "1",
-                tags: f
-                    .next()?
-                    .split(',')
-                    .filter(|t| crate::host::is_safe_id(t))
-                    .map(str::to_string)
-                    .collect(),
+                tags: Vec::new(),
                 path: f.next()?.to_string(),
                 pane: f.next()?.to_string(),
                 command: printable(f.next()?),
@@ -115,11 +152,10 @@ pub fn parse_titles(lines: &[String]) -> std::collections::HashMap<String, PaneT
         .filter_map(|line| {
             let mut f = line.split(SEP);
             let pane = f.next()?.to_string();
-            let renamed = f.next()? == "1";
             let index = f.next()?.parse().unwrap_or(0);
             // Last, so a separator inside it cannot shift the others.
             let title = printable(&f.collect::<Vec<_>>().join("\u{01}"));
-            Some((pane, PaneTitle { renamed, index, title }))
+            Some((pane, PaneTitle { renamed: false, index, title }))
         })
         .collect()
 }

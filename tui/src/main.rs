@@ -290,6 +290,8 @@ pub struct HostState {
     pub sessions: Vec<Session>,
     pub windows: Vec<Window>,
     pub pane_titles: HashMap<String, model::PaneTitle>,
+    /// Each window's tags and each pane's name, from attache-cli's cards.
+    pub cards: model::Cards,
     pub clients: Vec<Client>,
     pub reported_panes: HashSet<String>,
     pub refresh_wanted: bool,
@@ -371,6 +373,7 @@ impl HostState {
             sessions: Vec::new(),
             windows: Vec::new(),
             pane_titles: HashMap::new(),
+            cards: model::Cards::default(),
             clients: Vec::new(),
             reported_panes: HashSet::new(),
             refresh_wanted: false,
@@ -1396,15 +1399,8 @@ impl App {
             Ok(mut control) => {
                 self.h.control_started = Some(Instant::now());
                 if self.h.subscriptions {
-                    // attache-cli sets these whenever the tag list, or some
-                    // window's tags, change — from this machine or the phone.
-                    // A global option's subscription fires from any session.
-                    control.send("refresh-client -B 'attache_tags_rev::#{@attache_tags_rev}'", Tag::Ignore);
-                    control.send("refresh-client -B 'attache_window_tags::#{@attache_window_tags_rev}'", Tag::Ignore);
-                    // And this whenever a pane is renamed or given back its
-                    // title: tmux itself tells no client a title changed.
-                    // Its notification reads the lists again, below.
-                    control.send("refresh-client -B 'attache_names_rev::#{@attache_names_rev}'", Tag::Ignore);
+                    // Tags and names arrive in the `cards` and `tags` lines of
+                    // the host's `agents --watch` (chat/mod.rs), not here.
                     // The rail alone hears when its content half (re)starts.
                     if self.split == Split::Rail {
                         control.send("refresh-client -B 'attache_tui_content::#{@attache_tui_content}'", Tag::Ignore);
@@ -1424,15 +1420,21 @@ impl App {
                 let Some(control) = self.h.control.as_mut() else { return };
                 let tag = control.take_tag();
                 if !ok {
-                    if matches!(tag, Tag::Ignore | Tag::NewSession) {
+                    if matches!(tag, Tag::Ignore | Tag::NewSession | Tag::NewWindow { .. }) {
                         self.status = lines.first().map(|l| (l.clone(), true));
                     }
                     return;
                 }
                 match tag {
                     Tag::Sessions => self.h.sessions = model::parse_sessions(&lines),
-                    Tag::Windows => self.h.windows = model::parse_windows(&lines),
-                    Tag::Titles => self.h.pane_titles = model::parse_titles(&lines),
+                    Tag::Windows => {
+                        self.h.windows = model::parse_windows(&lines);
+                        self.h.cards.apply_windows(&mut self.h.windows);
+                    }
+                    Tag::Titles => {
+                        self.h.pane_titles = model::parse_titles(&lines);
+                        self.h.cards.apply_titles(&mut self.h.pane_titles);
+                    }
                     Tag::Clients => {
                         self.h.clients = model::parse_clients(&lines);
                         self.pair_from_clients(&lines);
@@ -1443,6 +1445,13 @@ impl App {
                         self.after_lists_changed();
                     }
                     Tag::Panes => self.report_pane_colours(&lines),
+                    Tag::NewWindow { tags } => {
+                        // The window new-window just made carries the tags
+                        // the rail was showing, on attache-cli's cards.
+                        if let Some(id) = lines.first().map(|l| l.trim().to_string()).filter(|id| tmux::is_id(id, '@')) {
+                            self.set_window_tags(&id, tags);
+                        }
+                    }
                     Tag::NewSession => {
                         if let Some(id) = lines.first().map(|l| l.trim().to_string()).filter(|id| tmux::is_id(id, '$')) {
                             self.select(&id, None);
@@ -1455,10 +1464,6 @@ impl App {
                 let mut words = line.split(' ');
                 let kind = words.next().unwrap_or("");
                 match (kind, words.next()) {
-                    ("%subscription-changed", Some("attache_tags_rev")) => self.reload_tags(),
-                    // Set by a restore, a resume and a reopen as well as a
-                    // rename: the cards are read again.
-                    ("%subscription-changed", Some("attache_names_rev")) => self.reload_restore(),
                     _ => {}
                 }
                 // Anything that can change a list is answered by reading the

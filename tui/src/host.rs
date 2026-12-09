@@ -23,6 +23,8 @@ pub fn locate_cli() -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 pub enum Request {
     Tags,
+    /// `tag window`: a window's tags onto the cards.
+    TagWindow,
     Projects,
     Icons,
     ProjectDraft { window: String },

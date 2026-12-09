@@ -155,8 +155,10 @@ remote new-window -t 北京 -n second
 remote select-window -t 北京:0
 local_ new-session -d -s here -x 120 -y 40
 # The rail has no sessions (2026-12-08): a window is listed by its pane's
-# title when a person renamed it, so three panes are renamed the way
-# attache-cli does it — one per session — and the rail is read by those.
+# title when a person renamed it, so three panes are renamed — one per
+# session — and the rail is read by those. They are renamed the way
+# attache-cli did before 0.3.36 (`@attache_renamed`), so this also checks
+# that each host's watch moves such a name onto its cards (issue #51).
 named() {
     local server=$1 pane=$2 title=$3
     "$server" set-option -p -t "$pane" allow-set-title off \; \

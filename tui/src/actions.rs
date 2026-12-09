@@ -419,17 +419,13 @@ impl App {
                 if tmux::is_id(&session, '$') {
                     // The new window carries the tags the rail is showing,
                     // so it lands in the list being looked at (the owner's
-                    // rule, 2026-12-08); in the same command, so the option
-                    // is on the window new-window just made.
+                    // rule, 2026-12-08): tmux says which window it made,
+                    // and attache-cli puts the tags on it (`Tag::NewWindow`).
                     let tags = self.lit_tags();
                     if tags.is_empty() {
                         self.command(format!("new-window -t {session}:"));
-                    } else {
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                        self.command(format!(
-                            "new-window -t {session}: ; set-option -w @attache_tags {} ; set-option -g @attache_window_tags_rev {now}",
-                            tags.join(",")
-                        ));
+                    } else if let Some(control) = self.h.control.as_mut() {
+                        control.send(&format!("new-window -P -F '#{{window_id}}' -t {session}:"), crate::control::Tag::NewWindow { tags });
                     }
                     if self.current_session().as_deref() != Some(session.as_str()) {
                         self.select(&session, None);
@@ -749,6 +745,12 @@ impl App {
             // put in the status line.
             Request::Restore => return self.on_restore(result),
             Request::RestoreOrder => return,
+            Request::TagWindow => {
+                if let Some(why) = result.ok().and_then(|lines| host::refusal(&lines, "set")) {
+                    self.status = Some((why, true));
+                }
+                return;
+            }
             other => other,
         };
         let lines = match result {
@@ -760,6 +762,7 @@ impl App {
         };
         let fail = |app: &mut App, why: String| app.status = Some((why, true));
         match request {
+            Request::TagWindow => {}
             Request::Tags => {
                 if let Some(tags) = host::parse_tags(&lines) {
                     self.h.tag_filter.keep_known(&tags);
@@ -785,8 +788,8 @@ impl App {
                     self.reload_restore();
                 }
             },
-            // The subscription to `@attache_names_rev` reads the titles
-            // again; this is for an attache-cli from before it set that.
+            // The `cards` line brings the name; the lists are read again
+            // for tmux's own title.
             Request::Rename => match host::refusal(&lines, "renamed") {
                 Some(why) => fail(self, why),
                 None => self.h.refresh_wanted = true,
@@ -928,25 +931,19 @@ impl App {
         }
     }
 
-    /// The window's tag ids go in its own `@attache_tags` option (only ids,
-    /// so nothing needs quoting), and the global revision is bumped so a
-    /// client that cannot watch every window — the phone — reads again.
-    fn set_window_tags(&mut self, window: &str, ids: Vec<String>) {
+    /// A window's tags are on attache-cli's cards (issue #51); the change
+    /// comes back to every client, this one included, as a `cards` line.
+    pub fn set_window_tags(&mut self, window: &str, ids: Vec<String>) {
         if !tmux::is_id(window, '@') {
             return;
         }
         let kept: Vec<String> = ids.into_iter().filter(|i| host::is_safe_id(i)).collect();
-        if kept.is_empty() {
-            self.command(format!("set-option -wu -t {window} @attache_tags"));
-        } else {
-            self.command(format!("set-option -w -t {window} @attache_tags {}", kept.join(",")));
+        let joined = kept.join(",");
+        let mut args = vec!["tag", "window", window];
+        if !joined.is_empty() {
+            args.push(&joined);
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        self.command(format!("set-option -g @attache_window_tags_rev {now}"));
-        self.h.refresh_wanted = true;
+        self.cli_run(args, Request::TagWindow);
     }
 
     /// Hiding sends tmux nothing about hiding — at most a `select-window`
