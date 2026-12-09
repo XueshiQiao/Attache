@@ -650,14 +650,41 @@ fn shell_aliases(commands: &[&str]) -> HashMap<String, String> {
 /// time. Its startup files may print anything; only lines shaped like an
 /// alias are read.
 fn read_aliases(shell: &str) -> Option<HashMap<String, String>> {
-    let mut child = std::process::Command::new(shell)
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(shell);
+    command
         .args(["-l", "-i", "-c", "alias"])
         .current_dir(paths::home())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // The shell gets a session of its own, so it has no controlling
+    // terminal to take. An interactive zsh reaches the caller's terminal
+    // even with stdin on /dev/null and makes its own job the terminal's
+    // foreground process group while it runs the startup files. Started
+    // from attache-tui, whose thread reads that terminal, a mouse move
+    // arriving then was a read from the background: SIGTTIN stopped the
+    // TUI's whole process group, and the terminal came back with mouse
+    // tracking still on, so every move printed `35;22;45M` (seen on the
+    // owner's Mac 2026-12-09: the TUI and every attache-cli in state T,
+    // the alias lookup's zsh a zombie under the newest one).
+    // A process group of its own is no cure: in the same session the zsh
+    // wants the foreground, stops itself waiting for it, and never lists
+    // anything. Measured in a pty, a job-control shell starting a reader
+    // like the TUI's with mouse bytes written meanwhile: as before, the
+    // reader stopped 3 runs of 3; with `process_group(0)` the reader ran
+    // on but the zsh sat in state T until killed; with setsid, 0 of 3
+    // stopped and the alias list came back the same.
+    // setsid is async-signal-safe, as pre_exec requires.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
