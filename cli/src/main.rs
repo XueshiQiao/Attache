@@ -2,8 +2,8 @@
 //!
 //! One binary, one subcommand per job, each run as its own short process by
 //! whoever needs it (see `fsutil` for how they share state without talking
-//! to each other). Called as `attache-send`, it is `send`, so the name the
-//! agents' instructions already use keeps working.
+//! to each other). Files go to the phone with `attache-cli send`; the name
+//! `attache-send` was dropped in 0.3.36 (issue #53): one program, one name.
 
 mod agents;
 mod agy_transcript;
@@ -43,17 +43,8 @@ pub const PROTOCOL: u32 = 2;
 
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
-    let invoked = args
-        .first()
-        .map(|a| a.rsplit('/').next().unwrap_or(a).to_owned())
-        .unwrap_or_default();
     let rest: Vec<String> = args.split_off(1.min(args.len()));
-    let code = if invoked == "attache-send" {
-        send::run(&rest)
-    } else {
-        dispatch(&rest)
-    };
-    std::process::exit(code);
+    std::process::exit(dispatch(&rest));
 }
 
 fn dispatch(args: &[String]) -> i32 {

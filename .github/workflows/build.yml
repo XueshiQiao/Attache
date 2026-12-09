@@ -1,18 +1,22 @@
 name: Test
 
 # attache-cli and the TUI. The macOS app this workflow used to build, sign
-# and release was removed on 2026-12-09 (issue #52); releasing the TUI is
-# issue #53 (a Homebrew package).
+# and release was removed on 2026-12-09 (issue #52). A `v*` tag also
+# publishes attache-cli's builds for remote hosts as a release asset, which
+# the Homebrew formula (packaging/homebrew/attache.rb, issue #53) installs
+# into share/attache/dist.
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # A tag creates a release.
+  contents: write
 
 env:
   # The toolchain the project is developed with; a different rustc can
@@ -62,3 +66,15 @@ jobs:
           cd tui
           cargo test
           cargo build --release
+
+      # What the formula's `dist` resource downloads: the four builds and
+      # version.txt, as cli/dist holds them.
+      - name: Publish attache-cli's builds for remote hosts
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat cli/dist/version.txt)
+          tar -C cli/dist -czf "attache-cli-dist-$version.tar.gz" .
+          shasum -a 256 "attache-cli-dist-$version.tar.gz"
+          gh release create "$GITHUB_REF_NAME" "attache-cli-dist-$version.tar.gz" --title "$GITHUB_REF_NAME" --notes "attache-cli $version builds for remote hosts, and the source the Homebrew formula builds attache-tui and attache-cli from." 

@@ -59,7 +59,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `guard run --agent <a> [--rules-snapshot <sha256>] --sh <command>` | Codex and agy hooks | puts the values back in its own memory, runs the command, masks its output as it streams; with `--rules-snapshot`, reads the copy of the rules the hook left in the state folder instead of `~/.config` |
 | `guard hook <name>` | agents' hooks | one JSON event in, the agent's answer out (`claude-pre`, `claude-post`, `codex-pre`, `codex-post`, `codex-prompt`, `agy-pre`) |
 | `statusline claude` | Claude Code | keeps the status line snapshot, draws the old status line |
-| `send <file>...` (also as `attache-send`) | people, agents | hands files to the phone's inbox |
+| `send <file>...` | people, agents | hands files to the phone's inbox (the name `attache-send` was dropped in 0.3.36) |
 
 ## What other programs read
 

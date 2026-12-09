@@ -8,6 +8,12 @@
 //! The builds are `cli/dist/`, made by `cli/build-all.sh`, found beside this
 //! program rather than compiled into it: the four are about 61 MB, mostly
 //! the Mermaid renderer (`docs/tui-remote.md`). Nothing is downloaded.
+//!
+//! On this machine, when the package put an attache-cli beside this program
+//! (Homebrew's `bin/`, issue #53), that one is used as it is and nothing is
+//! copied into `~/.local/bin`: one package, one copy, one version. Only a
+//! build run from the repository installs this machine's copy, as it does a
+//! remote host's.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,14 +21,24 @@ use std::process::{Command, Stdio};
 
 use crate::remote::{self, Ssh};
 
-/// Where the builds are: `attache-cli-dist/` beside this binary (an
-/// installed copy), else `cli/dist/` of the repository it was built in.
+/// Where the builds are: `share/attache/dist/` of the package this binary
+/// is in (`bin/../share`), `attache-cli-dist/` beside it, else `cli/dist/`
+/// of the repository it was built in.
 pub fn dist() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?;
-    [dir.join("attache-cli-dist"), dir.join("../../../cli/dist")]
+    [dir.join("../share/attache/dist"), dir.join("attache-cli-dist"), dir.join("../../../cli/dist")]
         .into_iter()
         .find(|d| d.join("version.txt").is_file())
+}
+
+/// The attache-cli the package put beside this program, by the path this
+/// program was started by (Homebrew's `bin/` link, which outlives an
+/// upgrade, rather than the versioned folder it points into).
+pub fn beside() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let cli = exe.parent()?.join("attache-cli");
+    cli.is_file().then_some(cli)
 }
 
 pub fn bundled_version(dist: &std::path::Path) -> Option<String> {
@@ -98,6 +114,17 @@ pub enum Outcome {
 /// one, and runs its `setup`. Blocking: for a thread of its own, or before
 /// the TUI takes the terminal.
 pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
+    if ssh.is_none() {
+        if let Some(cli) = beside() {
+            let out = std::process::Command::new(&cli).arg("version").output().map_err(|e| format!("{}: {e}", cli.display()))?;
+            let version = crate::agents::object(String::from_utf8_lossy(&out.stdout).trim())
+                .map(|o| crate::agents::text(&o, "version"))
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{} did not say its version", cli.display()))?;
+            let _ = std::process::Command::new(&cli).arg("setup").output();
+            return Ok(Outcome::Current(version));
+        }
+    }
     let dist = dist().ok_or("no attache-cli builds beside this program (run cli/build-all.sh)")?;
     let bundled = bundled_version(&dist).ok_or("cli/dist/version.txt is empty")?;
     let probe = r#"printf 'OS:%s\nARCH:%s\nHAVE:%s\n' "$(uname -s)" "$(uname -m)" "$("$HOME/.local/bin/attache-cli" version 2>/dev/null)""#;

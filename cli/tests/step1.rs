@@ -138,27 +138,6 @@ fn send_refuses_a_missing_file_and_queues_nothing() {
     assert!(host.tmux_log().is_empty());
 }
 
-#[test]
-fn called_attache_send_it_sends() {
-    let host = Host::new();
-    let link = host.path("bin/attache-send");
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_attache-cli"), &link).unwrap();
-    let file = host.path("a.png");
-    fs::write(&file, "x").unwrap();
-    assert!(host
-        .command(&link)
-        .arg(&file)
-        .output()
-        .unwrap()
-        .status
-        .success());
-    assert!(
-        fs::read_to_string(host.path(".local/state/attache/outbox.queue"))
-            .unwrap()
-            .ends_with("a.png\n")
-    );
-}
-
 fn snapshot(session: &str, duration: u64) -> String {
     json!({ "session_id": session, "model": { "display_name": "Opus" }, "cost": { "total_duration_ms": duration },
             "rate_limits": { "seven_day": { "used_percentage": 9 } } })

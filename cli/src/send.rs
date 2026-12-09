@@ -1,6 +1,6 @@
 //! `attache-cli send <file>...`: hands files to the phone's inbox.
 //!
-//! What `attache-send`, the shell script it replaces, did, byte for byte,
+//! What `attache-send`, the shell script it replaced, did, byte for byte,
 //! because the phone already reads it that way: each absolute path appended
 //! as a line to `~/.local/state/attache/outbox.queue` (until 0.3.36 under
 //! `~/.local/share/attache`, which the phone also drains; the phone renames the

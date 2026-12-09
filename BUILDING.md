@@ -70,3 +70,18 @@ honoured only when `-L` is also given, and silently ignored otherwise.
 [AGENTS.md](AGENTS.md) records the architecture invariants and standalone checks.
 
 ---
+
+## Packaging (Homebrew)
+
+`packaging/homebrew/attache.rb` installs one package (issue #53):
+`bin/attache-tui`, `bin/attache-cli` of the same version, and
+`share/attache/dist/` with attache-cli for every platform. On the machine it
+is installed on, the TUI uses the `attache-cli` beside it and copies nothing
+into `~/.local/bin`; it installs attache-cli into `~/.local/bin` only on
+remote hosts, from `share/attache/dist/`. attache-web is not packaged.
+
+The remote-host builds are cross-compiled, which Homebrew's Rust cannot do,
+so a `v*` tag makes CI publish them as `attache-cli-dist-<version>.tar.gz`
+on the release (its sha256 is in the job's log). Put the tag, the source
+tarball's and the asset's sha256 and the cli version into the formula and
+copy it into the tap repository. Nothing at run time downloads anything.

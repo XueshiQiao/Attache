@@ -12,9 +12,13 @@ use serde_json::Value;
 
 use crate::AppEvent;
 
-/// attache-cli where the desktop app installs it. Started by its full path
-/// like every program here.
+/// This machine's attache-cli: the package's, beside this program, else
+/// the one `install::ensure` keeps in `~/.local/bin`. Started by its full
+/// path like every program here.
 pub fn locate_cli() -> Option<PathBuf> {
+    if let Some(cli) = crate::install::beside() {
+        return Some(cli);
+    }
     let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/attache-cli");
     path.is_file().then_some(path)
 }
