@@ -17,7 +17,7 @@
 mod detect;
 mod hooks;
 mod install;
-mod rules;
+pub(crate) mod rules;
 mod run;
 mod vault;
 

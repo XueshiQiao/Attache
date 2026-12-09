@@ -5,7 +5,7 @@
 //! Two halves, kept in two places on purpose:
 //!
 //! - **Which tags there are** — each one's id, name and colour — is the
-//!   `[[tag]]` tables of `~/.config/attache.toml` (`config.rs`), a file the
+//!   `[[tag]]` tables of `~/.config/attache/config.toml` (`config.rs`), a file the
 //!   person can read, edit and keep in their dotfiles, written the way
 //!   `projects.rs` writes its tables: only the lines this program knows are
 //!   changed, every comment and unknown key stays byte for byte.

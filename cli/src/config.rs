@@ -1,8 +1,9 @@
-//! The one configuration file on this machine: `~/.config/attache.toml`.
+//! The one configuration file on this machine: `~/.config/attache/config.toml`.
 //!
 //! Everything a person writes for Attaché goes in it, each kind under its
 //! own table: `[[tag]]` (which tags there are), `[[project]]` (saved
-//! projects), `[[icon]]` (project icons), beside the Mac app's own keys,
+//! projects), `[[icon]]` (project icons), `[guard]` (the privacy guard's
+//! rules), beside the Mac app's own keys,
 //! the TUI's `[tui]` and the `[[host]]` list both clients read. On a remote
 //! host the file holds only what attache-cli reads there. One file per
 //! machine, not one per feature, is the owner's rule (2026-12-09, issue
@@ -16,10 +17,16 @@
 //! other writers take too. The table code (`tags.rs`, `projects.rs`) keeps
 //! every line it does not recognise byte for byte.
 //!
-//! Until 0.3.34 each kind had a file of its own. The first time anything
-//! here reads the file, those older files are moved into it, once, and then
-//! removed (only the link, when one points into a dotfiles folder: that
-//! copy is in someone's repository and is theirs to delete).
+//! Beside it, `~/.config/attache/icons/` holds the pictures `[[icon]]`
+//! entries name; everything a program makes is under `~/.local/state/
+//! attache/` (the owner's layout, 2026-12-09).
+//!
+//! Until 0.3.34 each kind had a file of its own directly in `~/.config`.
+//! The first time anything here reads the file, those older files are moved
+//! into it, once, and then removed (only the link, when one points into a
+//! dotfiles folder: that copy is in someone's repository and is theirs to
+//! delete). The icon pictures' folder `~/.config/attache-icons/` moves to
+//! `icons/` at the same time, and the `image` paths that named it follow.
 
 use crate::fsutil::{write_atomic, Lock};
 use crate::{paths, projects};
@@ -34,24 +41,41 @@ pub const PREAMBLE: &str = "# Attaché on this machine: its tags, projects, icon
 
 /// The files this one replaced, in the order they are moved in. Each holds
 /// only its own kind of table, so moving one in is appending its text.
-const OLDER: [&str; 4] = [
+const OLDER: [&str; 5] = [
     "attache-tags.toml",
     "attache-projects.toml",
     // What 0.3.9 and 0.3.10 called projects; its `[[workspace]]` headers
     // are renamed on the way in.
     "attache-workspaces.toml",
     "attache-icons.toml",
+    // Rules only, at the top level: moved in as `[guard]` tables
+    // (`guard::rules::Rules::written_into`), and left where it is, still
+    // read, when it does not parse as rules.
+    "attache-guard.toml",
 ];
+
+/// Lock files of the older files, taken away with them.
+const OLDER_LOCKS: [&str; 3] = ["tags.lock", "projects.lock", "workspaces.lock"];
 
 fn config_dir() -> PathBuf {
     paths::home().join(".config")
 }
 
+/// `~/.config/attache/`: the file and the icon pictures.
+pub fn folder() -> PathBuf {
+    config_dir().join("attache")
+}
+
 /// The file's path as it is to be read and written: through a link into a
 /// dotfiles folder, so a rename lands on the real file, not over the link.
 pub fn file() -> PathBuf {
-    let path = config_dir().join("attache.toml");
+    let path = folder().join("config.toml");
     fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// Where the pictures named by `[[icon]]` are kept.
+pub fn icons_folder() -> PathBuf {
+    folder().join("icons")
 }
 
 /// The lock every writer of the file holds while it reads and writes.
@@ -99,7 +123,11 @@ pub fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Re
 
 fn older_files_present() -> bool {
     OLDER.iter().any(|name| fs::symlink_metadata(config_dir().join(name)).is_ok())
+        || fs::symlink_metadata(config_dir().join(OLDER_ICONS)).is_ok()
 }
+
+/// The icon pictures' folder until 0.3.34.
+const OLDER_ICONS: &str = "attache-icons";
 
 /// Moves every older file there still is into the file. Called holding the
 /// lock. A file that cannot be read stays where it is and stops the move,
@@ -136,8 +164,31 @@ fn move_older_in() -> Result<(), String> {
             Some(t) => t,
             None => read_file(&file())?.unwrap_or_default(),
         };
-        text = Some(appended(&current, name, &old_text));
+        if name == "attache-guard.toml" {
+            match crate::guard::rules::Rules::parse(&old_text) {
+                Ok(rules) => text = Some(rules.written_into(&current)?),
+                Err(_) => {
+                    text = Some(current);
+                    continue;
+                }
+            }
+        } else {
+            text = Some(appended(&current, name, &old_text));
+        }
         moved.push((old, Some(format!("{name}\t{digest}"))));
+    }
+    // The pictures' folder, once nothing is in the way; then every `image`
+    // that named it names the new place.
+    let old_icons = dir.join(OLDER_ICONS);
+    if fs::symlink_metadata(&old_icons).is_ok() && fs::symlink_metadata(icons_folder()).is_err() {
+        fs::create_dir_all(folder()).map_err(|e| format!("cannot make {}: {e}", folder().display()))?;
+        if fs::rename(&old_icons, icons_folder()).is_ok() {
+            let current = match text.take() {
+                Some(t) => t,
+                None => read_file(&file())?.unwrap_or_default(),
+            };
+            text = Some(icons_moved(&current, &paths::home().to_string_lossy()));
+        }
     }
     if let Some(text) = text {
         let path = file();
@@ -155,7 +206,33 @@ fn move_older_in() -> Result<(), String> {
         }
         let _ = fs::remove_file(&old);
     }
+    for lock in OLDER_LOCKS {
+        let _ = fs::remove_file(paths::state_dir().join(lock));
+    }
     Ok(())
+}
+
+/// `text` with every `image = "…"` that named the older pictures' folder
+/// naming `~/.config/attache/icons/` instead, written the way it was (with
+/// `~` or with the home folder spelled out).
+pub fn icons_moved(text: &str, home: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let strings = projects::in_strings(&lines);
+    let old_tilde = format!("~/.config/{OLDER_ICONS}/");
+    let old_full = format!("{home}/.config/{OLDER_ICONS}/");
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let is_image = !strings[i] && line.trim_start().strip_prefix("image").is_some_and(|r| r.trim_start().starts_with('='));
+            if !is_image {
+                return (*line).to_owned();
+            }
+            line.replacen(&old_tilde, "~/.config/attache/icons/", 1)
+                .replacen(&old_full, &format!("{home}/.config/attache/icons/"), 1)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn moved_path(name: &str) -> PathBuf {
@@ -305,6 +382,17 @@ mod tests {
         let parsed: toml::Table = out.parse().unwrap();
         assert_eq!(parsed["note"].as_str(), Some("[[workspace]]\n"));
         assert_eq!(parsed["project"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn image_paths_follow_the_pictures_folder() {
+        let text = "[[icon]]\nfolder = \"~/.config/attache-icons/x\"\nimage = \"~/.config/attache-icons/a.png\"\n\n[[icon]]\nimage = \"/h/.config/attache-icons/b.png\" # mine\nnote = \"\"\"\nimage = \"~/.config/attache-icons/c.png\"\n\"\"\"\n";
+        let out = icons_moved(text, "/h");
+        assert_eq!(
+            out,
+            text.replace("image = \"~/.config/attache-icons/a.png\"", "image = \"~/.config/attache/icons/a.png\"")
+                .replace("image = \"/h/.config/attache-icons/b.png\"", "image = \"/h/.config/attache/icons/b.png\"")
+        );
     }
 
     #[test]

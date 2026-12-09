@@ -389,7 +389,7 @@ every call to the desktop listener with each provider's answer, errors word for
 word.
 
 Everything the person writes is in one file per machine,
-`~/.config/attache.toml` (0.3.35, issue #51), beside the Mac app's and the
+`~/.config/attache/config.toml` (0.3.35, issue #51), beside the Mac app's and the
 TUI's settings; every program that writes it takes the lock
 `config.lock` in the state folder and changes only its own lines. Until
 0.3.34 tags, projects and icons had files of their own
@@ -402,7 +402,9 @@ has kept as a comment. The older file is then removed — only the link,
 when it was a link into a dotfiles folder — and its digest is kept under
 `config-moved/` in the state folder, so the same file put back is removed
 without being added twice. The merged file is made at least as private as
-the most private file it took in.
+the most private file it took in. The icon pictures' folder, `~/.config/attache-icons/`,
+moves to `~/.config/attache/icons/` at the same time, and every `image`
+that named it is rewritten to the new place.
 
 Projects are the person's own and live with their settings, not here: one
 `[[project]]` block each (`id`, `name`, `path`, `command`), and above the
@@ -422,11 +424,16 @@ them: one `[[icon]]` block each (`folder`,
 then `image`, `emoji` or `letters`, and `colour`), written by hand or by an
 agent following `docs/project-icons.md`.
 
-The privacy guard's rules are the person's too:
-`~/.config/attache-guard.toml` (`enabled`, `paused_until`, `allow = [...]`,
-`[detect]` switches, `[[word]]` and `[[pattern]]` blocks), read on every
-run, so an edit applies to the next row an agent stores. Saving from a
-client rewrites the whole file. The real values live only under
+The privacy guard's rules are the person's too: the `[guard]` tables of
+the same file (`enabled`, `paused_until`, `allow = [...]` under `[guard]`,
+`[guard.detect]` switches, `[[guard.word]]` and `[[guard.pattern]]`
+blocks), read on every run, so an edit applies to the next row an agent
+stores. Only those tables are parsed, so a mistake made by hand elsewhere
+in the file does not stop the guard. Saving from a client rewrites the
+guard's tables, comments inside them included, where they were; nothing
+else in the file moves. Until 0.3.35 they were `~/.config/attache-guard.toml`,
+moved in like the others; one that does not parse as rules is left where it
+is and still read, so its error is what the guard reports. The real values live only under
 `guard/` in the state folder, mode 0700: `key` (this host's HMAC key; a
 placeholder is `⟦<kind>:<6+ hex>⟧` of the value), `vault.json`
 (placeholder → value) and `events.jsonl` (placeholders only), all 0600.

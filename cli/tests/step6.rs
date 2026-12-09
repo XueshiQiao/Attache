@@ -91,7 +91,7 @@ impl Server {
     }
 
     fn file(&self) -> String {
-        fs::read_to_string(self.home.path().join(".config/attache.toml")).unwrap()
+        fs::read_to_string(self.home.path().join(".config/attache/config.toml")).unwrap()
     }
 
     fn session(&self) -> String {
@@ -131,7 +131,7 @@ fn a_project_is_saved_listed_edited_and_removed() {
 
     // What the person adds by hand stays through an edit.
     let by_hand = s.file().replace("command = \"cyolo\"", "command = \"cyolo\"  # my alias\ncolour = \"red\"");
-    fs::write(s.home.path().join(".config/attache.toml"), &by_hand).unwrap();
+    fs::write(s.home.path().join(".config/attache/config.toml"), &by_hand).unwrap();
     let e = s.json(&["project", "save", "--id", ida, "--name", &b64("Paw"), "--path", &b64("~/code"), "--command", &b64("claude -c")]);
     assert_eq!(e["id"], ida);
     assert_eq!(s.file(), by_hand.replace("\"Paste Paw\"", "\"Paw\"").replace("\"cyolo\"", "\"claude -c\""));
@@ -155,7 +155,7 @@ fn a_link_to_a_dotfiles_copy_stays_a_link() {
     let real = s.home.path().join("dotfiles/attache.toml");
     fs::create_dir_all(real.parent().unwrap()).unwrap();
     fs::write(&real, "").unwrap();
-    let link = s.home.path().join(".config/attache.toml");
+    let link = s.home.path().join(".config/attache/config.toml");
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
     assert_eq!(s.save("A", "/tmp", "")["saved"], true);
@@ -252,7 +252,7 @@ fn the_commands_list_is_set_and_read_and_comes_with_the_projects() {
     assert_eq!(last["commands"], set["commands"]);
     // Written over several lines by hand: said, so a client does not offer
     // to edit what it would be refused for.
-    let path = s.home.path().join(".config/attache.toml");
+    let path = s.home.path().join(".config/attache/config.toml");
     let by_hand = s.file().replace("commands = [\"cyolo\", \"gemini\", \"claude --model 'x y'\"]", "commands = [\n  \"cyolo\",\n]");
     fs::write(&path, &by_hand).unwrap();
     let all = String::from_utf8_lossy(&s.cli(&["projects"]).stdout).into_owned();
@@ -271,7 +271,8 @@ fn an_older_file_is_moved_into_the_one_file_once() {
     let s = Server::start(tmux, "rename");
     let config = s.home.path().join(".config");
     fs::create_dir_all(&config).unwrap();
-    fs::write(config.join("attache.toml"), "font_size = 13\n").unwrap();
+    fs::create_dir_all(config.join("attache")).unwrap();
+    fs::write(config.join("attache/config.toml"), "font_size = 13\n").unwrap();
     let old = config.join("attache-workspaces.toml");
     let old_text = "# mine\ncommands = [\"cyolo\"]\n[[workspace]]\nid = \"abcd1234\"\nname = \"Old\"\npath = \"/tmp\"\ncommand = \"cyolo\"\n";
     fs::write(&old, old_text).unwrap();
@@ -309,7 +310,7 @@ fn an_older_file_linked_into_dotfiles_leaves_the_dotfiles_copy_alone() {
     std::os::unix::fs::symlink(&real_old, config.join("attache-projects.toml")).unwrap();
 
     assert_eq!(s.save("New", "/tmp", "")["saved"], true);
-    let merged = config.join("attache.toml");
+    let merged = config.join("attache/config.toml");
     assert!(fs::read_to_string(&merged).unwrap().contains("id = \"abcd1234\""));
     // Private as the file it took in.
     assert_eq!(fs::metadata(&merged).unwrap().permissions().mode() & 0o777, 0o600);
@@ -317,4 +318,40 @@ fn an_older_file_linked_into_dotfiles_leaves_the_dotfiles_copy_alone() {
     assert!(fs::symlink_metadata(config.join("attache-projects.toml")).is_err());
     assert!(real_old.exists());
     assert_eq!(s.list().len(), 2);
+}
+
+#[test]
+fn the_guard_rules_and_the_icon_pictures_move_in_too() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "guardmove");
+    let config = s.home.path().join(".config");
+    fs::create_dir_all(config.join("attache-icons")).unwrap();
+    fs::write(config.join("attache-icons/a.png"), b"png").unwrap();
+    fs::write(
+        config.join("attache-icons.toml"),
+        "[[icon]]\nfolder = \"/tmp\"\nimage = \"~/.config/attache-icons/a.png\"\n",
+    )
+    .unwrap();
+    fs::write(config.join("attache-guard.toml"), "# mine\nenabled = false\n\n[[word]]\ntext = \"studio-mac\"\n").unwrap();
+
+    let rules = s.json(&["guard", "rules"]);
+    assert_eq!(rules["rules"]["enabled"], false, "{rules}");
+    assert_eq!(rules["rules"]["word"][0]["text"], "studio-mac");
+    assert!(rules["path"].as_str().unwrap().ends_with(".config/attache/config.toml"));
+    assert!(!config.join("attache-guard.toml").exists() && !config.join("attache-icons.toml").exists());
+    assert!(!config.join("attache-icons").exists());
+    assert!(config.join("attache/icons/a.png").exists());
+    let text = s.file();
+    assert!(text.contains("image = \"~/.config/attache/icons/a.png\""));
+    assert!(text.contains("[guard]") && text.contains("[[guard.word]]"));
+    // The icon still resolves to its picture.
+    let icons = String::from_utf8_lossy(&s.cli(&["icons"]).stdout).into_owned();
+    let first: Value = serde_json::from_str(icons.lines().next().unwrap()).unwrap();
+    assert!(first["why"].is_null(), "{first}");
+
+    // An older rules file that does not parse stays, and is what is read.
+    fs::write(config.join("attache-guard.toml"), "enabled = maybe\n").unwrap();
+    let broken = s.json(&["guard", "rules"]);
+    assert!(broken["rules"].is_null() && broken["why"].as_str().unwrap().contains("attache-guard.toml"), "{broken}");
+    assert!(config.join("attache-guard.toml").exists());
 }

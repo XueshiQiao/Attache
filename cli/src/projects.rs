@@ -2,7 +2,7 @@
 //! host so a window can be closed and made again with one click from either
 //! client.
 //!
-//! They are the `[[project]]` tables of `~/.config/attache.toml`
+//! They are the `[[project]]` tables of `~/.config/attache/config.toml`
 //! (`config.rs`), a file the person can read, edit and keep in their
 //! dotfiles:
 //!

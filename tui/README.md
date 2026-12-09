@@ -41,7 +41,7 @@ middle instead of the terminal; `Ctrl-] t` (or the
 page's Terminal button, or the window's menu) switches to the terminal and
 back, and the terminal keeps running under the page either way. Each
 window is an entry of two lines beside a picture two rows tall: the icon
-the person chose for the folder in `~/.config/attache.toml`'s `[[icon]]` tables (read
+the person chose for the folder in `~/.config/attache/config.toml`'s `[[icon]]` tables (read
 through `attache-cli icons`, at start and on every right-click of the
 rail; see `docs/project-icons.md`) — drawn as a picture in Ghostty, kitty,
 WezTerm and iTerm2, laid on the highlight's colour on the selected row so

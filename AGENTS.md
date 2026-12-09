@@ -127,7 +127,7 @@ bundle carries as `dist/` — so run that script before building the app.
 
 **Saved projects are attache-cli's too, and they live on the host.** A
 project is a folder and the command to start in it, kept in the host's
-`~/.config/attache.toml` (its `[[project]]` tables) so a window can be
+`~/.config/attache/config.toml` (its `[[project]]` tables) so a window can be
 closed and made again from either client. The app does not read them
 through `SettingsFile` even on this Mac, on purpose: the folder is a
 folder on that machine, and the phone has to read the same list, so only
@@ -144,7 +144,7 @@ up", "Daily") marks a window worth coming back to; a window with none is one
 that can be closed when it is done. The owner's "session" means an agent
 conversation, which is a tmux *window*, so tags are on windows, not on tmux
 sessions. Which tags exist (id, name, colour) is attache-cli's, in the
-host's `~/.config/attache.toml` (`[[tag]]`), so the phone lists the same ones.
+host's `~/.config/attache/config.toml` (`[[tag]]`), so the phone lists the same ones.
 Which window carries which is the window's own option `@attache_tags`, tag
 ids joined by commas: it goes when the window goes, and only ids are ever
 written there, so the app sets it through its control client
@@ -190,7 +190,7 @@ it back; Return on an unchanged name renames nothing, because a rename also
 stops the agent ever retitling the pane.
 
 **Project icons are chosen by the person, never found.** The picture
-beside a window comes from the `[[icon]]` tables of `~/.config/attache.toml` on the host
+beside a window comes from the `[[icon]]` tables of `~/.config/attache/config.toml` on the host
 (folder → image, emoji or letters and colour; the deepest folder wins),
 read through `attache-cli icons` and written by hand or by an agent
 following [docs/project-icons.md](docs/project-icons.md). Neither the

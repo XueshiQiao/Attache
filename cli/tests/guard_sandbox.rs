@@ -45,7 +45,7 @@ fn in_sandbox(home: &Path, command: &str) -> Option<Output> {
         if unsafe { libc::geteuid() } == 0 {
             return None;
         }
-        fs::set_permissions(config.join("attache-guard.toml"), fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(config.join("attache/config.toml"), fs::Permissions::from_mode(0o000)).unwrap();
         let mut c = Command::new("/bin/sh");
         c.args(["-c", command]);
         c
@@ -58,8 +58,8 @@ fn in_sandbox(home: &Path, command: &str) -> Option<Output> {
 fn a_wrapped_command_runs_and_is_masked_where_the_rules_file_cannot_be_read() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
-    fs::create_dir_all(home.join(".config")).unwrap();
-    fs::write(home.join(".config/attache-guard.toml"), "[[word]]\ntext = \"studio-mac\"\n").unwrap();
+    fs::create_dir_all(home.join(".config/attache")).unwrap();
+    fs::write(home.join(".config/attache/config.toml"), "[[guard.word]]\ntext = \"studio-mac\"\n").unwrap();
 
     let out = hook(home, "echo host studio-mac");
     assert_eq!(out["decision"], "allow", "{out}");
@@ -79,13 +79,13 @@ fn a_wrapped_command_runs_and_is_masked_where_the_rules_file_cannot_be_read() {
     assert!(stdout.starts_with("host ⟦word:"), "{stdout}");
     assert!(!stdout.contains("studio-mac"), "{stdout}");
 
-    fs::set_permissions(home.join(".config/attache-guard.toml"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(home.join(".config/attache/config.toml"), fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 fn home_with_rules() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
-    fs::create_dir_all(home.path().join(".config")).unwrap();
-    fs::write(home.path().join(".config/attache-guard.toml"), "[[word]]\ntext = \"studio-mac\"\n").unwrap();
+    fs::create_dir_all(home.path().join(".config/attache")).unwrap();
+    fs::write(home.path().join(".config/attache/config.toml"), "[[guard.word]]\ntext = \"studio-mac\"\n").unwrap();
     home
 }
 
@@ -110,7 +110,7 @@ fn a_changed_rules_copy_refuses_and_the_command_never_runs() {
     assert_eq!(out.status.code(), Some(125), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(out.stdout.is_empty());
     assert!(!home.join("ran").exists(), "the command ran");
-    fs::set_permissions(home.join(".config/attache-guard.toml"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(home.join(".config/attache/config.toml"), fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[test]
@@ -127,5 +127,5 @@ fn a_placeholder_gets_its_value_back_inside_and_the_output_is_masked_again() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(stdout.trim_end(), format!("restored {placeholder}"));
-    fs::set_permissions(home.join(".config/attache-guard.toml"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(home.join(".config/attache/config.toml"), fs::Permissions::from_mode(0o644)).unwrap();
 }

@@ -1,14 +1,14 @@
 //! Project icons: the picture a client draws beside a window, chosen by the
 //! person for a folder and everything under it.
 //!
-//! They are the `[[icon]]` tables of `~/.config/attache.toml` (`config.rs`),
+//! They are the `[[icon]]` tables of `~/.config/attache/config.toml` (`config.rs`),
 //! written by the person (or an agent they ask) by hand — this program only
 //! reads them:
 //!
 //! ```toml
 //! [[icon]]
 //! folder = "~/Code/Attache"
-//! image = "~/.config/attache-icons/attache.png"
+//! image = "~/.config/attache/icons/attache.png"
 //!
 //! [[icon]]
 //! folder = "~/dotfiles"

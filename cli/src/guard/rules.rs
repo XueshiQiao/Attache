@@ -1,7 +1,8 @@
 //! The rules: what the guard looks for, and what it does with each find.
 //!
-//! They live in `~/.config/attache-guard.toml`, one file per host, beside
-//! `attache.toml` and for the same reason: an agent runs on that
+//! They are the `[guard]` tables of `~/.config/attache/config.toml`
+//! (`config.rs`), one file per host, beside the projects and tags and for
+//! the same reason: an agent runs on that
 //! host, so the guard runs there, and both clients and a person at the
 //! keyboard must read the same rules. The file is read on every run, so an
 //! edit applies to the next row an agent stores, with no agent restarted.
@@ -11,7 +12,7 @@
 //! pass content through unmasked and says why (see `Rules::load`).
 
 use crate::fsutil::write_atomic;
-use crate::paths;
+use crate::{config, paths, projects};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -171,7 +172,14 @@ impl Default for Rules {
     }
 }
 
+/// Where the rules are: the `[guard]` tables of the one configuration
+/// file (`config.rs`, issue #51).
 pub fn path() -> PathBuf {
+    config::file()
+}
+
+/// The file the rules had to themselves until attache-cli 0.3.35.
+pub fn older_path() -> PathBuf {
     paths::home().join(".config/attache-guard.toml")
 }
 
@@ -179,32 +187,134 @@ const HEADER: &str = "\
 # Attaché privacy guard: what is kept out of every agent's conversation on
 # this host. Edited from Attaché's settings (Privacy Guard) or by hand; read
 # on every run, so a change applies at once. Saving from the app rewrites
-# this file, comments included.
+# the [guard] tables, comments inside them included.
 ";
+
+/// Whether a table header (`[guard]`, `[guard.detect]`, `[[guard.word]]`)
+/// is one of the guard's.
+fn is_guard_header(line: &str) -> bool {
+    let bare = line.split('#').next().unwrap_or("").trim();
+    let name = bare.trim_start_matches('[').trim_end_matches(']').trim();
+    bare.starts_with('[') && (name == "guard" || name.starts_with("guard."))
+}
+
+/// For each line of `lines`, whether it belongs to a guard table. Lines of
+/// a multi-line string are never headers.
+fn guard_lines(lines: &[&str]) -> Vec<bool> {
+    let text = projects::in_strings(lines);
+    let mut inside = false;
+    let mut out = vec![false; lines.len()];
+    for (i, line) in lines.iter().enumerate() {
+        if !text[i] && line.trim_start().starts_with('[') {
+            inside = is_guard_header(line);
+            if inside {
+                // The explanation this program writes above the tables is
+                // theirs: replaced with them, not left to pile up.
+                let mut j = i;
+                while j > 0 && !out[j - 1] && HEADER.lines().any(|h| h == lines[j - 1]) {
+                    out[j - 1] = true;
+                    j -= 1;
+                }
+            } else {
+                // The comments just above another table are that table's.
+                let mut j = i;
+                while j > 0 && out[j - 1] && (lines[j - 1].trim().is_empty() || lines[j - 1].trim_start().starts_with('#')) {
+                    out[j - 1] = false;
+                    j -= 1;
+                }
+            }
+        }
+        out[i] = inside;
+    }
+    out
+}
 
 impl Rules {
     /// The rules in force. `Err` when the file is there and unreadable:
     /// the callers that mask must not read that as "nothing to mask".
     pub fn load() -> Result<Rules, String> {
-        match fs::read_to_string(path()) {
-            Ok(text) => Rules::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Rules::default()),
-            Err(e) => Err(format!("{}: {e}", path().display())),
+        let text = config::read()?;
+        // Left in place only when it could not be read as rules; until it
+        // is fixed it is still what the person meant, so it is the answer
+        // and its error the reason nothing is masked.
+        if let Ok(old) = fs::read_to_string(older_path()) {
+            return Rules::parse(&old).map_err(|e| format!("{}: {e}", older_path().display()));
         }
+        Rules::from_config(&text)
     }
 
+    /// A document that is only rules: the older file, or a test's.
     pub fn parse(text: &str) -> Result<Rules, String> {
         toml::from_str::<Rules>(text).map_err(|e| format!("attache-guard.toml: {}", e.message()))
     }
 
+    /// The rules in the configuration file's `[guard]` tables, defaults when
+    /// there are none. Only those tables are parsed, so a mistake made by
+    /// hand elsewhere in the file does not stop the guard (which would then
+    /// refuse to pass any agent content at all).
+    pub fn from_config(text: &str) -> Result<Rules, String> {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mine = guard_lines(&lines);
+        let section: Vec<&str> = lines.iter().zip(&mine).filter(|(_, m)| **m).map(|(l, _)| *l).collect();
+        let table: toml::Table = section
+            .join("\n")
+            .parse()
+            .map_err(|e: toml::de::Error| format!("[guard] in {}: {}", path().display(), e.message()))?;
+        match table.get("guard") {
+            None => Ok(Rules::default()),
+            Some(value) => value
+                .clone()
+                .try_into::<Rules>()
+                .map_err(|e| format!("[guard] in {}: {}", path().display(), e.message())),
+        }
+    }
+
+    #[cfg(test)]
     pub fn to_toml(&self) -> Result<String, String> {
         let body = toml::to_string(self).map_err(|e| e.to_string())?;
         Ok(format!("{HEADER}\n{body}"))
     }
 
+    /// `text` with its guard tables replaced by these rules, where the first
+    /// of them was, or at the end. Everything else stays byte for byte.
+    pub fn written_into(&self, text: &str) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct InFile<'a> {
+            guard: &'a Rules,
+        }
+        let body = toml::to_string(&InFile { guard: self }).map_err(|e| e.to_string())?;
+        let block = format!("{HEADER}{body}");
+        let lines: Vec<&str> = if text.is_empty() { Vec::new() } else { text.trim_end_matches('\n').split('\n').collect() };
+        let mine = guard_lines(&lines);
+        let at = mine.iter().position(|m| *m);
+        let mut out: Vec<String> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if Some(i) == at {
+                out.push(block.trim_end().to_owned());
+                out.push(String::new());
+            }
+            if !mine[i] {
+                out.push((*line).to_owned());
+            }
+        }
+        if at.is_none() {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(block.trim_end().to_owned());
+        }
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        Ok(out.join("\n") + "\n")
+    }
+
     pub fn save(&self) -> Result<(), String> {
-        let text = self.to_toml()?;
-        write_atomic(&path(), text.as_bytes()).map_err(|e| e.to_string())
+        config::update(|text| Ok((self.written_into(text)?, ())))?;
+        // A broken older file was left in place and still read; saved rules
+        // supersede it.
+        let _ = fs::remove_file(older_path());
+        Ok(())
     }
 
     /// Whether the guard masks right now: on, and not paused.
@@ -376,6 +486,36 @@ mod tests {
         assert!(!rules.detect.email);
         assert!(rules.detect.ipv4_lan);
         assert!(rules.enabled);
+    }
+
+    #[test]
+    fn rules_live_in_their_own_tables_of_the_shared_file() {
+        let rules = Rules {
+            allow: vec!["ok@example.com".into()],
+            words: vec![WordRule { text: "studio-mac".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mine = "font_size = 13\n\n# my hosts\n[[host]]\nname = \"a\"\n";
+        let out = rules.written_into(mine).unwrap();
+        assert!(out.starts_with(mine));
+        assert_eq!(Rules::from_config(&out).unwrap(), rules);
+        // Saved again: replaced where it was, nothing else moves.
+        let other = Rules { enabled: false, ..rules.clone() };
+        let with_more = format!("{out}\n# tags\n[[tag]]\nid = \"a1\"\n");
+        let again = other.written_into(&with_more).unwrap();
+        assert!(again.starts_with(mine) && again.ends_with("\n# tags\n[[tag]]\nid = \"a1\"\n"));
+        assert_eq!(Rules::from_config(&again).unwrap(), other);
+        assert_eq!(again.matches("\n[guard]\n").count(), 1);
+        assert_eq!(again.matches("Attaché privacy guard").count(), 1, "{again}");
+        assert!(again.parse::<toml::Table>().is_ok());
+    }
+
+    #[test]
+    fn a_mistake_elsewhere_in_the_file_does_not_stop_the_guard() {
+        let text = "font_size = = 13\n[guard]\nenabled = false\n\n[[host]]\nname = \"a\n";
+        assert!(!Rules::from_config(text).unwrap().enabled);
+        assert_eq!(Rules::from_config("font_size = 1\n").unwrap(), Rules::default());
+        assert!(Rules::from_config("[guard]\nenabled = maybe\n").is_err());
     }
 
     #[test]

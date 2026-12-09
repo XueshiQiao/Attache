@@ -16,7 +16,7 @@ whoever fills the file in, and the second half of this document is how.
 
 ## The file
 
-The `[[icon]]` tables of `~/.config/attache.toml`, on the machine where the
+The `[[icon]]` tables of `~/.config/attache/config.toml`, on the machine where the
 folders are — for a remote host, on that host. The same file holds
 Attaché's other settings: add `[[icon]]` tables and leave everything else
 in it as it is. (Before attache-cli 0.3.35 icons had a file of their own,
@@ -25,10 +25,10 @@ in it as it is. (Before attache-cli 0.3.35 icons had a file of their own,
 through `attache-cli icons`, so every client shows the same pictures.
 
 ```toml
-# A project's own app icon, copied into ~/.config/attache-icons/.
+# A project's own app icon, copied into ~/.config/attache/icons/.
 [[icon]]
 folder = "~/Code/Attache"
-image = "~/.config/attache-icons/attache.png"
+image = "~/.config/attache/icons/attache.png"
 
 # An emoji.
 [[icon]]
@@ -67,8 +67,8 @@ colour = "#7a5bb5"
 
 ### Where to keep the images
 
-Copy each picture into `~/.config/attache-icons/` (for example
-`~/.config/attache-icons/attache.png`) and point `image` there, rather than
+Copy each picture into `~/.config/attache/icons/` (for example
+`~/.config/attache/icons/attache.png`) and point `image` there, rather than
 pointing into the project. A project moves and renames its own icon files;
 the copy stays where the file says. The folder and the TOML file are plain
 files the person can keep in their dotfiles.
@@ -130,10 +130,10 @@ macOS has what is needed:
 
 ```sh
 # ICNS, a large PNG, JPEG, TIFF → a 256 px PNG
-sips -s format png -Z 256 AppIcon.icns --out ~/.config/attache-icons/app.png
+sips -s format png -Z 256 AppIcon.icns --out ~/.config/attache/icons/app.png
 
 # SVG → PNG (Quick Look renders it)
-qlmanage -t -s 256 -o /tmp favicon.svg && mv /tmp/favicon.svg.png ~/.config/attache-icons/site.png
+qlmanage -t -s 256 -o /tmp favicon.svg && mv /tmp/favicon.svg.png ~/.config/attache/icons/site.png
 ```
 
 ### A project with no icon
@@ -144,7 +144,7 @@ icon were given:
 
 ```swift
 // swiftc -O -o make-icon make-icon.swift
-// ./make-icon ~/.config/attache-icons/notes.png 📝 5fcf7a 228a4c
+// ./make-icon ~/.config/attache/icons/notes.png 📝 5fcf7a 228a4c
 import AppKit
 let a = CommandLine.arguments  // <out.png> <emoji> <top colour> <bottom colour>
 func colour(_ hex: String) -> NSColor {
@@ -173,9 +173,9 @@ try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWith
 A prompt that works:
 
 > Read `docs/project-icons.md` in the Attache repository. For every project
-> in the `[[project]]` tables of `~/.config/attache.toml` (and any folder I name), find the
+> in the `[[project]]` tables of `~/.config/attache/config.toml` (and any folder I name), find the
 > project's own app icon, convert it to a 256 px PNG in
-> `~/.config/attache-icons/`, and add an `[[icon]]` entry to
-> the `[[icon]]` tables of `~/.config/attache.toml`, leaving the rest of that file as it is. For a project with no icon, make one with
+> `~/.config/attache/icons/`, and add an `[[icon]]` entry to
+> the `[[icon]]` tables of `~/.config/attache/config.toml`, leaving the rest of that file as it is. For a project with no icon, make one with
 > the script in the document. Show me the pictures before you finish, then
 > run `~/.local/bin/attache-cli icons` and make sure no line has a `why`.
