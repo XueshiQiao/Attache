@@ -23,7 +23,7 @@ use crate::time::parse_iso;
 use crate::chat::{line_diff, lines, take, Before, DiffLine, Sent, Item, PlanStep, Said, Transcript, Turn};
 use crate::claude_transcript::str_of;
 use serde_json::{Map, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const RESULT_LIMIT: usize = 4_000;
 const DETAIL_LIMIT: usize = 4_000;
@@ -51,9 +51,10 @@ pub struct AgyTranscript {
     /// The running turn. agy writes no time a request went out, so it has
     /// no model time and no rate.
     turn: Turn,
-    /// The last request, which the next is judged against
-    /// (`chat::judge_cache`).
-    before: Option<Before>,
+    /// Each model's last request, which its next is judged against
+    /// (`chat::judge_cache`): Orchestrator mode alternates two models, each
+    /// with a cache of its own.
+    before: HashMap<String, Before>,
     files: HashSet<String>,
 }
 
@@ -71,7 +72,7 @@ impl AgyTranscript {
         self.last_at = None;
         self.people = self.people_before;
         self.turn = Turn::default();
-        self.before = None;
+        self.before.clear();
         self.files.clear();
         let steps = std::mem::take(&mut self.steps);
         for (index, line) in &steps {
@@ -92,6 +93,14 @@ impl AgyTranscript {
             self.last_at = at;
         }
         match str_of(step, "type").unwrap_or("") {
+            // A compaction ("# Resuming from a compaction"): the context
+            // after it is a new summary, so no model's cache could serve it
+            // and its first request starts cold, as a conversation's first
+            // does. Measured on the owner's: each of the 47 is followed by
+            // a request that read 0 of 14k–26k.
+            "CHECKPOINT" => {
+                self.before.clear();
+            }
             "USER_INPUT" => {
                 if status != "DONE" {
                     return;
@@ -143,19 +152,27 @@ impl AgyTranscript {
                 // what was read from the cache.
                 let n = |k: &str| step.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let in_window = n("input_tokens") + n("cache_read_tokens");
+                // Which model answered: since about 2026-11-26 every step
+                // says; older transcripts say nothing, and count as one.
+                let model = str_of(step, "model").unwrap_or("");
+                if !content.trim().is_empty() && !model.is_empty() {
+                    self.turn.reply_model = Some(model.to_owned());
+                }
                 if in_window > 0 {
                     // agy writes one time per step, so a request starts
                     // and ends there.
                     let ms = at.map(|a| a * 1000);
-                    self.before = Some(self.turn.count_cache(
-                        self.before,
+                    let before = self.before.get(model).copied();
+                    let next = self.turn.count_cache(
+                        before,
                         Sent {
                             sent: in_window,
                             read: n("cache_read_tokens"),
                             start_ms: ms,
                             end_ms: ms,
                         },
-                    ));
+                    );
+                    self.before.insert(model.to_owned(), next);
                 }
                 self.turn.requests += 1;
                 self.turn.input += in_window;
@@ -796,6 +813,90 @@ mod tests {
             })
             .collect();
         assert_eq!(lost, vec![None, Some(0), Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn each_model_keeps_its_own_cache_and_the_reply_names_its_model() {
+        // The owner's conversation, 2026-12-09, Orchestrator (Neon): Neon
+        // plans, Hydrogen executes, and each reads back its own cache.
+        let ask = |i, model: &str, when: &str, sent: u64, read: u64, text: &str| {
+            step(
+                i,
+                "PLANNER_RESPONSE",
+                "DONE",
+                json!({ "model": model, "input_tokens": sent - read, "cache_read_tokens": read,
+                        "content": text, "created_at": when }),
+            )
+        };
+        let (n, h) = ("gemini-4-neon-high", "gemini-4-hydrogen-high");
+        let t = read(&[
+            user(0, "a"),
+            ask(1, n, "2026-12-09T04:41:00Z", 470_000, 0, ""),
+            ask(2, n, "2026-12-09T04:41:30Z", 472_000, 469_000, ""),
+            ask(3, h, "2026-12-09T04:41:50Z", 419_000, 0, ""),
+            ask(4, h, "2026-12-09T04:42:24Z", 421_000, 418_000, "done"),
+            user(5, "b"),
+            // 77 minutes on: both caches lapsed as they should.
+            ask(6, n, "2026-12-09T05:59:00Z", 478_000, 0, ""),
+            ask(7, n, "2026-12-09T05:59:38Z", 488_000, 481_000, ""),
+            // Hydrogen's own last request was 78 minutes ago: not a loss,
+            // though Neon's, 22 s ago, was warm.
+            ask(8, h, "2026-12-09T06:00:00Z", 436_000, 0, ""),
+            ask(9, h, "2026-12-09T06:00:25Z", 438_000, 435_000, "two"),
+            user(10, "c"),
+            // 15 s after a warm Hydrogen request, only the system prompt.
+            ask(11, h, "2026-12-09T06:00:40Z", 439_000, 19_000, ""),
+            // Neon after Hydrogen reads back its own.
+            ask(12, n, "2026-12-09T06:00:54Z", 496_000, 488_000, "summary"),
+            user(13, "d"),
+        ]);
+        let turns: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { previous_turn: Some(p), .. } => Some((p.cache_lost, p.reply_model.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            turns,
+            vec![
+                (0, Some(h.to_string())),
+                (0, Some(h.to_string())),
+                (1, Some(n.to_string())),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_request_after_a_compaction_starts_cold() {
+        let ask = |i, when: &str, sent: u64, read: u64| {
+            step(
+                i,
+                "PLANNER_RESPONSE",
+                "DONE",
+                json!({ "model": "gemini-4-neon-high", "input_tokens": sent - read, "cache_read_tokens": read,
+                        "content": "x", "created_at": when }),
+            )
+        };
+        let t = read(&[
+            user(0, "a"),
+            ask(1, "2026-12-09T04:00:00Z", 527_000, 0),
+            ask(2, "2026-12-09T04:00:20Z", 530_000, 527_000),
+            step(3, "CHECKPOINT", "DONE", json!({ "content": "# Resuming from a compaction\n" })),
+            ask(4, "2026-12-09T04:00:40Z", 26_444, 0),
+            ask(5, "2026-12-09T04:00:50Z", 65_277, 26_445),
+            user(6, "b"),
+        ]);
+        let lost: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { previous_turn: Some(p), .. } => Some(p.cache_lost),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, vec![0]);
     }
 
     #[test]

@@ -293,7 +293,7 @@ message to the next; a queued message is answered inside one and carries
 none. `status` carries the running (or last) turn as `turn`. Both are
 `{requests, input, cache_read, cache_write, cache_lost, output, thinking,
 timed_output, model_ms, tools, tools_failed, files, added, removed,
-interrupted, cost_usd}`: `input` is everything sent, summed over the requests
+interrupted, cost_usd, reply_model}`: `input` is everything sent, summed over the requests
 (fresh, cache read and cache written — each request sends the whole
 conversation again); `cache_lost` (0.3.41) is how many of the requests
 found the prompt cache gone — read back less than half of what they share
@@ -304,7 +304,12 @@ request is never one, nor is a request right after one that started cold —
 Gemini often reads nothing in the second request of a new conversation, and
 after a loss a second empty read is the same loss — and only within an hour
 of the request before (0.3.44): a cache gone after a longer pause lapsed as
-it should. The summed share cached cannot say this: one request
+it should. "The request before" is the one before on the same model, and
+any request that read nothing is cold whatever its size (0.3.46): each
+model has a cache of its own, and agy's Orchestrator mode alternates two
+in one conversation (`docs/agy-orchestrator-models.md`). `reply_model`
+(0.3.46) is the model of the turn's last step that wrote text for the
+person, absent when none did or the transcript does not say. The summed share cached cannot say this: one request
 that sent everything again hides among sixty that hit; `output` includes `thinking`; `model_ms` is the
 requests' time from going out to their last record, and `timed_output`
 the output of those requests, so their ratio is a rate that includes the

@@ -121,9 +121,9 @@ fn pre(text: &str, width: usize, style: Style, indent: &str, max: usize, open: b
 /// lines in the outer terminal takes the frame's bars with it.
 #[derive(Clone, Default)]
 struct Frame {
-    /// Drawn dashed, its text dim: queued, or not sent yet.
+    /// Drawn dashed, its text dim: not sent yet.
     pending: bool,
-    /// Bottom left: queued, sending….
+    /// Bottom left: mid-turn, sending….
     state: Option<(String, Style)>,
     time: Option<String>,
     /// Top left: its number, and that the cache had lapsed.
@@ -310,9 +310,15 @@ fn frames(
     for (i, el) in elements.iter().enumerate() {
         let f = match el {
             Element::Row(Row::User { queued, at, previous_at, cache_expired, number, .. }) => {
-                let mut f = Frame { pending: *queued, time: at.map(|a| clock(a, now)), ..Frame::default() };
+                // A queued message reaches this page only once the agent
+                // was handed it — attache-cli reads it from the record Claude
+                // Code writes at that moment — so it is drawn as sent, not
+                // dashed and "queued", which the owner read as still waiting
+                // (2026-12-09). "mid-turn" says why it has no edge of its own:
+                // the turn it joined answers it.
+                let mut f = Frame { time: at.map(|a| clock(a, now)), ..Frame::default() };
                 if *queued {
-                    f.state = Some(("queued".into(), amber));
+                    f.state = Some(("mid-turn".into(), dim));
                 }
                 if let Some(n) = number {
                     f.note.push((format!("#{n}"), dim));
@@ -441,6 +447,11 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
         items.push((e.clone(), dim, 2));
     }
     if let Some(t) = &f.turn {
+        // Who wrote the answer above: the owner asked to see it on every
+        // turn, for agy's Orchestrator mode switches models by itself.
+        if let Some(m) = &t.reply_model {
+            items.push((m.clone(), dim, 2));
+        }
         if t.input > 0 {
             items.push((format!("in {}", tokens(t.input)), dim, 7));
             if t.cache_lost > 0 {
@@ -590,7 +601,7 @@ fn element_lines(el: &Element, width: usize, g: &mut Ctx, open: &HashSet<String>
     match el {
         // Drawn with their frames by the page itself (`frames`), which
         // knows the turns around them; this is the bare shape.
-        Element::Row(Row::User { text, queued, .. }) => user_box(text, width, g, &Frame { pending: *queued, ..Frame::default() }),
+        Element::Row(Row::User { text, .. }) => user_box(text, width, g, &Frame::default()),
         Element::Pending(p) => user_box(&p.text, width, g, &Frame { pending: true, ..Frame::default() }),
         Element::Row(Row::Agent { text, .. }) => markdown::render(text, width, Style::new(), g),
         Element::Row(Row::Narration { text, .. }) => {
@@ -1760,6 +1771,11 @@ mod tests {
         assert_eq!(text_of(&first)[0], "╰─ in 170k · 0% cached · out 1.2k · 1 req · Copy");
         assert!(first[0].runs.iter().all(|r| r.style.fg != Some(warn)));
         assert_eq!(text_of(&footer_lines(&footer(2), 100, paint(), false))[0], "╰─ in 170k · cache lost 2× · 0% cached · out 1.2k · 1 req · Copy");
+        // The model that wrote the reply, kept ahead of the token counts.
+        let mut f = footer(0);
+        f.turn.as_mut().unwrap().reply_model = Some("gemini-4-hydrogen-high".into());
+        assert_eq!(text_of(&footer_lines(&f, 100, paint(), false))[0], "╰─ gemini-4-hydrogen-high · in 170k · 0% cached · out 1.2k · 1 req · Copy");
+        assert!(text_of(&footer_lines(&f, 40, paint(), false))[0].contains("gemini-4-hydrogen-high"));
     }
 
     #[test]
@@ -1778,7 +1794,9 @@ mod tests {
         let (frames, footers, ticking) = frames(&els, true, Some(&status), 9541, paint(), &values);
         // Numbers on the frames; no length on them any more.
         assert_eq!(frames[&2].note[0].0, "#4");
-        assert!(frames[&2].pending);
+        // Handed to the agent already: drawn as sent, marked mid-turn.
+        assert!(!frames[&2].pending);
+        assert_eq!(frames[&2].state.as_ref().map(|(t, _)| t.as_str()), Some("mid-turn"));
         // One edge after the turn's last row — after the queued message's
         // answer, not after the first reply.
         assert!(!footers.contains_key(&1));

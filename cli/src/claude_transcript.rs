@@ -43,9 +43,12 @@ pub struct ClaudeTranscript {
     /// in the order they went out, and the rest of its counts.
     requests: Vec<(String, Request)>,
     started: HashMap<String, u64>,
-    /// The last request before the running turn, which the turn's first
-    /// request is judged against (`chat::judge_cache`).
-    before: Option<Before>,
+    /// Each model's last request before the running turn, which its next
+    /// is judged against (`chat::judge_cache`): each model has a cache of
+    /// its own, so a `/model` switch and back is not a loss.
+    before: HashMap<String, Before>,
+    /// A compaction was read and no request has followed it yet.
+    compacted: bool,
     turn: Turn,
     files: HashSet<String>,
 }
@@ -64,6 +67,9 @@ struct Request {
     model: String,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
+    /// The first request after a compaction: judged like a conversation's
+    /// first (`chat::judge_cache`).
+    after_compaction: bool,
 }
 
 impl Request {
@@ -103,6 +109,15 @@ impl ClaudeTranscript {
             "assistant" => self.assistant(&root, &uuid),
             // A slash command and what it printed, as Claude Code 2.1 writes
             // them: `system` records with subtype `local_command`.
+            // The conversation was compacted: what follows is a summary no
+            // cache holds, so the next request starts cold. Seen on the
+            // owner's, 2026-12-09: the first request after an idle
+            // compaction, 58 minutes after the last, read back the 15k system
+            // prompt and wrote the 37k summary — the cache was alive, the
+            // content was new — and was marked "cache lost".
+            "system" if str_of(&root, "subtype") == Some("compact_boundary") => {
+                self.compacted = true;
+            }
             "system" if str_of(&root, "subtype") == Some("local_command") => {
                 let content = str_of(&root, "content").unwrap_or("").to_owned();
                 self.said_text(&content, &uuid)
@@ -168,7 +183,11 @@ impl ClaudeTranscript {
         } else {
             let t = self.turn_so_far();
             for (_, r) in &self.requests {
-                self.before = Some(judge_cache(self.before, r.judged()).1);
+                if r.after_compaction {
+                    self.before.clear();
+                }
+                let next = judge_cache(self.before.get(&r.model).copied(), r.judged()).1;
+                self.before.insert(r.model.clone(), next);
             }
             self.requests.clear();
             self.started.clear();
@@ -193,9 +212,13 @@ impl ClaudeTranscript {
         let mut t = self.turn.clone();
         t.requests = self.requests.len() as u64;
         t.files = self.files.len() as u64;
-        let mut before = self.before;
+        let mut before = self.before.clone();
         for (_, r) in &self.requests {
-            before = Some(t.count_cache(before, r.judged()));
+            if r.after_compaction {
+                before.clear();
+            }
+            let next = t.count_cache(before.get(&r.model).copied(), r.judged());
+            before.insert(r.model.clone(), next);
             t.input += r.sent();
             t.cache_read += r.cache_read;
             t.cache_write += r.cache_write;
@@ -232,7 +255,8 @@ impl ClaudeTranscript {
         let i = match self.requests.iter().position(|(k, _)| k == id) {
             Some(i) => i,
             None => {
-                self.requests.push((id.to_owned(), Request::default()));
+                let after_compaction = std::mem::take(&mut self.compacted);
+                self.requests.push((id.to_owned(), Request { after_compaction, ..Request::default() }));
                 self.requests.len() - 1
             }
         };
@@ -442,6 +466,9 @@ impl ClaudeTranscript {
                 "text" => {
                     let t = str_of(block, "text").unwrap_or("").trim();
                     if !t.is_empty() {
+                        if let Some(m) = str_of(message, "model").filter(|m| !m.is_empty() && !m.starts_with('<')) {
+                            self.turn.reply_model = Some(m.to_owned());
+                        }
                         self.items.push(Item::Agent {
                             key,
                             text: t.into(),
@@ -869,6 +896,8 @@ mod tests {
                     model_ms: 8000 + 2000,
                     tools: 1,
                     tools_failed: 1,
+                    // The model that wrote "done".
+                    reply_model: Some("claude-opus-5-5".into()),
                     // Each request priced on its own: 5-minute writes, since
                     // these records name no one-hour ones.
                     cost_usd: crate::prices::price("claude-opus-5-5").map(|p| {
@@ -915,6 +944,53 @@ mod tests {
             })
             .collect();
         assert_eq!(lost, vec![None, Some(0), Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn the_request_after_a_compaction_is_not_a_lost_cache() {
+        // The owner's, 2026-12-09: an idle compaction 58 minutes after the
+        // last request, then a request that read the 15k system prompt and
+        // wrote the 37k summary.
+        let reply = |u: &str, q: &str, at: &str, read: u64, write: u64| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{u}","requestId":"{q}","timestamp":"{at}","message":{{"model":"claude-opus-5-5","usage":{{"input_tokens":2,"cache_read_input_tokens":{read},"cache_creation_input_tokens":{write},"output_tokens":10}},"content":[{{"type":"text","text":"ok"}}]}}}}"#
+            )
+        };
+        let person = |u: &str, at: &str| {
+            format!(r#"{{"type":"user","uuid":"{u}","timestamp":"{at}","message":{{"content":"go"}}}}"#)
+        };
+        let lines = |compact: bool| {
+            let mut v = vec![
+                person("u1", "2026-12-09T13:28:00.000Z"),
+                reply("a1", "q1", "2026-12-09T13:28:38.000Z", 0, 210_000),
+                reply("a2", "q2", "2026-12-09T13:29:04.000Z", 210_000, 1_600),
+            ];
+            if compact {
+                v.push(r#"{"type":"system","subtype":"compact_boundary","uuid":"c","timestamp":"2026-12-09T14:24:17.000Z"}"#.to_string());
+            }
+            v.push(person("u2", "2026-12-09T14:27:22.000Z"));
+            v.push(reply("a3", "q3", "2026-12-09T14:27:26.000Z", 15_362, 37_102));
+            v.push(reply("a4", "q4", "2026-12-09T14:27:31.000Z", 52_464, 2_317));
+            v.push(person("u3", "2026-12-09T14:31:00.000Z"));
+            v
+        };
+        let lost = |compact| {
+            let mut t = ClaudeTranscript::new();
+            for l in lines(compact) {
+                t.accept(&l);
+            }
+            t.items()
+                .iter()
+                .filter_map(|i| match i {
+                    Item::User { previous_turn: Some(p), .. } => Some(p.cache_lost),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lost(true), vec![0, 0]);
+        // Without the compaction the same request is a loss: the guard is
+        // the boundary, not the hour.
+        assert_eq!(lost(false), vec![0, 1]);
     }
 
     #[test]

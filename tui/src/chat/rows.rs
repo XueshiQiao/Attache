@@ -147,6 +147,10 @@ pub struct Turn {
     pub added: u64,
     pub removed: u64,
     pub interrupted: bool,
+    /// The model that wrote the turn's last reply (attache-cli 0.3.46):
+    /// agy's Orchestrator mode answers with Neon or Hydrogen, about half
+    /// each, so it is read off the turn and never guessed from the mode.
+    pub reply_model: Option<String>,
     /// `cost_usd` in millionths of a dollar (a float cannot be hashed).
     pub cost_micros: Option<u64>,
 }
@@ -170,6 +174,7 @@ impl Turn {
             added: n("added"),
             removed: n("removed"),
             interrupted: o.get("interrupted").and_then(Value::as_bool).unwrap_or(false),
+            reply_model: o.get("reply_model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_string),
             cost_micros: o.get("cost_usd").and_then(Value::as_f64).filter(|c| *c >= 0.0).map(|c| (c * 1e6).round() as u64),
         }
     }

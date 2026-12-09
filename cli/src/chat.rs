@@ -194,6 +194,11 @@ pub struct Turn {
     pub files: u64,
     pub added: u64,
     pub removed: u64,
+    /// The model of its last step that wrote text for the person — the
+    /// answer they read. agy's Orchestrator mode answers with the planner
+    /// or the executor, about half each (docs/agy-orchestrator-models.md),
+    /// so it is read off the step and never assumed from the mode.
+    pub reply_model: Option<String>,
     /// The person stopped it.
     pub interrupted: bool,
     /// What its requests cost at list price (`prices.rs`), in dollars; None
@@ -210,6 +215,7 @@ impl Turn {
             "tools": self.tools, "tools_failed": self.tools_failed,
             "files": self.files, "added": self.added, "removed": self.removed,
             "interrupted": self.interrupted, "cost_usd": self.cost_usd,
+            "reply_model": self.reply_model,
         })
     }
 
@@ -448,28 +454,37 @@ pub struct Sent {
 ///
 /// A loss is only news when the cache was there and should still have
 /// been, so a request is not judged
-/// - when the request before it did not read back its own share: the
-///   conversation's first request reads nothing, and Gemini often reads
-///   nothing in the second as well (0 of 17.5k ten seconds after the first)
-///   — a cache still being made; after a loss, a second empty read is the
-///   same loss (the owner's rule, 2026-12-09);
+/// - when the request before it did not read back its own share, or read
+///   nothing at all: the conversation's first request reads nothing, and
+///   Gemini often reads nothing in the second as well (0 of 17.5k ten
+///   seconds after the first) — a cache still being made; after a loss, a
+///   second empty read is the same loss (the owner's rule, 2026-12-09). A
+///   request that read something proves the cache was made, however short
+///   the conversation, so there is no floor in tokens: the owner cares
+///   whether it was lost, not how much (2026-12-09);
 /// - when more than `CACHE_KEPT_MS` passed since the request before ended:
 ///   a cache gone two days later lapsed as it should (the owner's rule,
-///   2026-12-09). Unknown times are judged;
-/// - below 10k tokens shared, where a cache may never have been written
-///   (Claude caches nothing under 1,024–4,096 tokens, by model).
+///   2026-12-09). Unknown times are judged.
+///
+/// "The request before" is the one before on the same model: each model
+/// has a cache of its own. agy's orchestration alternates Gemini 4 Neon
+/// and Hydrogen in one conversation; measured on the owner's, Neon read
+/// back 488k of its own last request after a Hydrogen one in between, and
+/// a Hydrogen request judged against the Neon one before it looked lost
+/// every time (46 of 516 marks on 682 conversations). Callers keep one
+/// `Before` per model.
 pub fn judge_cache(before: Option<Before>, now: Sent) -> (bool, Before) {
     let next = |warm| Before { sent: now.sent, warm, end_ms: now.end_ms.or(now.start_ms) };
     let Some(b) = before else {
         return (false, next(false));
     };
     let shared = b.sent.min(now.sent);
-    let warm = now.read * 2 >= shared;
+    let warm = now.read > 0 && now.read * 2 >= shared;
     let paused = match (b.end_ms, now.start_ms.or(now.end_ms)) {
         (Some(a), Some(z)) => z.saturating_sub(a) > CACHE_KEPT_MS,
         _ => false,
     };
-    (b.warm && !paused && shared >= 10_000 && !warm, next(warm))
+    (b.warm && !paused && !warm, next(warm))
 }
 
 #[cfg(test)]
@@ -526,8 +541,10 @@ mod tests {
         // After a compaction: 30k sent, the system prompt and tools read.
         assert!(!lost(warm(400_000), req(30_000, 18_000, 1)));
         assert!(judge_cache(warm(400_000), req(30_000, 18_000, 1)).1.warm);
-        // Too small for a cache to have been written.
-        assert!(!lost(warm(6_000), req(7_000, 0, 1)));
+        // No floor in tokens: a short conversation's cache is lost too.
+        assert!(lost(warm(6_000), req(7_000, 0, 1)));
+        // Reading nothing is never warm, whatever was shared.
+        assert!(!judge_cache(warm(0), req(5_000, 0, 1)).1.warm);
     }
 
     #[test]
