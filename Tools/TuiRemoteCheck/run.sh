@@ -14,14 +14,14 @@
 # gone before either server is killed (AGENTS.md), and the sshd is stopped by
 # the pid it recorded.
 #
-# The far side's commands run as this user with the real home folder, as
-# sshd starts them: attache-cli there is ~/.local/bin/attache-cli, pointed at
-# the throwaway server by ATTACHE_TMUX_SOCKET. Connecting makes sure of it as
-# every client does — installed only over nothing or an older version, then
-# `attache-cli setup` — so a cli/dist newer than the one installed is put
-# there, as the Mac app would at its next connection. This machine's side has
-# the scratch HOME, where it is installed from nothing; that is the case
-# checked.
+# The far side's commands run as this user, but sshd starts them with a
+# scratch HOME of their own ($RUN/farhome, SetEnv below): attache-cli there is
+# that folder's .local/bin/attache-cli, pointed at the throwaway server by
+# ATTACHE_TMUX_SOCKET, installed from nothing and set up there. It once ran
+# with the real home folder, and on 2026-12-09 its watch took the owner's
+# tmux server for one from before a restart and marked all of that server's
+# cards orphaned, so every window tag disappeared (issue #54). This machine's
+# side has the TUI's scratch HOME, where it is installed from nothing too.
 #
 #   Tools/TuiRemoteCheck/run.sh        (after cargo build --release in tui/)
 set -u
@@ -79,7 +79,9 @@ KbdInteractiveAuthentication no
 UsePAM no
 StrictModes no
 PidFile $RUN/sshd.pid
+SetEnv HOME=$RUN/farhome
 CFG
+mkdir -p "$RUN/farhome"
 /usr/sbin/sshd -f "$RUN/sshd_config" -E "$RUN/sshd.log" || { echo "sshd did not start"; exit 1; }
 for _ in $(seq 1 20); do [ -s "$RUN/sshd.pid" ] && break; sleep 0.2; done
 # No SendEnv here, and -F means /etc/ssh/ssh_config is not read either: the

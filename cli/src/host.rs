@@ -39,6 +39,11 @@ pub struct Pane {
     /// The tmux server this pane belongs to, `<start_time>-<pid>`: a pane id
     /// names one pane only for as long as one server lives (`restore`).
     pub server: String,
+    /// The server's socket (`#{socket_path}`). A restart brings the same
+    /// socket back with a new `server`; a server on another socket (`tmux
+    /// -L work`, a test's) is a different server, whose cards are never
+    /// taken for the ones before a restart (issue #54).
+    pub socket: String,
     /// The window's tag ids joined by commas, from the cards.
     pub tags: String,
     /// tmux's title for the pane, or the person's name for it when they
@@ -86,6 +91,7 @@ impl Host for RealHost {
             "#{pane_tty}",
             "#{pane_index}",
             "#{start_time}-#{pid}",
+            "#{socket_path}",
             // Last: a title is anyone's text and may hold the separator.
             "#{pane_title}",
         ]
@@ -94,8 +100,8 @@ impl Host for RealHost {
         let mut panes: Vec<Pane> = lines
             .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(12, SEP).collect();
-                if f.len() != 12 || !f[0].starts_with('%') {
+                let f: Vec<&str> = line.splitn(13, SEP).collect();
+                if f.len() != 13 || !f[0].starts_with('%') {
                     return None;
                 }
                 Some(Pane {
@@ -111,8 +117,9 @@ impl Host for RealHost {
                     renamed: false,
                     pane_index: f[9].into(),
                     server: f[10].into(),
+                    socket: f[11].into(),
                     tags: String::new(),
-                    title: f[11].into(),
+                    title: f[12].into(),
                 })
             })
             .collect();

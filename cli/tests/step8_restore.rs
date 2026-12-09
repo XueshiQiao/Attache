@@ -339,7 +339,9 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     // resurrect's rebuild: the server already has a pane of its own; then
     // each line in order, its program started afresh; then that first pane
     // goes.
-    let b = Server::new(&tmux, &format!("attache-restore-b-{}", std::process::id()), &home);
+    // The same socket as before, as a reboot brings it back: only cards of
+    // the same socket wait for a restore (issue #54).
+    let b = Server::new(&tmux, &format!("attache-restore-a-{}", std::process::id()), &home);
     b.t(&["new-session", "-d", "-s", "first", "-x", "160", "-y", "40", "sh"]);
     let fresh = |i: usize, cmd: &str| -> String {
         if cmd.contains(" claude ") {

@@ -1175,6 +1175,7 @@ mod tests {
                 renamed: false,
                 pane_index: "0".into(),
                 server: "1-1".into(),
+                socket: String::new(),
                 tags: String::new(),
                 title: "t".into(),
             });

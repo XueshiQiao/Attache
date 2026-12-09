@@ -485,8 +485,8 @@ under `restore/` in the state folder, and only reads tmux-resurrect's:
 
 - `restore/cards.json`: a card per pane, `{"version":1,"restored":<server>,
   "last_restore":{…},"cards":[…]}`. A card is `id`, the `server`
-  (`#{start_time}-#{pid}`) and `pane` it is on while that server lives, its
-  `session`, `window_index`, `pane_index`, `path` and `command`, the
+  (`#{start_time}-#{pid}`) and `pane` it is on while that server lives, the
+  server's `socket` (`#{socket_path}`, 0.3.39), its `session`, `window_index`, `pane_index`, `path` and `command`, the
   `agent` (`kind`, `pid`, `conversation`), and what the person set: `name`
   (a renamed title), `tags` (with `tags_at`, when they were set), and a
   client's order of windows (`rail_order`, a number shared by a window's
@@ -502,7 +502,9 @@ under `restore/` in the state folder, and only reads tmux-resurrect's:
   last changed, and only for lines whose place and folder agree with
   `list-panes` then.
 
-After a restart (the running server is not the cards' server), the first
+After a restart (the running server is not the cards' server, on the same
+socket: a server on another socket, `tmux -L work` or a test's, is a
+different server whose cards no restore touches — issue #54), the first
 look takes the last save written before the server's `#{start_time}` —
 not `last`, which moves on with each later save — pairs line k with the
 k-th pane the new server made (resurrect rebuilds in the save's order),

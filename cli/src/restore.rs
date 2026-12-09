@@ -483,6 +483,7 @@ fn old_of(at: Option<usize>, doc: &Doc) -> Option<Map<String, Value>> {
 /// Where the pane is and what runs in it.
 fn fill_place(card: &mut Map<String, Value>, pane: &Pane) {
     card.insert("server".into(), json!(pane.server));
+    card.insert("socket".into(), json!(pane.socket));
     card.insert("pane".into(), json!(pane.id));
     card.insert("window".into(), json!(pane.window_id));
     card.insert("session".into(), json!(pane.session_name));
@@ -514,16 +515,26 @@ fn finish(doc: &mut Doc, mut card: Map<String, Value>, old: Option<Map<String, V
     }
 }
 
-/// Cards of an earlier server that no restore has decided about yet.
-fn waiting<'a>(doc: &'a Doc, server: &str) -> impl Iterator<Item = &'a Map<String, Value>> {
-    let server = server.to_owned();
-    doc.cards
-        .iter()
-        .filter(move |c| s(c, "server") != server && n(c, "orphaned").is_none())
+/// Cards of an earlier server on the same socket that no restore has
+/// decided about yet. Only the same socket: a restart is the same server
+/// coming back, and a server on another socket is someone else's. On
+/// 2026-12-09 a test's `-L` server, reached with the owner's real HOME,
+/// took the owner's server for one before a restart, matched nothing and
+/// marked every one of its cards orphaned, and every window tag
+/// disappeared (issue #54). A card with no socket written down waits for
+/// nobody.
+fn waiting<'a>(doc: &'a Doc, pane: &Pane) -> impl Iterator<Item = &'a Map<String, Value>> {
+    let server = pane.server.clone();
+    let socket = pane.socket.clone();
+    doc.cards.iter().filter(move |c| {
+        s(c, "server") != server
+            && c.get("socket").and_then(Value::as_str) == Some(socket.as_str())
+            && n(c, "orphaned").is_none()
+    })
 }
 
-pub fn needs_restore(doc: &Doc, server: &str) -> bool {
-    doc.restored() != Some(server) && waiting(doc, server).next().is_some()
+pub fn needs_restore(doc: &Doc, pane: &Pane) -> bool {
+    doc.restored() != Some(pane.server.as_str()) && waiting(doc, pane).next().is_some()
 }
 
 // ------------------------------------------------------------- resurrect
@@ -738,7 +749,8 @@ pub fn pair(doc: &Doc, server: &str, lines: &[SaveLine], snap: Option<&Value>, p
         .flatten()
         .filter_map(|l| Some((l.get("line")?.as_u64()? as usize, l.get("card")?.as_str()?)))
         .collect();
-    let old: Vec<&Map<String, Value>> = waiting(doc, server).collect();
+    let probe = Pane { server: server.into(), socket: panes.first().map(|p| p.socket.clone()).unwrap_or_default(), ..Pane::default() };
+    let old: Vec<&Map<String, Value>> = waiting(doc, &probe).collect();
     let mut why: HashMap<String, String> = HashMap::new();
 
     for (k, line) in lines.iter().enumerate() {
@@ -950,7 +962,7 @@ impl Recorder {
         let mut doc = Doc::load();
         let now = agents::now();
         let server = panes[0].server.clone();
-        if needs_restore(&doc, &server) {
+        if needs_restore(&doc, &panes[0]) {
             // The tags and titles just put back reach the cards with the
             // next read of the panes, which `names.changed` asks for.
             apply(&mut doc, panes, &folder, now);
@@ -991,7 +1003,7 @@ impl Recorder {
         let fresh = RealHost.panes();
         let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else { return };
         let mut doc = Doc::load();
-        if fresh.first().is_some_and(|p| needs_restore(&doc, &p.server)) {
+        if fresh.first().is_some_and(|p| needs_restore(&doc, p)) {
             return;
         }
         let had = doc.clone();
@@ -1281,7 +1293,7 @@ fn record() -> Value {
     if let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) {
         let mut doc = Doc::load();
         let fresh = RealHost.panes();
-        if fresh.first().is_some_and(|p| !needs_restore(&doc, &p.server)) {
+        if fresh.first().is_some_and(|p| !needs_restore(&doc, p)) {
             let agents = discover(&RealHost, None);
             let had = doc.clone();
             merge(&mut doc, &fresh, &agents, agents::now());
@@ -1463,6 +1475,7 @@ mod tests {
             renamed: false,
             pane_index: p.to_string(),
             server: "100-1".into(),
+            socket: String::new(),
             tags: String::new(),
             title: String::new(),
         }
@@ -1512,7 +1525,7 @@ mod tests {
     }
 
     fn old_card(id: &str, w: u64, path: &str, cmd: &str) -> Map<String, Value> {
-        let v = json!({ "id": id, "server": "50-9", "pane": format!("%{}", 40 + w), "session": "Dev",
+        let v = json!({ "id": id, "server": "50-9", "socket": "", "pane": format!("%{}", 40 + w), "session": "Dev",
                          "window_index": w, "pane_index": 1, "path": path, "command": cmd });
         v.as_object().unwrap().clone()
     }
@@ -1586,7 +1599,29 @@ mod tests {
         assert!(merge(&mut doc, &[pane("%2", "Dev", 1, 1, "/a", "zsh")], &[], 3000));
         assert!(!doc.cards.iter().any(|c| s(c, "id") == "aa"));
         assert!(doc.cards.iter().any(|c| s(c, "id") == "zz"));
-        assert!(needs_restore(&doc, "100-1"));
+        assert!(needs_restore(&doc, &pane("%2", "Dev", 1, 1, "/a", "zsh")));
+    }
+
+    #[test]
+    fn a_server_on_another_socket_is_not_one_from_before_a_restart() {
+        // The owner's server, tags on its window; then a second server on
+        // another socket looks (a test's `-L` server reached with the real
+        // HOME did, 2026-12-09, and every tag disappeared: issue #54).
+        let mine = Pane { server: "50-9".into(), socket: "/tmp/tmux-501/default".into(), ..pane("%1", "Dev", 1, 0, "/a", "zsh") };
+        let mut doc = Doc { root: Map::new(), cards: Vec::new() };
+        merge(&mut doc, &[mine.clone()], &[], 1000);
+        doc.cards[0].insert("tags".into(), json!(["t1"]));
+        let other = Pane { server: "70-3".into(), socket: "/tmp/tmux-501/work".into(), ..pane("%1", "Dev", 1, 0, "/a", "zsh") };
+        assert!(!needs_restore(&doc, &other));
+        let (m, un) = pair(&doc, "70-3", &[line("Dev", 1, 0, "/a", "zsh")], None, &[other.clone()]);
+        assert!(m.is_empty() && un.is_empty());
+        merge(&mut doc, &[other], &[], 2000);
+        let card = doc.cards.iter().find(|c| s(c, "server") == "50-9").unwrap();
+        assert!(card.get("orphaned").is_none());
+        assert_eq!(cards_line(&doc, &[mine.clone()])["panes"][0]["tags"], json!(["t1"]));
+        // The same socket with a new server is a restart: the card waits.
+        let back = Pane { server: "80-4".into(), ..mine };
+        assert!(needs_restore(&doc, &back));
     }
 
     #[test]
