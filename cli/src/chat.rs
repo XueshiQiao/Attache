@@ -213,11 +213,10 @@ impl Turn {
         })
     }
 
-    /// Counts one request: `sent` is everything it sent (fresh, read from
-    /// the cache and written to it), `read` what was read from the cache.
-    /// Returns what the next request is judged against.
-    pub fn count_cache(&mut self, before: Option<Before>, sent: u64, read: u64) -> Before {
-        let (lost, next) = judge_cache(before, sent, read);
+    /// Counts one request (`judge_cache`). Returns what the next request is
+    /// judged against.
+    pub fn count_cache(&mut self, before: Option<Before>, now: Sent) -> Before {
+        let (lost, next) = judge_cache(before, now);
         if lost {
             self.cache_lost += 1;
         }
@@ -415,6 +414,26 @@ pub struct Before {
     /// It read back what it shared with the request before it: the cache
     /// was there, so it can be lost now.
     pub warm: bool,
+    /// When it ended (its last record), epoch milliseconds, if known.
+    pub end_ms: Option<u64>,
+}
+
+/// A cache is expected to last this long after the request that used it;
+/// gone after a longer pause, it lapsed as it should, and that is no news.
+/// The owner's figure (2026-12-09): Claude Code writes one-hour caches, and
+/// Gemini's "best effort, up to 12 hours" measures at about an hour too.
+pub const CACHE_KEPT_MS: u64 = 3_600_000;
+
+/// One request, as `judge_cache` reads it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sent {
+    /// Everything it sent: fresh, read from the cache and written to it.
+    pub sent: u64,
+    /// What it read from the cache.
+    pub read: u64,
+    /// When it went out and when it ended, epoch milliseconds, if known.
+    pub start_ms: Option<u64>,
+    pub end_ms: Option<u64>,
 }
 
 /// Whether a request found the prompt cache gone, and what the next request
@@ -427,23 +446,30 @@ pub struct Before {
 /// serve the system prompt alone (seen in the owner's agy transcripts,
 /// 2026-12-09: 18k read back of a 200k conversation an hour on).
 ///
-/// Only a cache that was there can be lost, so a request is judged only
-/// when the one before it read back its own share. The conversation's first
-/// request reads nothing, and so does the one after it often enough: Gemini
-/// read back 0 of 17.5k ten seconds after the first request, and 0 of 26k
-/// twenty-five seconds after a hit on the system prompt alone — a cache
-/// that was never made, not one that lapsed. The owner's rule (2026-12-09):
-/// after a request that started cold, a request that reads nothing is a new
-/// conversation still starting, not a loss. Below 10k tokens a cache may
-/// never have been written (Claude caches nothing under 1,024–4,096 tokens,
-/// by model).
-pub fn judge_cache(before: Option<Before>, sent: u64, read: u64) -> (bool, Before) {
+/// A loss is only news when the cache was there and should still have
+/// been, so a request is not judged
+/// - when the request before it did not read back its own share: the
+///   conversation's first request reads nothing, and Gemini often reads
+///   nothing in the second as well (0 of 17.5k ten seconds after the first)
+///   — a cache still being made; after a loss, a second empty read is the
+///   same loss (the owner's rule, 2026-12-09);
+/// - when more than `CACHE_KEPT_MS` passed since the request before ended:
+///   a cache gone two days later lapsed as it should (the owner's rule,
+///   2026-12-09). Unknown times are judged;
+/// - below 10k tokens shared, where a cache may never have been written
+///   (Claude caches nothing under 1,024–4,096 tokens, by model).
+pub fn judge_cache(before: Option<Before>, now: Sent) -> (bool, Before) {
+    let next = |warm| Before { sent: now.sent, warm, end_ms: now.end_ms.or(now.start_ms) };
     let Some(b) = before else {
-        return (false, Before { sent, warm: false });
+        return (false, next(false));
     };
-    let shared = b.sent.min(sent);
-    let warm = read * 2 >= shared;
-    (b.warm && shared >= 10_000 && !warm, Before { sent, warm })
+    let shared = b.sent.min(now.sent);
+    let warm = now.read * 2 >= shared;
+    let paused = match (b.end_ms, now.start_ms.or(now.end_ms)) {
+        (Some(a), Some(z)) => z.saturating_sub(a) > CACHE_KEPT_MS,
+        _ => false,
+    };
+    (b.warm && !paused && shared >= 10_000 && !warm, next(warm))
 }
 
 #[cfg(test)]
@@ -472,25 +498,36 @@ mod tests {
     }
 
     #[test]
-    fn only_a_cache_that_was_there_is_lost() {
-        let warm = |sent| Some(Before { sent, warm: true });
-        let cold = |sent| Some(Before { sent, warm: false });
-        let lost = |b, sent, read| judge_cache(b, sent, read).0;
+    fn only_a_cache_that_was_there_and_should_still_be_is_lost() {
+        let at = |min: u64| Some(min * 60_000);
+        let warm = |sent| Some(Before { sent, warm: true, end_ms: at(0) });
+        let cold = |sent| Some(Before { sent, warm: false, end_ms: at(0) });
+        let req = |sent, read, min| Sent { sent, read, start_ms: at(min), end_ms: at(min) };
+        let lost = |b, now| judge_cache(b, now).0;
         // 26 minutes after a hit: nothing read back.
-        assert!(lost(warm(168_000), 170_000, 0));
+        assert!(lost(warm(168_000), req(170_000, 0, 26)));
         // Only the system prompt read back.
-        assert!(lost(warm(199_000), 200_000, 18_000));
-        assert!(!lost(warm(168_000), 170_000, 160_000));
+        assert!(lost(warm(199_000), req(200_000, 18_000, 30)));
+        assert!(!lost(warm(168_000), req(170_000, 160_000, 26)));
+        // Two days later it lapsed as it should; an hour is still news.
+        assert!(!lost(warm(143_000), req(160_000, 0, 2 * 24 * 60)));
+        assert!(!lost(warm(143_000), req(160_000, 0, 61)));
+        assert!(lost(warm(143_000), req(160_000, 0, 59)));
+        // Times not known: judged.
+        assert!(lost(warm(168_000), Sent { sent: 170_000, read: 0, ..Sent::default() }));
         // The conversation's first request, and the one after it.
-        assert_eq!(judge_cache(None, 17_580, 0), (false, Before { sent: 17_580, warm: false }));
-        assert!(!lost(cold(17_580), 18_462, 0));
+        assert_eq!(
+            judge_cache(None, req(17_580, 0, 0)),
+            (false, Before { sent: 17_580, warm: false, end_ms: at(0) })
+        );
+        assert!(!lost(cold(17_580), req(18_462, 0, 0)));
         // After a request that lost it, reading nothing again is no news.
-        assert!(!lost(cold(160_000), 162_000, 0));
+        assert!(!lost(cold(160_000), req(162_000, 0, 1)));
         // After a compaction: 30k sent, the system prompt and tools read.
-        assert!(!lost(warm(400_000), 30_000, 18_000));
-        assert!(judge_cache(warm(400_000), 30_000, 18_000).1.warm);
+        assert!(!lost(warm(400_000), req(30_000, 18_000, 1)));
+        assert!(judge_cache(warm(400_000), req(30_000, 18_000, 1)).1.warm);
         // Too small for a cache to have been written.
-        assert!(!lost(warm(6_000), 7_000, 0));
+        assert!(!lost(warm(6_000), req(7_000, 0, 1)));
     }
 
     #[test]

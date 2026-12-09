@@ -20,7 +20,7 @@
 //!   call's arguments have it whole. A message from the person ends it.
 
 use crate::time::parse_iso;
-use crate::chat::{line_diff, lines, take, Before, DiffLine, Item, PlanStep, Said, Transcript, Turn};
+use crate::chat::{line_diff, lines, take, Before, DiffLine, Sent, Item, PlanStep, Said, Transcript, Turn};
 use crate::claude_transcript::str_of;
 use serde_json::{Map, Value};
 use std::collections::{HashSet, VecDeque};
@@ -144,10 +144,17 @@ impl AgyTranscript {
                 let n = |k: &str| step.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let in_window = n("input_tokens") + n("cache_read_tokens");
                 if in_window > 0 {
+                    // agy writes one time per step, so a request starts
+                    // and ends there.
+                    let ms = at.map(|a| a * 1000);
                     self.before = Some(self.turn.count_cache(
                         self.before,
-                        in_window,
-                        n("cache_read_tokens"),
+                        Sent {
+                            sent: in_window,
+                            read: n("cache_read_tokens"),
+                            start_ms: ms,
+                            end_ms: ms,
+                        },
                     ));
                 }
                 self.turn.requests += 1;
@@ -755,6 +762,40 @@ mod tests {
             })
             .collect();
         assert_eq!(lost, vec![None, Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn a_cache_gone_after_a_long_pause_is_not_counted() {
+        let at = |i, when: &str, read| {
+            step(
+                i,
+                "PLANNER_RESPONSE",
+                "DONE",
+                json!({ "input_tokens": 160_000 - read, "cache_read_tokens": read, "content": "x", "created_at": when }),
+            )
+        };
+        let t = read(&[
+            user(0, "a"),
+            at(1, "2026-12-07T14:50:00Z", 0),
+            at(2, "2026-12-07T14:50:10Z", 150_000),
+            user(3, "b"),
+            // Two days on: lapsed as it should.
+            at(4, "2026-12-09T09:59:56Z", 0),
+            at(5, "2026-12-09T10:00:05Z", 150_000),
+            user(6, "c"),
+            // 26 minutes on: news.
+            at(7, "2026-12-09T10:26:27Z", 0),
+            user(8, "d"),
+        ]);
+        let lost: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { previous_turn, .. } => Some(previous_turn.as_ref().map(|p| p.cache_lost)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, vec![None, Some(0), Some(0), Some(1)]);
     }
 
     #[test]

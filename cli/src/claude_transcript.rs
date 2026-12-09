@@ -15,7 +15,7 @@
 //! - A tool's result can come in a later line than its call, so earlier
 //!   history is read by reading again from further back, not patched in.
 
-use crate::chat::{judge_cache, line_diff, lines, take, Before, DiffLine, Item, Said, Transcript, Turn};
+use crate::chat::{judge_cache, line_diff, lines, take, Before, DiffLine, Sent, Item, Said, Transcript, Turn};
 use crate::time::{parse_iso, parse_iso_ms};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -70,6 +70,10 @@ impl Request {
     /// Everything the request sent: fresh, read from the cache and written.
     fn sent(&self) -> u64 {
         self.input + self.cache_read + self.cache_write
+    }
+
+    fn judged(&self) -> Sent {
+        Sent { sent: self.sent(), read: self.cache_read, start_ms: self.start_ms, end_ms: self.end_ms }
     }
 }
 
@@ -164,7 +168,7 @@ impl ClaudeTranscript {
         } else {
             let t = self.turn_so_far();
             for (_, r) in &self.requests {
-                self.before = Some(judge_cache(self.before, r.sent(), r.cache_read).1);
+                self.before = Some(judge_cache(self.before, r.judged()).1);
             }
             self.requests.clear();
             self.started.clear();
@@ -191,7 +195,7 @@ impl ClaudeTranscript {
         t.files = self.files.len() as u64;
         let mut before = self.before;
         for (_, r) in &self.requests {
-            before = Some(t.count_cache(before, r.sent(), r.cache_read));
+            before = Some(t.count_cache(before, r.judged()));
             t.input += r.sent();
             t.cache_read += r.cache_read;
             t.cache_write += r.cache_write;
