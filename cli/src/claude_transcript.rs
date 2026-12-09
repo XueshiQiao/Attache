@@ -959,7 +959,7 @@ mod tests {
         let person = |u: &str, at: &str| {
             format!(r#"{{"type":"user","uuid":"{u}","timestamp":"{at}","message":{{"content":"go"}}}}"#)
         };
-        let lines = |compact: bool| {
+        let lines = |compact: bool, read_after: u64| {
             let mut v = vec![
                 person("u1", "2026-12-09T13:28:00.000Z"),
                 reply("a1", "q1", "2026-12-09T13:28:38.000Z", 0, 210_000),
@@ -969,14 +969,14 @@ mod tests {
                 v.push(r#"{"type":"system","subtype":"compact_boundary","uuid":"c","timestamp":"2026-12-09T14:24:17.000Z"}"#.to_string());
             }
             v.push(person("u2", "2026-12-09T14:27:22.000Z"));
-            v.push(reply("a3", "q3", "2026-12-09T14:27:26.000Z", 15_362, 37_102));
+            v.push(reply("a3", "q3", "2026-12-09T14:27:26.000Z", read_after, 52_464 - read_after));
             v.push(reply("a4", "q4", "2026-12-09T14:27:31.000Z", 52_464, 2_317));
             v.push(person("u3", "2026-12-09T14:31:00.000Z"));
             v
         };
-        let lost = |compact| {
+        let lost = |compact, read_after| {
             let mut t = ClaudeTranscript::new();
-            for l in lines(compact) {
+            for l in lines(compact, read_after) {
                 t.accept(&l);
             }
             t.items()
@@ -987,10 +987,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(lost(true), vec![0, 0]);
-        // Without the compaction the same request is a loss: the guard is
-        // the boundary, not the hour.
-        assert_eq!(lost(false), vec![0, 1]);
+        // What was measured: the system prompt read back, the summary new.
+        assert_eq!(lost(true, 15_362), vec![0, 0]);
+        // Had it read nothing, the boundary is what keeps it from being a
+        // loss: without the compaction the same request is one.
+        assert_eq!(lost(true, 0), vec![0, 0]);
+        assert_eq!(lost(false, 0), vec![0, 1]);
     }
 
     #[test]

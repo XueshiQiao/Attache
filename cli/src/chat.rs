@@ -443,43 +443,45 @@ pub struct Sent {
 }
 
 /// Whether a request found the prompt cache gone, and what the next request
-/// is judged against. Each request sends the conversation so far again, so
-/// everything the request before it sent is a prefix this one shares: a
-/// request that read back less than half of that paid to send it again.
-/// Counted against the smaller of the two, because a compaction or a rewind
-/// makes the next request shorter and the old prefix is then not this
-/// request's to read. Half, not "anything read": a stale cache can still
-/// serve the system prompt alone (seen in the owner's agy transcripts,
-/// 2026-12-09: 18k read back of a 200k conversation an hour on).
+/// is judged against. Lost means the cache was there and is gone: the
+/// request before it on the same model read from the cache, and this one,
+/// within an hour, read nothing at all.
 ///
-/// A loss is only news when the cache was there and should still have
-/// been, so a request is not judged
-/// - when the request before it did not read back its own share, or read
-///   nothing at all: the conversation's first request reads nothing, and
-///   Gemini often reads nothing in the second as well (0 of 17.5k ten
-///   seconds after the first) — a cache still being made; after a loss, a
-///   second empty read is the same loss (the owner's rule, 2026-12-09). A
-///   request that read something proves the cache was made, however short
-///   the conversation, so there is no floor in tokens: the owner cares
-///   whether it was lost, not how much (2026-12-09);
-/// - when more than `CACHE_KEPT_MS` passed since the request before ended:
-///   a cache gone two days later lapsed as it should (the owner's rule,
-///   2026-12-09). Unknown times are judged.
+/// Nothing at all, not "less than it shares with the request before": a
+/// request that reads part of its prompt back proves the cache alive, and
+/// what it did not read is content that changed after that point. Measured
+/// over every transcript on the owner's machine (2026-12-09): all 24 such
+/// partial reads in 417 Claude conversations followed Claude Code editing
+/// what it sends (thinking dropped from the history, a new account or
+/// organisation, the tool list changed), reading back exactly the system
+/// prompt; in agy, 97 of 138 partial reads stopped at a length read before
+/// in the same conversation, and within a minute of the request before a
+/// read fell short 0.6% of the time with nothing in between and 8.9% when
+/// agy had just inserted a system message (a plan handoff, a task
+/// notification) — content changing, not a cache failing. The owner cares
+/// whether the cache failed (2026-12-09), so those are not marked.
+///
+/// So a request is not judged
+/// - when the request before it on the same model read nothing: the
+///   conversation's first request, Gemini's second as often as not (0 of
+///   17.5k ten seconds after the first, a cache still being made), and the
+///   request after a loss, which is the same loss (the owner's rule);
+/// - when more than `CACHE_KEPT_MS` passed since that request ended: a cache
+///   gone two days later lapsed as it should (the owner's rule). Unknown
+///   times are judged.
 ///
 /// "The request before" is the one before on the same model: each model
 /// has a cache of its own. agy's orchestration alternates Gemini 4 Neon
 /// and Hydrogen in one conversation; measured on the owner's, Neon read
-/// back 488k of its own last request after a Hydrogen one in between, and
-/// a Hydrogen request judged against the Neon one before it looked lost
-/// every time (46 of 516 marks on 682 conversations). Callers keep one
-/// `Before` per model.
+/// back 488k of its own last request after a Hydrogen one in between.
+/// Callers keep one `Before` per model, and start them all again after a
+/// compaction, whose summary no cache holds.
 pub fn judge_cache(before: Option<Before>, now: Sent) -> (bool, Before) {
     let next = |warm| Before { sent: now.sent, warm, end_ms: now.end_ms.or(now.start_ms) };
+    let warm = now.read > 0;
     let Some(b) = before else {
-        return (false, next(false));
+        return (false, next(warm));
     };
-    let shared = b.sent.min(now.sent);
-    let warm = now.read > 0 && now.read * 2 >= shared;
     let paused = match (b.end_ms, now.start_ms.or(now.end_ms)) {
         (Some(a), Some(z)) => z.saturating_sub(a) > CACHE_KEPT_MS,
         _ => false,
@@ -521,9 +523,11 @@ mod tests {
         let lost = |b, now| judge_cache(b, now).0;
         // 26 minutes after a hit: nothing read back.
         assert!(lost(warm(168_000), req(170_000, 0, 26)));
-        // Only the system prompt read back.
-        assert!(lost(warm(199_000), req(200_000, 18_000, 30)));
         assert!(!lost(warm(168_000), req(170_000, 160_000, 26)));
+        // Only the system prompt read back, 15 s after agy inserted a system
+        // message: the cache is alive, the content after it changed.
+        assert!(!lost(warm(438_000), req(439_000, 19_017, 0)));
+        assert!(judge_cache(warm(438_000), req(439_000, 19_017, 0)).1.warm);
         // Two days later it lapsed as it should; an hour is still news.
         assert!(!lost(warm(143_000), req(160_000, 0, 2 * 24 * 60)));
         assert!(!lost(warm(143_000), req(160_000, 0, 61)));
@@ -538,13 +542,8 @@ mod tests {
         assert!(!lost(cold(17_580), req(18_462, 0, 0)));
         // After a request that lost it, reading nothing again is no news.
         assert!(!lost(cold(160_000), req(162_000, 0, 1)));
-        // After a compaction: 30k sent, the system prompt and tools read.
-        assert!(!lost(warm(400_000), req(30_000, 18_000, 1)));
-        assert!(judge_cache(warm(400_000), req(30_000, 18_000, 1)).1.warm);
         // No floor in tokens: a short conversation's cache is lost too.
         assert!(lost(warm(6_000), req(7_000, 0, 1)));
-        // Reading nothing is never warm, whatever was shared.
-        assert!(!judge_cache(warm(0), req(5_000, 0, 1)).1.warm);
     }
 
     #[test]

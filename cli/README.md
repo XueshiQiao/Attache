@@ -296,21 +296,20 @@ timed_output, model_ms, tools, tools_failed, files, added, removed,
 interrupted, cost_usd, reply_model}`: `input` is everything sent, summed over the requests
 (fresh, cache read and cache written — each request sends the whole
 conversation again); `cache_lost` (0.3.41) is how many of the requests
-found the prompt cache gone — read back less than half of what they share
-with the request before them (the smaller of the two, so a compaction does
-not count), when that is at least 10,000 tokens, and only when the request
-before them read back its own share (0.3.42): the conversation's first
-request is never one, nor is a request right after one that started cold —
-Gemini often reads nothing in the second request of a new conversation, and
-after a loss a second empty read is the same loss — and only within an hour
-of the request before (0.3.44): a cache gone after a longer pause lapsed as
-it should. "The request before" is the one before on the same model, and
-any request that read nothing is cold whatever its size (0.3.46): each
-model has a cache of its own, and agy's Orchestrator mode alternates two
-in one conversation (`docs/agy-orchestrator-models.md`). `reply_model`
-(0.3.46) is the model of the turn's last step that wrote text for the
-person, absent when none did or the transcript does not say. The summed share cached cannot say this: one request
-that sent everything again hides among sixty that hit; `output` includes `thinking`; `model_ms` is the
+found the prompt cache gone: since 0.3.47, a request that read nothing
+from the cache though the request before it on the same model read from
+it, within an hour of that request and with no compaction between. A
+request that reads part of its prompt back proves the cache alive — what
+it did not read is content that changed (Claude Code dropping thinking or
+changing account, agy inserting a system message) — and is not counted.
+Each model has a cache of its own, and agy's Orchestrator mode alternates
+two in one conversation (`docs/agy-orchestrator-models.md`). The
+conversation's first request is never one, nor is a request right after
+one that read nothing. The summed share cached cannot say this: one
+request that sent everything again hides among sixty that hit;
+`reply_model` (0.3.46) is the model of the turn's last step that wrote
+text for the person, absent when none did or the transcript does not say;
+`output` includes `thinking`; `model_ms` is the
 requests' time from going out to their last record, and `timed_output`
 the output of those requests, so their ratio is a rate that includes the
 wait for the first token and excludes running tools. Claude's replies are

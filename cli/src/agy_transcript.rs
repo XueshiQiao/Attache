@@ -844,11 +844,15 @@ mod tests {
             ask(8, h, "2026-12-09T06:00:00Z", 436_000, 0, ""),
             ask(9, h, "2026-12-09T06:00:25Z", 438_000, 435_000, "two"),
             user(10, "c"),
-            // 15 s after a warm Hydrogen request, only the system prompt.
-            ask(11, h, "2026-12-09T06:00:40Z", 439_000, 19_000, ""),
+            // 15 s after a warm Hydrogen request, only the system prompt,
+            // right after agy inserted a system message: content changed,
+            // the cache is alive, not a loss.
+            ask(11, h, "2026-12-09T06:00:40Z", 439_000, 19_017, ""),
             // Neon after Hydrogen reads back its own.
             ask(12, n, "2026-12-09T06:00:54Z", 496_000, 488_000, "summary"),
-            user(13, "d"),
+            // Hydrogen, 80 s after its own warm request, reads nothing: lost.
+            ask(13, h, "2026-12-09T06:02:00Z", 440_000, 0, ""),
+            user(14, "d"),
         ]);
         let turns: Vec<_> = t
             .items()

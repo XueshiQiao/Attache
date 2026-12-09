@@ -73,11 +73,45 @@ time since that request (misses / requests):
 | Carbon | 1/930 | 21/139 | 9/18 | 13/16 | 4/4 | 3/3 |
 | Argon | 0/200 | 2/23 | 3/3 | – | – | – |
 
-Hydrogen's cache is effectively gone after five minutes, and even within
-a minute it drops one request in 24 (4.2%, against 0.5% for Neon). The two
-marks in the owner's 14:05 turn are those: Hydrogen requests 15 s and 18 s
-after a Hydrogen request that read 436k and 453k, each reading back only
-19,017 tokens — the system prompt.
+Hydrogen's cache is effectively gone after five minutes.
+
+~~Even within a minute it drops one request in 24 (4.2%, against 0.5% for
+Neon). The two marks in the owner's 14:05 turn are those.~~ **Overturned
+the same evening.** The table counts a read that fell short of half what
+the request shares with the one before; many of those are not a cache
+failing but agy changing the prompt. The two 14:05 requests each came the
+same second as a system message agy inserted ("[plan review due] The user
+sent the message above…", and a task notification), and each read back
+exactly 19,017 tokens — the system prompt. Over all conversations, within
+a minute of the same model's last request a read fell short 0.6% of the
+time when nothing came between and 8.9% when a person's or a system
+message did, and 97 of 138 partial reads stopped at a length already read
+in that conversation. A cache that fails reads nothing; one that is alive
+but meets changed content reads up to the change.
+
+## Partial reads are changed content, not lost caches
+
+Every request on the owner's machine (417 Claude conversations, 682 agy)
+judged against the same model's previous one, within the hour, no
+compaction between:
+
+- Claude: 24 fell short, every one reading back 15k–28k — the system
+  prompt — and every one after Claude Code changed what it sends: thinking
+  dropped from the history (12), a new account or organisation (8), the
+  tool list or instructions changed (3), and one whose history shrank with
+  no record saying why (old tool results cleared, most likely). Claude's
+  cache is refreshed by every read, so a lapse would take the system prompt
+  with it.
+- agy: 423 fell short; 289 read nothing, 134 read part. The partial reads
+  cluster right after inserted system messages (plan handoffs, task
+  notifications, reminders) and within the first minutes; the empty reads
+  cluster after five minutes and more, the Hydrogen cliff.
+
+So since attache-cli 0.3.47 a request is lost only when it read nothing
+at all though the same model's previous request read from the cache. On
+these transcripts that marks no Claude request and 289 agy requests. The
+one turn with 23 marks is a scheduled task that woke every 30 minutes and
+found Hydrogen's cache gone each time.
 
 What this costs in Orchestrator mode: the executor is Hydrogen, so a
 person who comes back after five minutes or more pays Hydrogen's whole
@@ -95,12 +129,14 @@ Hydrogen conversations (1,174 Neon and 1,965 Hydrogen requests):
 - the same requests all on Neon, with Neon's own measured misses by the
   time since the request before (one cache for the whole conversation)
   and each request's real new tokens: about $294;
-- what Hydrogen's misses cost, as full-price input that should have been
-  read from the cache: $77.88 over 216 misses within an hour of its own
-  last request, and $10.38 over 31 after a longer pause.
+- what Hydrogen's short reads cost, as full-price input that should have
+  been read from the cache: $77.88 over 216 within an hour of its own last
+  request, and $10.38 over 31 after a longer pause. Short reads, not lost
+  caches: this counts the prompts agy changed (see below) as well as the
+  caches that failed; both are paid at full price.
 
 So at list price Orchestrator saved nothing here: Hydrogen's half price
-was spent again on its lost caches. Had Hydrogen kept its cache like Neon,
+was spent again on its short reads. Had Hydrogen read its cache like Neon,
 the same work would have cost roughly a quarter less. Inferred, not
 measured: Neon would take the same steps and write as many tokens as
 Hydrogen did, and the owner's plan bills quota, not these prices.
