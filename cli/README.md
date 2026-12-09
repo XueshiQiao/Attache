@@ -36,6 +36,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
+| `tag window <@window> [<id>,…]` | clients | sets the window's tags on its cards (none given: clears them) |
+| `cards` | clients | the `cards` line of `agents --watch`, once |
 | `restore` | clients | the cards `restore` keeps for each pane (`here` when the card is on a pane of the running tmux) and the report of the last restore |
 | `restore record` | clients, tests | one look as `agents --watch` takes it: restores if tmux restarted, else brings the cards up to date, and snapshots the newest resurrect save if it has none |
 | `restore resume <card>` | clients | resumes the card's conversation in its pane (`claude --resume`, `agy --conversation=`), only when the agent there has not had a turn, or the pane is a shell |
@@ -82,9 +84,8 @@ Every client names a window the same way, so every client shows the same
 title for it. The pane it is named after is the agent's pane, else the
 window's active pane:
 
-1. the pane's title, when tmux says the person renamed it
-   (`#{@attache_renamed}` is `1` — read from tmux, not from `agents`, so a
-   rename or a reset shows at once);
+1. the pane's name, when the person gave it one (`name` in the `cards`
+   line, 0.3.36 — not from tmux);
 2. else, with an agent in the window, its `topic`, else its `label`;
 3. else the program running in the pane (`#{pane_current_command}`).
 
@@ -92,11 +93,27 @@ The tmux window name is not used, and neither is anything a client works
 out of a title itself: what a title means is decided here. Renaming a
 window is `rename` on that same pane, and every client offers to give the
 title back once it is renamed. A client learns of a rename made elsewhere
-by subscribing to the global option `@attache_names_rev`.
+from the `cards` line.
 
 `agents --watch`: `{"t":"agents","agents":[…]}` (the rows above) and, with
 `--pane`, `{"t":"screen",…}` (what `screen` prints), each sent at once and
-then whenever it changed.
+then whenever it changed. Without `--pane` (0.3.36, issue #51) also
+
+- `{"t":"cards","panes":[{"pane":"%N","window":"@N","name":…,"tags":[…]}]}`:
+  every pane of this tmux server whose card has a name (the person's title
+  for it, or null) or whose window has tags; a pane not listed has
+  neither. Sent at once and whenever the cards change — a client setting a
+  window's tags or renaming a pane, from any client, or a pane opening —
+  heard by the cards' folder being written, never by asking on a timer.
+- `{"t":"tags","tags":[…],"colors":[…]}`: what `tags` prints, at once and
+  whenever the configuration file changes.
+
+These replace the global tmux options `@attache_tags_rev`,
+`@attache_window_tags_rev` and `@attache_names_rev`, and the window and
+pane options `@attache_tags` and `@attache_renamed`, which clients used
+before 0.3.36. The first list watch of 0.3.36 on a server copies what those
+options still hold onto the cards and unsets them, with
+`@attache_files_dir` and `@attache_order` (the removed Mac app's).
 
 `usage` and `usage --watch`: `{"t":"usage_desktop","state","why"}`
 (`state` is `ok`, `not_running` when no desktop listener is running,
@@ -145,18 +162,12 @@ the file that is not one of them reads as `gray`). `tag save` answers the
 tag with `"saved":true`, or `{"saved":false,"why"}` — a name another tag
 already has (letter case aside) is refused. `tag remove` answers
 `{"removed":true,"id","windows"}`, `windows` being how many windows it
-was taken off. Which window carries which tag is not kept here: it is the
-window's tmux option `@attache_tags`, tag ids separated by commas, which a
-client sets itself (`set-option -w -t @N @attache_tags <ids>`, `-wu` for
-none) and reads with `#{@attache_tags}`; it goes when the window goes.
-Every save and remove also sets the global option `@attache_tags_rev` on
-the default tmux server to a new value, so a client subscribed to it
-(`refresh-client -B 'name::#{@attache_tags_rev}'`) reads the list again
-instead of asking on a timer. A client that changes a window's tags sets
-the global `@attache_window_tags_rev` the same way, for clients that cannot
-subscribe to every window: a `@*` subscription covers only the windows of
-the session a control client sits in, while a global option's fires from
-any session.
+was taken off. Which window carries which tag is on the cards (0.3.36):
+`tag window @N <ids>` writes it on every card of the window, a pane split
+off later takes its window's tags, and the `cards` line reads it back. It
+goes when the window goes, and survives a restart of tmux with the cards.
+`tag window` answers `{"set":true,"window","tags"}` or
+`{"set":false,"why"}`.
 
 Nothing in it is worked out or asked here. AIUsageKit
 (github.com/XueshiQiao/AIUsageKit) asks each provider's own CLI and keeps
@@ -193,14 +204,12 @@ command…` and detail `0/3 steps · 13s`; the rows of the plan under it are
 cut to the pane's width and to six, so they come from `follow`'s `plan`.
 On any other agent all of them are empty.
 
-`rename` sets the pane's `allow-set-title` off, marks it `@attache_renamed`
-and sets its title, every `#` doubled because `select-pane -T` expands
-formats and `#(…)` in a format runs a command; a reset unsets both and puts
-back Claude's own title (its transcript's last `ai-title`) or an empty
-one. Both also set the global option `@attache_names_rev` (0.3.30), in
-the same command line: tmux tells no client that a pane's title changed,
-so a client drawing titles subscribes to that option, as it does to
-`@attache_tags_rev`. It prints `{"renamed":true,"pane","name"}` or
+`rename` sets the pane's `allow-set-title` off and its title, every `#`
+doubled because `select-pane -T` expands formats and `#(…)` in a format
+runs a command, and writes the name on the pane's card; a reset puts back
+Claude's own title (its transcript's last `ai-title`) or an empty one,
+unsets `allow-set-title` and takes the name off the card. tmux tells no
+client that a pane's title changed; the `cards` line does. It prints `{"renamed":true,"pane","name"}` or
 `{"renamed":false,"why"}`.
 
 `input` prints `{"sent":true}` or `{"sent":false,"why":…}`. **No key and no
@@ -478,7 +487,7 @@ under `restore/` in the state folder, and only reads tmux-resurrect's:
   (`#{start_time}-#{pid}`) and `pane` it is on while that server lives, its
   `session`, `window_index`, `pane_index`, `path` and `command`, the
   `agent` (`kind`, `pid`, `conversation`), and what the person set: `name`
-  (a renamed title), `tags`, `files_dir`, `session_order`, and a
+  (a renamed title), `tags` (with `tags_at`, when they were set), and a
   client's order of windows (`rail_order`, a number shared by a window's
   panes; `restore` lists this server's windows by it as `order`). Keys this
   version does not know are kept as they are, so later versions can add
@@ -498,10 +507,9 @@ not `last`, which moves on with each later save — pairs line k with the
 k-th pane the new server made (resurrect rebuilds in the save's order),
 and line k with a card (its snapshot, else the one card that was at that
 place). A card is put back only when its folder and program agree with
-the line's and the pane's folder with the line's: tags, title, Files pin
-and session order are written into tmux (never over one set since the
-restart), and the card moves to the new pane. Clients keep reading and
-writing the tmux options as before; the cards are the copy that survives.
+the line's and the pane's folder with the line's: the card moves to the
+new pane, taking its tags and name with it, and a name is put back as the
+pane's title. Nothing is written into tmux options.
 resurrect's folder is its `@resurrect-dir` (with `~`, `$HOME` and
 `$HOSTNAME` expanded as resurrect does), else `~/.tmux/resurrect` when it
 exists, else `$XDG_DATA_HOME/tmux/resurrect`.

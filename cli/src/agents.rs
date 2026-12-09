@@ -109,9 +109,9 @@ impl Agent {
 
     /// What the agent calls the conversation, cleaned for a heading, or
     /// None when it has said nothing yet. A client names a window by the
-    /// rule in the README ("A window's name"): the person's name when tmux
-    /// says the pane is renamed, else this, else `label`, else the program
-    /// running — so the phone, the Mac app and the TUI cannot disagree.
+    /// rule in the README ("A window's name"): the person's name when the
+    /// pane's card has one, else this, else `label`, else the program
+    /// running — so the phone and the TUI cannot disagree.
     ///
     /// On a renamed pane the title is the person's, so this is what a reset
     /// would put back: a client that has read the reset from tmux before
@@ -428,7 +428,7 @@ pub fn run_rename(args: &[String]) -> i32 {
         // as it hears `seen`, and reads the pane list again at once: tmux
         // tells it nothing, and a client that names a window by the row's
         // `name` would otherwise wait for the minute's safety net.
-        let _ = write_atomic(&paths::state_dir().join("names.changed"), names_rev().as_bytes());
+        let _ = write_atomic(&paths::state_dir().join("names.changed"), now().to_string().as_bytes());
     }
     println!(
         "{}",
@@ -458,22 +458,6 @@ pub fn tidy_name(name: &str) -> String {
         .collect()
 }
 
-/// The global option every rename and reset sets anew. tmux tells no
-/// client that a pane's title changed — measured on 3.6a, a control client
-/// receives nothing at all when `select-pane -T` sets a title or a pane
-/// option is set — so a client that draws pane titles subscribes to this
-/// instead, the way `@attache_tags_rev` carries tag changes: a global
-/// option's subscription fires from any session.
-pub const NAMES_REV_OPTION: &str = "@attache_names_rev";
-
-fn names_rev() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// `select-pane -T` expands its argument as a tmux format, and in a format
 /// `#(…)` runs a shell command: measured on 3.6a, a title of
 /// `#{pane_id}` came out as `%0` and `#(echo hi)` was run. `##` is a
@@ -493,24 +477,19 @@ pub fn tmux_arg(text: &str) -> String {
     }
 }
 
-/// The three steps go to tmux as one command line (`;` between them), which
-/// tmux runs in order with nothing else in between: run one by one, an
-/// `agents --watch` could read the marker before the title and take the old
-/// title for the person's, and a step that failed half way would leave the
-/// pane locked with no marker for a reset to find. With `allow-set-title`
-/// first, a tmux without it (an option this program learned on 3.6a, said
-/// to have arrived in 3.3) fails the line before anything changes.
+/// The title goes to tmux, locked against the program retitling it, in one
+/// command line: with `allow-set-title` first, a tmux without it (an option
+/// this program learned on 3.6a, said to have arrived in 3.3) fails the line
+/// before anything changes. That the person chose it is written on the
+/// pane's card (issue #51), where every client reads it.
 fn set_title(pane: &str, name: &str) -> Result<(), &'static str> {
     let title = tmux_literal(name);
-    let rev = names_rev();
     crate::tmux::run(&[
         "set-option", "-p", "-t", pane, "allow-set-title", "off", ";",
-        "set-option", "-p", "-t", pane, "@attache_renamed", "1", ";",
-        "select-pane", "-t", pane, "-T", &title, ";",
-        "set-option", "-g", NAMES_REV_OPTION, &rev,
+        "select-pane", "-t", pane, "-T", &title,
     ])
-    .map(|_| ())
-    .ok_or("tmux refused it (no allow-set-title before 3.3, or no such pane)")
+    .ok_or("tmux refused it (no allow-set-title before 3.3, or no such pane)")?;
+    crate::restore::set_name(pane, Some(name)).map_err(|_| "the cards could not be written")
 }
 
 /// Gives the title back. Claude would only write its own again at its next
@@ -518,12 +497,8 @@ fn set_title(pane: &str, name: &str) -> Result<(), &'static str> {
 /// its transcript) is put back at once; anything else gets an empty title,
 /// which clients show as the window's name until the program writes one.
 fn reset_title(pane: &str) -> Result<(), &'static str> {
-    // Asked of tmux itself, not of `agents`: a pane can be renamed with no
-    // agent found in it (one that has exited, or a plain shell).
-    let marker = crate::tmux::run(&["display-message", "-p", "-t", pane, "#{@attache_renamed}"])
-        .ok_or("no such pane")?;
     // A pane this program did not rename keeps whatever it has.
-    if String::from_utf8_lossy(&marker.stdout).trim().is_empty() {
+    if crate::restore::name_of(pane).is_none() {
         return Ok(());
     }
     let agent = discover(&crate::host::RealHost, Some(pane)).into_iter().next();
@@ -537,15 +512,12 @@ fn reset_title(pane: &str) -> Result<(), &'static str> {
     // The title first and the lock last, in one line: unlocked first, the
     // program could write its own title and then have it overwritten here.
     let title = tmux_literal(&own);
-    let rev = names_rev();
     crate::tmux::run(&[
         "select-pane", "-t", pane, "-T", &title, ";",
-        "set-option", "-p", "-t", pane, "-u", "@attache_renamed", ";",
-        "set-option", "-p", "-t", pane, "-u", "allow-set-title", ";",
-        "set-option", "-g", NAMES_REV_OPTION, &rev,
+        "set-option", "-p", "-t", pane, "-u", "allow-set-title",
     ])
-    .map(|_| ())
-    .ok_or("tmux")
+    .ok_or("tmux")?;
+    crate::restore::set_name(pane, None).map_err(|_| "the cards could not be written")
 }
 
 /// The last title Claude gave the conversation, from its transcript's
@@ -772,6 +744,10 @@ fn run_watch(host: &dyn Host, only: Option<&str>) -> i32 {
     // often rather than with every tick.
     let mut recorder = only.is_none().then(crate::restore::Recorder::default);
     let mut recorded: Option<std::time::Instant> = None;
+    let mut feed = only.is_none().then(crate::restore::Feed::default);
+    if only.is_none() {
+        crate::restore::migrate_options();
+    }
     loop {
         let agents = discover(host, only);
         if let Some(r) = recorder.as_mut() {
@@ -786,6 +762,11 @@ fn run_watch(host: &dyn Host, only: Option<&str>) -> i32 {
         if last_agents.as_deref() != Some(text.as_str()) {
             out.send(json!({ "t": "agents", "agents": list }));
             last_agents = Some(text);
+        }
+        if let Some(feed) = feed.as_mut() {
+            for line in feed.lines(&host.panes()) {
+                out.send(line);
+            }
         }
         if let Some(pane) = only {
             let mut v = match agents.first() {
@@ -1195,8 +1176,6 @@ mod tests {
                 pane_index: "0".into(),
                 server: "1-1".into(),
                 tags: String::new(),
-                order: String::new(),
-                files_dir: String::new(),
                 title: "t".into(),
             });
         }

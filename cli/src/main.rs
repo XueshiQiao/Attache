@@ -86,6 +86,7 @@ fn dispatch(args: &[String]) -> i32 {
         "projects" => projects::run_list(rest),
         "project" => projects::run(rest),
         "tags" => tags::run_list(rest),
+        "cards" => restore::run_cards(),
         "restore" => restore::run(rest),
         "tag" => tags::run(rest),
         "icons" => icons::run(rest),

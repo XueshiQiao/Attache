@@ -17,22 +17,20 @@
 //!   color = "orange"
 //!   ```
 //!
-//! - **Which window carries which tag** is the window's own tmux option,
-//!   `@attache_tags`, holding ids separated by commas (`3f9a1c0e,77b2d410`).
-//!   It is tmux's, so it goes when the window goes, and every client reads
-//!   it the same way. Only ids are ever in it: a client sets it with
-//!   `set-option -w -t @N @attache_tags <ids>`, and an id cannot carry a
-//!   quote, a space or a comma, so no name ever reaches a tmux command line.
+//! - **Which window carries which tag** is on attache-cli's cards
+//!   (`restore.rs`), on every card of the window, so it survives a restart
+//!   of tmux (issue #51). A client sets it with `attache-cli tag window @N
+//!   <ids>` and reads it from the `cards` line of `agents --watch`.
 //!
-//! Every change to the list also sets the global option `@attache_tags_rev`
-//! on the default tmux server to a new value, so a client that subscribes to
-//! it hears that the list changed instead of asking again on a timer.
+//! A change to either is heard by every client through `agents --watch`,
+//! which watches the configuration file and the cards and sends a `tags` or
+//! `cards` line, so nobody asks again on a timer.
 
 use crate::agents::tidy_name;
 use crate::fsutil::safe_id;
 use crate::input::decode;
 use crate::projects::{encode_string, new_id, parse_blocks_of, Block};
-use crate::{config, tmux};
+use crate::config;
 use serde_json::{json, Value};
 
 const HEADER: &str = "[[tag]]";
@@ -40,10 +38,6 @@ const KNOWN: [&str; 3] = ["id", "name", "color"];
 /// The longest name kept, in characters. A tag is drawn as a small chip
 /// beside a window's name in a narrow rail.
 const NAME_MAX: usize = 32;
-/// The window option that holds a window's tag ids.
-pub const WINDOW_OPTION: &str = "@attache_tags";
-/// The global option every change to the list sets anew.
-pub const REV_OPTION: &str = "@attache_tags_rev";
 
 /// The colours a tag can have, by name, so every client draws the same
 /// one from its own palette. Anything else written in the file reads as
@@ -186,14 +180,6 @@ pub fn remove(text: &str, id: &str) -> Option<String> {
     Some(out.join("\n"))
 }
 
-/// A window option's ids with `id` taken out; `None` when it was not there.
-pub fn without(value: &str, id: &str) -> Option<String> {
-    let ids: Vec<&str> = value.split(',').filter(|s| !s.is_empty()).collect();
-    if !ids.contains(&id) {
-        return None;
-    }
-    Some(ids.into_iter().filter(|s| *s != id).collect::<Vec<_>>().join(","))
-}
 
 fn read() -> Result<String, String> {
     config::read()
@@ -201,42 +187,6 @@ fn read() -> Result<String, String> {
 
 fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Result<T, String> {
     config::update(change)
-}
-
-/// Tells subscribed clients the list changed. A host with no tmux server
-/// running has no client to tell, so a failure here is not one.
-fn announce() {
-    // Milliseconds, so two changes within one second still differ: a
-    // subscription only speaks when the value does.
-    let rev = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default()
-        .to_string();
-    let _ = tmux::run(&["set-option", "-g", REV_OPTION, &rev]);
-}
-
-/// Takes `id` off every window on the default tmux server that carries it;
-/// how many there were.
-fn strip_windows(id: &str) -> usize {
-    let format = format!("#{{window_id}}\t#{{{WINDOW_OPTION}}}");
-    let mut changed = 0;
-    for line in tmux::lines(&["list-windows", "-a", "-F", &format]) {
-        let Some((window, value)) = line.split_once('\t') else { continue };
-        if !is_window_id(window) {
-            continue;
-        }
-        let Some(rest) = without(value, id) else { continue };
-        let ok = if rest.is_empty() {
-            tmux::run(&["set-option", "-wu", "-t", window, WINDOW_OPTION])
-        } else {
-            tmux::run(&["set-option", "-w", "-t", window, WINDOW_OPTION, &rest])
-        };
-        if ok.is_some_and(|o| o.status.success()) {
-            changed += 1;
-        }
-    }
-    changed
 }
 
 fn is_window_id(s: &str) -> bool {
@@ -253,14 +203,18 @@ fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
-/// `attache-cli tags`: one line, `{"tags":[{"id","name","color"},…],
-/// "colors":[…]}`, the tags in the file's order and the colour names a
-/// client may offer.
+/// `{"tags":[{"id","name","color"},…],"colors":[…]}`: the tags in the
+/// file's order and the colour names a client may offer.
+pub fn list_json(text: &str) -> Value {
+    let tags: Vec<Value> = list(text).iter().map(Tag::to_json).collect();
+    json!({ "tags": tags, "colors": COLORS })
+}
+
+/// `attache-cli tags`: `list_json`, one line.
 pub fn run_list(_args: &[String]) -> i32 {
     match read() {
         Ok(text) => {
-            let tags: Vec<Value> = list(&text).iter().map(Tag::to_json).collect();
-            println!("{}", json!({ "tags": tags, "colors": COLORS }));
+            println!("{}", list_json(&text));
             0
         }
         Err(why) => {
@@ -272,7 +226,7 @@ pub fn run_list(_args: &[String]) -> i32 {
 
 pub fn run(args: &[String]) -> i32 {
     let usage = || {
-        eprintln!("Usage:\n  attache-cli tags\n  attache-cli tag save [--id <id>] --name <base64> --color <colour>\n  attache-cli tag remove <id>");
+        eprintln!("Usage:\n  attache-cli tags\n  attache-cli tag save [--id <id>] --name <base64> --color <colour>\n  attache-cli tag remove <id>\n  attache-cli tag window <@window> [<id>,<id>…]");
         2
     };
     let Some((verb, rest)) = args.split_first() else {
@@ -280,11 +234,26 @@ pub fn run(args: &[String]) -> i32 {
     };
     match (verb.as_str(), rest) {
         ("save", rest) => run_save(rest).unwrap_or_else(usage),
+        ("window", [window, rest @ ..]) if is_window_id(window) && rest.len() <= 1 => {
+            let ids: Vec<String> = rest
+                .first()
+                .map(|v| v.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect())
+                .unwrap_or_default();
+            if !ids.iter().all(|t| safe_id(t)) {
+                return fail("set", "a tag id is not an id");
+            }
+            match crate::restore::set_window_tags(window, &ids) {
+                Ok(_) => {
+                    println!("{}", json!({ "set": true, "window": window, "tags": ids }));
+                    0
+                }
+                Err(why) => fail("set", &why),
+            }
+        }
         ("remove", [id]) if safe_id(id) => {
             match update(|text| remove(text, id).map(|t| (t, ())).ok_or_else(|| "there is no such tag".to_owned())) {
                 Ok(()) => {
-                    let windows = strip_windows(id);
-                    announce();
+                    let windows = crate::restore::strip_tag(id).unwrap_or(0);
                     println!("{}", json!({ "removed": true, "id": id, "windows": windows }));
                     0
                 }
@@ -314,7 +283,6 @@ fn run_save(args: &[String]) -> Option<i32> {
     let tag = Tag { id: new_id(), name, color: color.to_owned() };
     Some(match update(|text| save(text, existing, &tag)) {
         Ok(saved) => {
-            announce();
             let mut answer = saved.to_json();
             answer["saved"] = json!(true);
             println!("{answer}");
@@ -388,16 +356,6 @@ mod tests {
         let text = "# top\n\n[[tag]]\nid = \"a\"\nname = \"A\"\n\n[[tag]]\nid = \"b\"\nname = \"B\"\n";
         assert_eq!(remove(text, "b").unwrap(), "# top\n\n[[tag]]\nid = \"a\"\nname = \"A\"\n");
         assert!(remove(text, "c").is_none());
-    }
-
-    #[test]
-    fn without_takes_one_id_out_of_a_window_option() {
-        assert_eq!(without("a,b,c", "b").as_deref(), Some("a,c"));
-        assert_eq!(without("b", "b").as_deref(), Some(""));
-        assert_eq!(without("a,c", "b"), None);
-        assert_eq!(without("", "b"), None);
-        // `ab` is not `a`.
-        assert_eq!(without("ab", "a"), None);
     }
 
     #[test]

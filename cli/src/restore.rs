@@ -33,9 +33,13 @@
 //!                                 and only a card that checks out is put back
 //! ```
 //!
-//! Clients go on reading and writing the tmux options as before; the card is
-//! the copy that survives. A card that does not check out is never guessed
-//! at: it stays, marked `orphaned`, and is listed, for two weeks.
+//! Since 0.3.36 the cards are the source, not a copy (issue #51): a window's
+//! tags (`tags`, on every card of the window) and the title a person gave a
+//! pane (`name`) are written only here, through attache-cli, and read back
+//! from here — `agents --watch` sends them as a `cards` line whenever the
+//! file changes. tmux holds none of it. A card that does not check out is
+//! never guessed at: it stays, marked `orphaned`, and is listed, for two
+//! weeks.
 
 use crate::agents::{self, command_kind, discover, Agent};
 use crate::fsutil::{safe_id, write_atomic, Lock};
@@ -50,10 +54,11 @@ use std::time::Duration;
 
 /// An orphaned card is kept this long, then forgotten.
 const ORPHAN_KEPT: u64 = 14 * 24 * 3600;
-/// The window option clients set when any window's tags change.
-const WINDOW_TAGS_REV: &str = "@attache_window_tags_rev";
-const FILES_OPTION: &str = "@attache_files_dir";
-const ORDER_OPTION: &str = "@attache_order";
+/// The tmux options clients used until 0.3.36, read once more by
+/// `migrate_options` and then unset. The `*_rev` ones were change signals;
+/// the `cards` and `tags` lines of `agents --watch` replace them.
+const OLD_WINDOW_OPTIONS: [&str; 2] = ["@attache_tags", "@attache_files_dir"];
+const OLD_GLOBAL_OPTIONS: [&str; 3] = ["@attache_tags_rev", "@attache_window_tags_rev", "@attache_names_rev"];
 
 pub fn dir() -> PathBuf {
     paths::state_dir().join("restore")
@@ -151,6 +156,246 @@ fn tag_ids(value: &str) -> Vec<String> {
         .collect()
 }
 
+fn ids_of(card: &Map<String, Value>) -> Vec<String> {
+    card.get("tags")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|t| safe_id(t))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The tags of a window, from the cards of its panes on this server; the
+/// most recently set when they disagree (a pane joined from another window).
+fn window_tags_of(doc: &Doc, server: &str, window: &str) -> Option<Vec<String>> {
+    doc.cards
+        .iter()
+        .filter(|c| s(c, "server") == server && s(c, "window") == window && n(c, "orphaned").is_none())
+        .filter(|c| c.contains_key("tags"))
+        .max_by_key(|c| n(c, "tags_at").unwrap_or(0))
+        .map(ids_of)
+}
+
+/// Fills in what the cards say about each pane: its name, when a person
+/// gave it one, and its window's tags. tmux holds neither (issue #51).
+pub fn overlay(panes: &mut [Pane]) {
+    let Some(server) = panes.first().map(|p| p.server.clone()) else { return };
+    let doc = Doc::load();
+    for pane in panes.iter_mut() {
+        let card = doc.cards.iter().find(|c| s(c, "server") == server && s(c, "pane") == pane.id);
+        let name = card.and_then(|c| c.get("name")).and_then(Value::as_str).filter(|n| !n.is_empty());
+        pane.renamed = name.is_some();
+        if let Some(name) = name {
+            pane.title = name.to_owned();
+        }
+        pane.tags = window_tags_of(&doc, &server, &pane.window_id).unwrap_or_default().join(",");
+    }
+}
+
+/// `{"t":"cards","panes":[…]}`: every pane of this server whose card has a
+/// name or tags, as `agents --watch` and `attache-cli cards` send it.
+pub fn cards_line(doc: &Doc, panes: &[Pane]) -> Value {
+    let server = panes.first().map(|p| p.server.as_str()).unwrap_or("");
+    let rows: Vec<Value> = panes
+        .iter()
+        .filter_map(|p| {
+            let card = doc.cards.iter().find(|c| s(c, "server") == server && s(c, "pane") == p.id);
+            let name = card.and_then(|c| c.get("name")).and_then(Value::as_str).filter(|n| !n.is_empty());
+            let tags = window_tags_of(doc, server, &p.window_id).unwrap_or_default();
+            (name.is_some() || !tags.is_empty())
+                .then(|| json!({ "pane": p.id, "window": p.window_id, "name": name, "tags": tags }))
+        })
+        .collect();
+    json!({ "t": "cards", "panes": rows })
+}
+
+/// A card for every pane of `panes` that has none yet, with its place
+/// filled in; the next look fills in the rest.
+fn ensure_cards(doc: &mut Doc, panes: &[Pane]) {
+    for pane in panes {
+        if doc.cards.iter().any(|c| s(c, "server") == pane.server && s(c, "pane") == pane.id) {
+            continue;
+        }
+        let mut m = Map::new();
+        m.insert("id".into(), json!(crate::projects::new_id()));
+        if let Some(tags) = window_tags_of(doc, &pane.server, &pane.window_id) {
+            m.insert("tags".into(), json!(tags));
+        }
+        fill_place(&mut m, pane);
+        m.insert("updated".into(), json!(agents::now()));
+        doc.cards.push(m);
+    }
+}
+
+/// Reads the cards under their lock, with this server's panes as tmux lists
+/// them now and a card for each, lets `change` work on them, and writes
+/// them back when it changed anything.
+pub fn with_cards<T>(change: impl FnOnce(&mut Doc, &[Pane]) -> T) -> Result<T, String> {
+    let lock = Lock::acquire(&lock_path(), Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    if lock.is_none() {
+        return Err("the cards are busy".into());
+    }
+    let panes = RealHost.panes();
+    let mut doc = Doc::load();
+    let had = doc.clone();
+    ensure_cards(&mut doc, &panes);
+    let value = change(&mut doc, &panes);
+    if doc != had {
+        doc.save().map_err(|e| format!("the cards could not be written: {e}"))?;
+    }
+    Ok(value)
+}
+
+/// Sets the tags of `window` (empty clears them) on every card of it.
+pub fn set_window_tags(window: &str, ids: &[String]) -> Result<usize, String> {
+    with_cards(|doc, panes| {
+        let Some(server) = panes.first().map(|p| p.server.clone()) else { return Err("no tmux server".to_owned()) };
+        if !panes.iter().any(|p| p.window_id == window) {
+            return Err("no such window".to_owned());
+        }
+        let now = agents::now();
+        let mut n_cards = 0;
+        for c in doc.cards.iter_mut().filter(|c| s(c, "server") == server && s(c, "window") == window) {
+            if ids.is_empty() {
+                c.remove("tags");
+            } else {
+                c.insert("tags".into(), json!(ids));
+            }
+            c.insert("tags_at".into(), json!(now));
+            c.insert("updated".into(), json!(now));
+            n_cards += 1;
+        }
+        Ok(n_cards)
+    })?
+}
+
+/// The name a person gave `pane`, from its card.
+pub fn name_of(pane: &str) -> Option<String> {
+    let panes = RealHost.panes();
+    let server = panes.first()?.server.clone();
+    Doc::load()
+        .cards
+        .iter()
+        .find(|c| s(c, "server") == server && s(c, "pane") == pane)
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+}
+
+/// Sets (or, with None, clears) the name of `pane` on its card.
+pub fn set_name(pane: &str, name: Option<&str>) -> Result<(), String> {
+    with_cards(|doc, panes| {
+        let Some(server) = panes.first().map(|p| p.server.clone()) else { return Err("no tmux server".to_owned()) };
+        let Some(c) = doc.cards.iter_mut().find(|c| s(c, "server") == server && s(c, "pane") == pane) else {
+            return Err("no such pane".to_owned());
+        };
+        set_or_remove(c, "name", name.map(|n| json!(n)));
+        c.insert("updated".into(), json!(agents::now()));
+        Ok(())
+    })?
+}
+
+/// Takes the tag `id` off every card that carries it; how many windows.
+pub fn strip_tag(id: &str) -> Result<usize, String> {
+    with_cards(|doc, _| {
+        let mut windows: HashSet<(String, String)> = HashSet::new();
+        for c in doc.cards.iter_mut() {
+            let ids = ids_of(c);
+            if !ids.iter().any(|t| t == id) {
+                continue;
+            }
+            windows.insert((s(c, "server").to_owned(), s(c, "window").to_owned()));
+            let rest: Vec<String> = ids.into_iter().filter(|t| t != id).collect();
+            set_or_remove(c, "tags", (!rest.is_empty()).then(|| json!(rest)));
+        }
+        windows.len()
+    })
+}
+
+/// Once, when tmux still holds what clients kept there until 0.3.36: the
+/// windows' `@attache_tags` and the panes' `@attache_renamed` titles go onto
+/// the cards (tmux was the source until now), and every old option is
+/// unset. True when there was anything to move.
+pub fn migrate_options() -> bool {
+    let probe = tmux::lines(&[
+        "list-panes", "-a", "-F",
+        "#{pane_id}\t#{window_id}\t#{@attache_renamed}\t#{@attache_tags}\t#{@attache_files_dir}\t#{pane_title}", ";",
+        "show-options", "-g", "-q", "@attache_tags_rev", ";",
+        "show-options", "-g", "-q", "@attache_window_tags_rev", ";",
+        "show-options", "-g", "-q", "@attache_names_rev", ";",
+        "list-sessions", "-F", "#{session_id}\t#{@attache_order}",
+    ]);
+    let rows: Vec<Vec<&str>> = probe
+        .iter()
+        .filter(|l| l.starts_with('%'))
+        .map(|l| l.splitn(6, '\t').collect::<Vec<_>>())
+        .filter(|f| f.len() == 6)
+        .collect();
+    let globals = probe.iter().any(|l| l.starts_with("@attache_"));
+    let orders: Vec<&str> = probe
+        .iter()
+        .filter(|l| l.starts_with('$'))
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, o)| !o.is_empty())
+        .map(|(id, _)| id)
+        .collect();
+    let any = globals || !orders.is_empty() || rows.iter().any(|f| !f[2].is_empty() || !f[3].is_empty() || !f[4].is_empty());
+    if !any {
+        return false;
+    }
+    let moved = with_cards(|doc, panes| {
+        let Some(server) = panes.first().map(|p| p.server.clone()) else { return };
+        let now = agents::now();
+        for f in &rows {
+            let Some(c) = doc.cards.iter_mut().find(|c| s(c, "server") == server && s(c, "pane") == f[0]) else { continue };
+            // Only what tmux holds is moved: an empty option says nothing
+            // about a card a client has already written through attache-cli.
+            let tags = tag_ids(f[3]);
+            if !tags.is_empty() {
+                c.insert("tags".into(), json!(tags));
+                c.insert("tags_at".into(), json!(now));
+            }
+            if !f[2].is_empty() {
+                c.insert("name".into(), json!(f[5]));
+            }
+        }
+    });
+    if moved.is_err() {
+        // Left in tmux, to be moved by the next watch that can.
+        return false;
+    }
+    let mut args: Vec<String> = Vec::new();
+    let mut add = |a: Vec<String>| {
+        if !args.is_empty() {
+            args.push(";".into());
+        }
+        args.extend(a);
+    };
+    let mut windows: Vec<&str> = rows.iter().map(|f| f[1]).collect();
+    windows.sort();
+    windows.dedup();
+    for w in windows {
+        for o in OLD_WINDOW_OPTIONS {
+            add(vec!["set-option".into(), "-wqu".into(), "-t".into(), w.into(), o.into()]);
+        }
+    }
+    for f in rows.iter().filter(|f| !f[2].is_empty()) {
+        add(vec!["set-option".into(), "-pqu".into(), "-t".into(), f[0].into(), "@attache_renamed".into()]);
+    }
+    for o in OLD_GLOBAL_OPTIONS {
+        add(vec!["set-option".into(), "-gqu".into(), o.into()]);
+    }
+    for id in orders {
+        add(vec!["set-option".into(), "-qu".into(), "-t".into(), id.into(), "@attache_order".into()]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let _ = tmux::run(&refs);
+    true
+}
+
 /// Brings the cards of the server `panes` belong to up to date with them.
 /// Cards of another server are not touched here (`apply` decides about
 /// them). True when anything but `updated` changed.
@@ -175,6 +420,10 @@ pub fn merge(doc: &mut Doc, panes: &[Pane], agents: &[Agent], now: u64) -> bool 
             None => {
                 let mut m = Map::new();
                 m.insert("id".into(), json!(crate::projects::new_id()));
+                // A pane split off in a tagged window is in that window too.
+                if let Some(tags) = window_tags_of(doc, &server, &pane.window_id) {
+                    m.insert("tags".into(), json!(tags));
+                }
                 m
             }
         };
@@ -212,11 +461,9 @@ pub fn merge(doc: &mut Doc, panes: &[Pane], agents: &[Agent], now: u64) -> bool 
             json!({ "kind": a.kind, "pid": a.pid, "conversation": conversation })
         });
         set_or_remove(&mut card, "agent", agent_value);
-        set_or_remove(&mut card, "name", pane.renamed.then(|| json!(pane.title)));
-        let tags = tag_ids(&pane.tags);
-        set_or_remove(&mut card, "tags", (!tags.is_empty()).then(|| json!(tags)));
-        set_or_remove(&mut card, "session_order", (!pane.order.is_empty()).then(|| json!(pane.order)));
-        set_or_remove(&mut card, "files_dir", (!pane.files_dir.is_empty()).then(|| json!(pane.files_dir)));
+        // Kept by the Mac app until it was removed (#52); nothing reads them.
+        card.remove("session_order");
+        card.remove("files_dir");
         card.remove("orphaned");
         finish(doc, card, old.clone(), at, now, &mut changed);
     }
@@ -576,50 +823,19 @@ fn line_of_card<'a>(card: &Map<String, Value>, lines: &'a [SaveLine], snap: Opti
     at.next().is_none().then_some(one)
 }
 
-/// Puts a card's tags, title, Files pin and session order on its new pane,
-/// leaving anything set there since the restart alone. One tmux command
-/// line, so it lands whole or not at all.
+/// Puts a card's title back on its new pane, locked against the program
+/// retitling it, as `rename` leaves it. Everything else a card holds stays
+/// on the card, which moves to the pane (issue #51).
 fn put_back(card: &Map<String, Value>, pane: &Pane) -> bool {
-    let mut args: Vec<String> = Vec::new();
-    let mut add = |a: &[&str]| {
-        if !args.is_empty() {
-            args.push(";".into());
-        }
-        args.extend(a.iter().map(|s| s.to_string()));
-    };
-    let tags: Vec<String> = card
-        .get("tags")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|t| safe_id(t))
-        .map(str::to_owned)
-        .collect();
-    if !tags.is_empty() && pane.tags.is_empty() {
-        add(&["set-option", "-w", "-t", &pane.id, crate::tags::WINDOW_OPTION, &tags.join(",")]);
-    }
-    if let Some(name) = card.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
-        if !pane.renamed {
-            let title = agents::tmux_literal(&agents::tidy_name(name));
-            add(&["set-option", "-p", "-t", &pane.id, "allow-set-title", "off"]);
-            add(&["set-option", "-p", "-t", &pane.id, "@attache_renamed", "1"]);
-            add(&["select-pane", "-t", &pane.id, "-T", &title]);
-        }
-    }
-    if let Some(pin) = card.get("files_dir").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-        add(&["set-option", "-w", "-t", &pane.id, FILES_OPTION, &agents::tmux_arg(pin)]);
-    }
-    if let Some(order) = card.get("session_order").and_then(Value::as_str).filter(|o| !o.is_empty()) {
-        if pane.order.is_empty() {
-            add(&["set-option", "-t", &pane.id, ORDER_OPTION, &agents::tmux_arg(order)]);
-        }
-    }
-    if args.is_empty() {
+    let Some(name) = card.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else {
         return true;
-    }
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    tmux::run(&refs).is_some()
+    };
+    let title = agents::tmux_literal(&agents::tidy_name(name));
+    tmux::run(&[
+        "set-option", "-p", "-t", &pane.id, "allow-set-title", "off", ";",
+        "select-pane", "-t", &pane.id, "-T", &title,
+    ])
+    .is_some()
 }
 
 /// After a restart: pairs, puts back and moves each card to its new pane;
@@ -683,10 +899,6 @@ fn apply(doc: &mut Doc, panes: &[Pane], folder: &Path, now: u64) -> Value {
             .map(|d| d.as_millis())
             .unwrap_or_default()
             .to_string();
-        let _ = tmux::run(&[
-            "set-option", "-g", agents::NAMES_REV_OPTION, &rev, ";",
-            "set-option", "-g", WINDOW_TAGS_REV, &rev,
-        ]);
         // A running `agents --watch` reads the panes again on this, as
         // after `rename`.
         let _ = write_atomic(&paths::state_dir().join("names.changed"), rev.as_bytes());
@@ -794,12 +1006,11 @@ impl Recorder {
 fn signature(panes: &[Pane], agents: &[Agent]) -> String {
     let mut out = String::new();
     for p in panes {
-        // A title is in a card only when the person chose it; an agent
-        // rewrites its own with every spinner frame.
-        let title = if p.renamed { p.title.as_str() } else { "" };
+        // Names and tags are written to the cards directly; only the place
+        // and the program come from tmux.
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
-            p.id, p.server, p.session_name, p.window_index, p.pane_index, p.path, p.command, title, p.tags, p.order, p.files_dir
+            "{}|{}|{}|{}|{}|{}|{}|{}\n",
+            p.id, p.server, p.window_id, p.session_name, p.window_index, p.pane_index, p.path, p.command
         ));
     }
     for a in agents {
@@ -1044,7 +1255,6 @@ fn reopen(card_id: &str, session: &str) -> Value {
         return refuse("the window is open, but the cards could not be written");
     }
     let rev = agents::now().to_string();
-    let _ = tmux::run(&["set-option", "-g", agents::NAMES_REV_OPTION, &rev, ";", "set-option", "-g", WINDOW_TAGS_REV, &rev]);
     let _ = write_atomic(&paths::state_dir().join("names.changed"), rev.as_bytes());
     json!({ "reopened": true, "card": card_id, "window": window, "pane": pane_id, "command": cmd })
 }
@@ -1105,6 +1315,60 @@ fn status() -> Value {
         "last_restore": doc.root.get("last_restore"),
         "cards": cards,
     })
+}
+
+/// What `agents --watch` sends besides its agents: the `cards` line and the
+/// `tags` line (the tag list), each when it changed. A file is read again
+/// only when its modification time moved, or for the cards when the panes
+/// did (a window opened or closed changes which rows there are).
+#[derive(Default)]
+pub struct Feed {
+    cards_seen: Option<(Option<std::time::SystemTime>, String)>,
+    config_seen: Option<Option<std::time::SystemTime>>,
+    last_cards: Option<String>,
+    last_tags: Option<String>,
+}
+
+fn mtime(path: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+impl Feed {
+    pub fn lines(&mut self, panes: &[Pane]) -> Vec<Value> {
+        let mut out = Vec::new();
+        let places: String = panes.iter().map(|p| format!("{}{} ", p.id, p.window_id)).collect();
+        let seen = (mtime(&cards_path()), places);
+        if self.cards_seen.as_ref() != Some(&seen) {
+            self.cards_seen = Some(seen);
+            let line = cards_line(&Doc::load(), panes);
+            let text = line.to_string();
+            if self.last_cards.as_deref() != Some(text.as_str()) {
+                self.last_cards = Some(text);
+                out.push(line);
+            }
+        }
+        let seen = mtime(&crate::config::file());
+        if self.config_seen != Some(seen) {
+            self.config_seen = Some(seen);
+            if let Ok(text) = crate::config::read() {
+                let mut line = crate::tags::list_json(&text);
+                line["t"] = json!("tags");
+                let text = line.to_string();
+                if self.last_tags.as_deref() != Some(text.as_str()) {
+                    self.last_tags = Some(text);
+                    out.push(line);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// `attache-cli cards`: the `cards` line once.
+pub fn run_cards() -> i32 {
+    let panes = RealHost.panes();
+    println!("{}", cards_line(&Doc::load(), &panes));
+    0
 }
 
 /// `restore` — the cards and the last restore.
@@ -1200,8 +1464,6 @@ mod tests {
             pane_index: p.to_string(),
             server: "100-1".into(),
             tags: String::new(),
-            order: String::new(),
-            files_dir: String::new(),
             title: String::new(),
         }
     }
@@ -1297,19 +1559,27 @@ mod tests {
 
     #[test]
     fn merge_keeps_unknown_keys_and_follows_panes() {
-        let mut doc = Doc::parse(r#"{"version":1,"later":{"x":1},"cards":[{"id":"aa","server":"100-1","pane":"%1","future":true}]}"#);
-        let mut p = pane("%1", "Dev", 1, 1, "/a", "zsh");
-        p.tags = "t1,bad tag,t2".into();
-        p.renamed = true;
-        p.title = "Mine".into();
+        let mut doc = Doc::parse(r#"{"version":1,"later":{"x":1},"cards":[{"id":"aa","server":"100-1","pane":"%1","future":true,"tags":["t1","t2"],"name":"Mine","files_dir":"/x"}]}"#);
+        let p = pane("%1", "Dev", 1, 1, "/a", "zsh");
         assert!(merge(&mut doc, &[p.clone()], &[], 1000));
         let c = &doc.cards[0];
         assert_eq!(c["future"], json!(true));
+        // Tags and names are written to the cards, never taken from tmux.
         assert_eq!(c["tags"], json!(["t1", "t2"]));
         assert_eq!(c["name"], json!("Mine"));
+        assert!(c.get("files_dir").is_none(), "the Mac app's pin is dropped");
         assert!(doc.to_text().contains("\"later\""));
         // Nothing changed: nothing written.
         assert!(!merge(&mut doc, &[p.clone()], &[], 2000));
+        // A pane split off in the same window takes the window's tags.
+        let split = pane("%9", "Dev", 1, 2, "/a", "zsh");
+        assert!(merge(&mut doc, &[p.clone(), split.clone()], &[], 2500));
+        let new = doc.cards.iter().find(|c| s(c, "pane") == "%9").unwrap();
+        assert_eq!(new["tags"], json!(["t1", "t2"]));
+        assert!(new.get("name").is_none());
+        assert_eq!(cards_line(&doc, &[p.clone(), split]), json!({"t":"cards","panes":[
+            {"pane":"%1","window":p.window_id,"name":"Mine","tags":["t1","t2"]},
+            {"pane":"%9","window":p.window_id,"name":null,"tags":["t1","t2"]}]}));
         // A pane closed while its server lives takes its card with it;
         // another server's card waits for a restore.
         doc.cards.push(old_card("zz", 1, "/a", "zsh"));

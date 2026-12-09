@@ -76,23 +76,20 @@ writes it takes `~/.local/state/attache/config.lock`. A client names a project b
 else — the folder and the command are the person's free text, and only
 attache-cli, on the host, hands them to tmux (`project open`). Nothing about a project is authored or kept in a client.
 
-**Window tags live in tmux and on the host, never here.** A tag ("Follow
+**Window tags live on the host, in attache-cli's files, never in a client.** A tag ("Follow
 up", "Daily") marks a window worth coming back to; a window with none is one
 that can be closed when it is done. The owner's "session" means an agent
 conversation, which is a tmux *window*, so tags are on windows, not on tmux
 sessions. Which tags exist (id, name, colour) is attache-cli's, in the
 host's `~/.config/attache/config.toml` (`[[tag]]`), so the phone lists the same ones.
-Which window carries which is the window's own option `@attache_tags`, tag
-ids joined by commas: it goes when the window goes, and only ids are ever
-written there, so a client sets it through its control client with
-nothing to quote. The rail reads it by a
-window-scoped subscription, and reads the list again when the global
-`@attache_tags_rev` changes — attache-cli sets that on every save and
-remove, so a change on the phone arrives without anything asking on a
-timer. Whoever changes a window's tags also sets the global
-`@attache_window_tags_rev`: the TUI does not need it, the phone does — its
-one control client sits in one session, a `@*` subscription covers only
-that session's windows, and a global option's subscription fires from any.
+Which window carries which is on attache-cli's cards, every card of the
+window (0.3.36, issue #51): it has to survive a restart of tmux, and the
+owner's rule is that nothing which must survive one is kept in tmux. A
+client sets it with `attache-cli tag window @N <ids>` and reads it, and
+the tag list, from the `cards` and `tags` lines its `agents --watch`
+sends whenever either file changes — so a change on the phone arrives
+without anything asking on a timer and without a tmux option to
+subscribe to.
 Tags are also how the rail is grouped now, instead of tmux sessions
 (issue #50): the TUI lists chips under the title, in two columns like
 Finder's tags — All, each tag, Untagged — and lists only the windows they let through, by the
@@ -115,8 +112,8 @@ the owner's word.
 **A window's name is its pane's title, by one rule on every client.** The
 rail does not show the tmux window name (the owner's rule, 2026-12-04): the
 TUI and the phone both name a window by `cli/README.md`'s "A
-window's name" — the pane's title when a person renamed it
-(`@attache_renamed`, read from tmux), else the agent's `topic`, else its
+window's name" — the name a person gave the pane (on its card, sent in
+the `cards` line), else the agent's `topic`, else its
 `label`, else the program running — so one window reads the same
 everywhere. What a title *means* (Claude's `✳`, `Claude Code` meaning
 "untitled", a shell's `user@host:folder`) is decided in attache-cli and
@@ -157,15 +154,15 @@ reads; when resurrect writes a save, the watch writes down which line is
 which card. After a restart it takes the last save written before the
 server's `#{start_time}`, pairs line k with the k-th pane the new server
 made (resurrect rebuilds in the save's order; measured: 23 lines,
-`%1`…`%23`), checks folder and program, and only then puts the options
-back. Conversations are resumed only when asked (`restore resume`), into a
+`%1`…`%23`), checks folder and program, and only then moves the card to
+its new pane, its tags and name with it. Conversations are resumed only when asked (`restore resume`), into a
 pane whose agent has not had a turn; a card no pane holds any more (closed
 before the restart, or not brought back) can be opened again as a new
 window, its tags, title and conversation with it (`restore reopen`). The
 TUI offers both: "Resume Previous Conversation" on a window's menu, and on
 the rail's own menu "Resume Conversations From Before the Restart" and
-"Reopen From Before the Restart". Clients still read and write the tmux
-options; the cards are the copy that survives. Nothing is configured:
+"Reopen From Before the Restart". The cards are the source, not a copy:
+tmux holds none of it. Nothing is configured:
 resurrect's files are only read, no hook is installed. `cli/README.md` has
 the file format and every rule; `docs/restore-after-restart.html` walks
 through the real timeline.

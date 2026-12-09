@@ -1,5 +1,7 @@
 //! `restore`, end to end, on tmux servers of its own: a server with fake
-//! agents, the tags, titles, Files pin and session order the person set, a
+//! agents, the tags and titles the person set (some still in the tmux
+//! options clients used before 0.3.36, which the watch moves onto the
+//! cards), a
 //! save written the way tmux-resurrect writes one, the server killed (the
 //! reboot), a second server rebuilt from the save the way resurrect
 //! rebuilds — line by line, with a pane of its own made first — and a
@@ -251,15 +253,17 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     let echo_right = pane_at(&a, "Dev:4.1");
     assert_eq!(a.cli(&["rename", &alpha, "--name", &b64("Alpha work")])["renamed"], true);
     assert_eq!(a.cli(&["rename", &echo_right, "--name", &b64("Echo #{pane_id}")])["renamed"], true);
-    a.t(&["set-option", "-w", "-t", "Dev:0", "@attache_tags", "t1"]);
-    a.t(&["set-option", "-w", "-t", "Dev:1", "@attache_tags", "t2,t3"]);
+    let win = |t: &str| a.t(&["display-message", "-p", "-t", t, "#{window_id}"]);
+    // Through attache-cli, as clients do now (issue #51) …
+    assert_eq!(a.cli(&["tag", "window", &win("Dev:0"), "t1"])["set"], true);
+    assert_eq!(a.cli(&["tag", "window", &win("Dev:1"), "t2,t3"])["set"], true);
+    // … and in the options clients used before, which the watch moves
+    // onto the cards and then unsets.
     a.t(&["set-option", "-w", "-t", "Dev:2", "@attache_tags", "t4"]);
-    let pin = "/pins/#{y} $HOME ~ 'q' \"d\";";
-    // A trailing `;` is tmux's command separator unless written `\;`.
-    a.t(&["set-option", "-w", "-t", "Dev:2", "@attache_files_dir", &pin.replace("\";", "\"\\;")]);
-    assert_eq!(a.option(true, "Dev:2", "@attache_files_dir"), pin);
+    a.t(&["set-option", "-w", "-t", "Dev:2", "@attache_files_dir", "/pins"]);
     a.t(&["set-option", "-w", "-t", "Ops:0", "@attache_tags", "t9"]);
     a.t(&["set-option", "-t", "Ops", "@attache_order", "2"]);
+    a.t(&["set-option", "-g", "@attache_tags_rev", "1"]);
 
     // The watch writes the cards by itself.
     let cards_file = home.join(".local/state/attache/restore/cards.json");
@@ -275,7 +279,8 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
             let c = cards(&v);
             c.len() == layout.len()
                 && c.iter().any(|c| c["tags"] == serde_json::json!(["t1"]) && c["name"] == "Alpha work")
-                && c.iter().any(|c| c["files_dir"] == pin)
+                && c.iter().any(|c| c["tags"] == serde_json::json!(["t4"]))
+                && c.iter().any(|c| c["tags"] == serde_json::json!(["t9"]))
                 && c.iter().any(|c| c["agent"]["conversation"] == "g-echo")
         };
         while !done() {
@@ -283,8 +288,15 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
             std::thread::sleep(Duration::from_millis(100));
         }
 
+        // The old options are gone from tmux once moved.
+        assert_eq!(a.option(true, "Dev:2", "@attache_tags"), "");
+        assert_eq!(a.option(true, "Dev:2", "@attache_files_dir"), "");
+        assert_eq!(a.option(true, "Ops:0", "@attache_tags"), "");
+        assert_eq!(a.option(false, "Ops", "@attache_order"), "");
+        assert_eq!(a.t(&["show-options", "-gqv", "@attache_tags_rev"]), "");
+        assert!(!fs::read_to_string(&cards_file).unwrap().contains("files_dir"));
+
         // A client's order of windows, which is no order tmux has.
-        let win = |t: &str| a.t(&["display-message", "-p", "-t", t, "#{window_id}"]);
         let mut args = vec!["restore".to_string(), "order".to_string()];
         args.extend(["Ops:0", "Dev:3", "Dev:0", "Dev:1", "Dev:2", "Dev:4"].iter().map(|t| win(t)));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -366,17 +378,22 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     fs::write(saves.join(format!("tmux_resurrect_{}.txt", stamp(after_start))), later).unwrap();
 
     // The watch on the new server restores by itself.
+    // Tags and names follow the cards to the new panes; tmux holds none.
+    let tags_of = |s: &Server, target: &str| -> Value {
+        let w = s.t(&["display-message", "-p", "-t", target, "#{window_id}"]);
+        let v = s.cli(&["cards"]);
+        v["panes"].as_array().unwrap().iter().find(|r| r["window"] == w.as_str()).map(|r| r["tags"].clone()).unwrap_or(serde_json::json!([]))
+    };
     {
         let _w = b.watch();
-        wait_for("the tags to be put back", 15, || b.option(true, "Dev:0", "@attache_tags") == "t1");
+        wait_for("the cards to move to the new panes", 15, || tags_of(&b, "Dev:0") == serde_json::json!(["t1"]));
     }
-    assert_eq!(b.option(true, "Dev:1", "@attache_tags"), "t4", "the window that moved up keeps its tags");
-    assert_eq!(b.option(true, "Dev:1", "@attache_files_dir"), pin);
-    assert_eq!(b.option(true, "Ops:0", "@attache_tags"), "t9");
-    assert_eq!(b.option(false, "Ops", "@attache_order"), "2");
+    assert_eq!(tags_of(&b, "Dev:1"), serde_json::json!(["t4"]), "the window that moved up keeps its tags");
+    assert_eq!(tags_of(&b, "Ops:0"), serde_json::json!(["t9"]));
+    assert_eq!(b.option(true, "Dev:0", "@attache_tags"), "", "nothing is written into tmux options");
     assert_eq!(b.t(&["display-message", "-p", "-t", "Dev:0.0", "#{pane_title}"]), "Alpha work");
-    assert_eq!(b.t(&["display-message", "-p", "-t", "Dev:3.1", "#{pane_title}|#{@attache_renamed}"]), "Echo #{pane_id}|1");
-    assert_eq!(b.option(true, "Dev:2", "@attache_tags"), "", "no tags appear where there were none");
+    assert_eq!(b.t(&["display-message", "-p", "-t", "Dev:3.1", "#{pane_title}|#{@attache_renamed}"]), "Echo #{pane_id}|");
+    assert_eq!(tags_of(&b, "Dev:2"), serde_json::json!([]), "no tags appear where there were none");
 
     let status = b.cli(&["restore", "record"]);
     let report = &status["last_restore"];
@@ -452,7 +469,11 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     let r = b.cli(&["restore", "reopen", bravo["id"].as_str().unwrap(), "--session", &dev]);
     assert_eq!(r["reopened"], true, "{r}");
     let window = r["window"].as_str().unwrap().to_owned();
-    assert_eq!(b.option(true, &window, "@attache_tags"), "t2,t3");
+    let reopened = b.cli(&["cards"]);
+    assert!(
+        reopened["panes"].as_array().unwrap().iter().any(|r| r["window"] == window.as_str() && r["tags"] == serde_json::json!(["t2", "t3"])),
+        "{reopened}"
+    );
     assert_eq!(b.t(&["display-message", "-p", "-t", &window, "#{session_name}|#{pane_current_path}"]), format!("Dev|{}", d("bravo")));
     wait_for("agy to be resumed in the reopened window", 10, || {
         fs::read_to_string(home.join("args-g-bravo")).is_ok_and(|a| a.trim() == "--conversation=g-bravo")

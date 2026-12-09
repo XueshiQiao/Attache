@@ -186,6 +186,10 @@ enum Source {
     AgyTranscript(String),
     /// tmux-resurrect's save folder (`restore`).
     Saves,
+    /// The cards' folder: a client set a window's tags or a pane's name.
+    Cards,
+    /// The configuration folder: the tag list may have changed.
+    Config,
 }
 
 /// Files and processes being watched, kept to what the last look found.
@@ -370,11 +374,23 @@ impl Due {
 
 // ------------------------------------------------------------------ watch
 
+/// The folders whose files the `cards` and `tags` lines come from. The
+/// configuration file's own folder, through a link into a dotfiles folder
+/// when there is one: that is where a rename over it lands.
+fn feed_folders() -> [(PathBuf, Source); 2] {
+    let config = crate::config::file();
+    let config_folder = config.parent().map(Path::to_path_buf).unwrap_or_else(crate::config::folder);
+    [(crate::restore::dir(), Source::Cards), (config_folder, Source::Config)]
+}
+
+
 struct Watch<'a> {
     kq: Kqueue,
     only: Option<&'a str>,
     /// The cards of `restore`, kept by the list watch only.
     recorder: Option<Recorder>,
+    /// The `cards` and `tags` lines, sent by the list watch only.
+    feed: Option<crate::restore::Feed>,
     /// When resurrect's folder will have been quiet long enough.
     saves_at: Option<Instant>,
     host: Cached,
@@ -407,6 +423,7 @@ impl<'a> Watch<'a> {
             kq,
             only,
             recorder: only.is_none().then(Recorder::default),
+            feed: only.is_none().then(crate::restore::Feed::default),
             saves_at: None,
             host: Cached {
                 real: RealHost,
@@ -445,6 +462,15 @@ impl<'a> Watch<'a> {
         }
         if let Some(folder) = w.recorder.as_mut().map(Recorder::folder) {
             w.watches.watch_file(&w.kq, &folder, Source::Saves, VNODE_CHANGES);
+        }
+        if only.is_none() {
+            // Both are replaced by a rename, which writes the folder.
+            let _ = std::fs::create_dir_all(crate::restore::dir());
+            let _ = std::fs::create_dir_all(crate::config::folder());
+            for (path, source) in feed_folders() {
+                w.watches.watch_file(&w.kq, &path, source, VNODE_CHANGES);
+            }
+            crate::restore::migrate_options();
         }
         w
     }
@@ -530,10 +556,17 @@ impl<'a> Watch<'a> {
                 self.watches.forget_file(&path);
             }
         }
-        if !matches!(source, Source::Tty(_) | Source::Seen | Source::Saves) {
+        if !matches!(source, Source::Tty(_) | Source::Seen | Source::Saves | Source::Cards | Source::Config) {
             self.processes_stale = true;
         }
         match source {
+            Source::Cards => {
+                // A name is in the pane list (`restore::overlay`).
+                self.panes_due.ask(now, soon, Duration::ZERO);
+            }
+            Source::Config => {
+                self.agents_due.ask(now, soon, Duration::ZERO);
+            }
             Source::Saves => {
                 // Pushed back by every step of the save.
                 self.saves_at = Some(now + SAVES_QUIET);
@@ -649,6 +682,11 @@ impl<'a> Watch<'a> {
             r.observe(&self.host.panes(), &agents);
             if saves_now {
                 r.saves_changed(&agents);
+            }
+        }
+        if let Some(feed) = self.feed.as_mut() {
+            for line in feed.lines(&self.host.panes()) {
+                self.out.send(line);
             }
         }
         if let Some(pane) = self.only {
@@ -768,6 +806,11 @@ impl<'a> Watch<'a> {
         w.watch_file(kq, &paths::state_dir(), Source::Seen, VNODE_CHANGES);
         if let Some(folder) = self.recorder.as_mut().map(Recorder::folder) {
             w.watch_file(kq, &folder, Source::Saves, VNODE_CHANGES);
+        }
+        if self.only.is_none() {
+            for (path, source) in feed_folders() {
+                w.watch_file(kq, &path, source, VNODE_CHANGES);
+            }
         }
         // Claude rewrites its own file; a folder hears of files coming and
         // going, not of one being written in place.

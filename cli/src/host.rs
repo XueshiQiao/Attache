@@ -30,7 +30,8 @@ pub struct Pane {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub tty: String,
     /// The person renamed the pane (`attache-cli rename`): its title is
-    /// theirs, and the program in it can no longer change it.
+    /// theirs, and the program in it can no longer change it. From the
+    /// pane's card (`restore::overlay`), not from tmux.
     pub renamed: bool,
     /// The pane's place in its window (`#{pane_index}`); with the session
     /// name and the window index, what tmux-resurrect writes and rebuilds.
@@ -38,12 +39,10 @@ pub struct Pane {
     /// The tmux server this pane belongs to, `<start_time>-<pid>`: a pane id
     /// names one pane only for as long as one server lives (`restore`).
     pub server: String,
-    /// The window's `@attache_tags`: tag ids joined by commas.
+    /// The window's tag ids joined by commas, from the cards.
     pub tags: String,
-    /// The session's `@attache_order`, the rail's order for it.
-    pub order: String,
-    /// The window's `@attache_files_dir`, the Files tool's pin.
-    pub files_dir: String,
+    /// tmux's title for the pane, or the person's name for it when they
+    /// gave it one (from the card).
     pub title: String,
 }
 
@@ -85,33 +84,18 @@ impl Host for RealHost {
             "#{pane_current_command}",
             "#{pane_current_path}",
             "#{pane_tty}",
-            "#{@attache_renamed}",
             "#{pane_index}",
             "#{start_time}-#{pid}",
-            "#{@attache_tags}",
-            "#{@attache_order}",
             // Last: a title is anyone's text and may hold the separator.
             "#{pane_title}",
         ]
         .join(&SEP.to_string());
-        // The Files pins come from the same tmux, one command later: a pin
-        // is the person's text and may hold the separator, so it goes last
-        // on a line of its own (`@7<TAB>pin`) where it cannot shift a field.
-        // tmux's `q:` would not have helped: it leaves a tab as it is.
-        let lines = tmux::lines(&[
-            "list-panes", "-a", "-F", &format, ";",
-            "list-windows", "-a", "-F", "#{window_id}\t#{@attache_files_dir}",
-        ]);
-        let pins: std::collections::HashMap<&str, &str> = lines
-            .iter()
-            .filter(|l| l.starts_with('@'))
-            .filter_map(|l| l.split_once('\t'))
-            .collect();
-        lines
+        let lines = tmux::lines(&["list-panes", "-a", "-F", &format]);
+        let mut panes: Vec<Pane> = lines
             .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(15, SEP).collect();
-                if f.len() != 15 || !f[0].starts_with('%') {
+                let f: Vec<&str> = line.splitn(12, SEP).collect();
+                if f.len() != 12 || !f[0].starts_with('%') {
                     return None;
                 }
                 Some(Pane {
@@ -124,16 +108,16 @@ impl Host for RealHost {
                     command: f[6].into(),
                     path: f[7].into(),
                     tty: f[8].into(),
-                    renamed: !f[9].is_empty(),
-                    pane_index: f[10].into(),
-                    server: f[11].into(),
-                    tags: f[12].into(),
-                    order: f[13].into(),
-                    files_dir: pins.get(f[3]).copied().unwrap_or("").into(),
-                    title: f[14].into(),
+                    renamed: false,
+                    pane_index: f[9].into(),
+                    server: f[10].into(),
+                    tags: String::new(),
+                    title: f[11].into(),
                 })
             })
-            .collect()
+            .collect();
+        crate::restore::overlay(&mut panes);
+        panes
     }
 
     fn processes(&self) -> Vec<Process> {

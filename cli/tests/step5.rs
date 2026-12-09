@@ -465,11 +465,14 @@ fn a_rename_is_the_pane_title_and_outlasts_the_program_writing_its_own() {
     s.tmux(&["respawn-pane", "-k", "-t", &pane, "while :; do printf '\\033]2;prog title\\007'; sleep 0.2; done"]);
     std::thread::sleep(Duration::from_millis(600));
     let title = || s.tmux(&["display-message", "-p", "-t", &pane, "#{pane_title}"]).trim().to_owned();
-    let marker = || s.tmux(&["display-message", "-p", "-t", &pane, "#{@attache_renamed}"]).trim().to_owned();
-    // tmux tells no client about a title, so every change sets this anew.
-    let rev = || s.tmux(&["show-options", "-gqv", "@attache_names_rev"]).trim().to_owned();
+    // The person's name is on the pane's card, not in tmux (issue #51).
+    let marker = || {
+        let v = s.json(&["cards"]);
+        v["panes"].as_array().unwrap().iter().find(|r| r["pane"] == pane.as_str()).map(|r| r["name"].clone()).unwrap_or(Value::Null)
+    };
+    let option = || s.tmux(&["display-message", "-p", "-t", &pane, "#{@attache_renamed}"]).trim().to_owned();
     assert_eq!(title(), "prog title");
-    assert_eq!(rev(), "");
+    assert_eq!(marker(), Value::Null);
 
     // `#{…}` and `#(…)` are tmux format syntax; the name must come out as
     // typed, and the command in it must not run.
@@ -479,18 +482,15 @@ fn a_rename_is_the_pane_title_and_outlasts_the_program_writing_its_own() {
     assert_eq!(v["renamed"], true, "{v}");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(title(), name);
-    assert_eq!(marker(), "1");
+    assert_eq!(marker(), Value::String(name.clone()));
+    assert_eq!(option(), "", "nothing is written into tmux options");
     assert!(!flag.exists(), "a #(…) in the name was run");
-    let after_rename = rev();
-    assert!(after_rename.parse::<u128>().is_ok(), "{after_rename:?}");
 
-    std::thread::sleep(Duration::from_millis(5));
     let v = s.json(&["rename", &pane, "--name", "="]);
     assert_eq!(v["name"], Value::Null, "{v}");
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(title(), "prog title");
-    assert_eq!(marker(), "");
-    assert_ne!(rev(), after_rename, "a reset did not tell the clients");
+    assert_eq!(marker(), Value::Null);
 
     // A pane nobody renamed is left as it is; a pane that is not there is refused.
     s.tmux(&["select-pane", "-t", &pane, "-T", "untouched"]);
