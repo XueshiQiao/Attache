@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>安卓聊天页：每一轮结束处的统计，六种设计</title>
+<style>
+  :root {
+    --bg: #fff8e7; --ink: #2b2a27; --dim: #8c877c; --faint: #b9b2a3; --rule: #e8dfcc;
+    --card: #f7eedb; --accent: #2864be; --warn: #de6400; --warn-bg: #fde7d3; --amber: #a06e14;
+    --user: #e3eaf6; --ok: #3f8f4f; --fresh: #d9cfbb; --neon: #7a4fd0; --hydrogen: #1f8a8a; --opus: #c0602a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ece6da; font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; color: var(--ink); }
+  header { padding: 28px 40px 8px; }
+  header h1 { margin: 0 0 6px; font-size: 22px; }
+  header p { margin: 4px 0; color: #5d584e; font-size: 14px; line-height: 1.6; max-width: 1100px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 36px; padding: 20px 40px 60px; }
+  .option { width: 400px; }
+  .option h2 { font-size: 17px; margin: 0 0 4px; }
+  .option .why { font-size: 13px; color: #5d584e; line-height: 1.55; margin: 0 0 12px; min-height: 60px; }
+  .phone { width: 400px; background: var(--bg); border-radius: 34px; border: 10px solid #1d1c1a; padding: 18px 14px 22px; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+  .bar { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); margin: -4px 6px 10px; }
+  .title { font-size: 15px; font-weight: 600; margin: 0 4px 12px; display: flex; align-items: center; gap: 8px; }
+  .title small { color: var(--dim); font-weight: 400; }
+  .user { margin: 14px 0 2px auto; max-width: 78%; background: var(--user); border-radius: 16px 16px 4px 16px; padding: 9px 12px; font-size: 14px; line-height: 1.45; }
+  .cap { text-align: right; font-size: 11px; color: var(--dim); margin: 3px 4px 10px; }
+  .cap .amber { color: var(--amber); }
+  .agent { font-size: 14px; line-height: 1.5; margin: 6px 4px; }
+  .fold { font-size: 12px; color: var(--dim); margin: 2px 4px 6px; }
+  .mono { font-family: "SF Mono", Menlo, monospace; }
+  .sec { font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); margin: 18px 4px 4px; }
+
+  /* 1 text line */
+  .t1 { font-size: 12px; color: var(--dim); margin: 6px 4px 4px; line-height: 1.6; }
+  .t1 .sep { color: var(--faint); }
+  .t1 .copy { color: var(--accent); }
+  .t1.warn { color: var(--warn); font-weight: 700; }
+  .t1.warn .sep { color: var(--warn); }
+  .t1 .run { color: var(--accent); }
+  .t1d { font-size: 11.5px; color: var(--faint); margin: 0 4px 8px 14px; line-height: 1.5; }
+
+  /* 2 chips */
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 4px 6px; }
+  .chip { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; background: var(--card); color: #615b50; border: 1px solid var(--rule); white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+  .chip.model { background: #fff; }
+  .chip .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .chip.lost { background: var(--warn); color: #fff; border-color: var(--warn); font-weight: 700; }
+  .chip.copy { color: var(--accent); background: transparent; }
+  .chip.run { color: var(--accent); border-color: #c9d7ee; background: #eef3fb; }
+  .chips.warn .chip:not(.lost):not(.copy) { border-color: #f3b98a; background: var(--warn-bg); color: #9a4a0c; }
+
+  /* 3 card */
+  .card { margin: 8px 4px 6px; background: var(--card); border: 1px solid var(--rule); border-radius: 14px; padding: 10px 12px; }
+  .card.warn { border: 1.5px solid var(--warn); background: #fff3e6; }
+  .card .head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #615b50; margin-bottom: 8px; }
+  .card .head b { color: var(--ink); }
+  .card .banner { background: var(--warn); color: #fff; font-size: 12px; font-weight: 700; border-radius: 8px; padding: 5px 9px; margin-bottom: 8px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 10px; }
+  .stat .k { font-size: 10.5px; color: var(--dim); }
+  .stat .v { font-size: 14px; font-weight: 600; }
+  .stat .v.warn { color: var(--warn); }
+  .card .foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 11.5px; color: var(--dim); }
+  .card .foot a { color: var(--accent); text-decoration: none; }
+
+  /* 4 cache bar */
+  .b4 { margin: 8px 4px 6px; }
+  .b4 .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #615b50; }
+  .b4 .row .left { display: flex; align-items: center; gap: 7px; }
+  .avatar { width: 18px; height: 18px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .meter { position: relative; height: 7px; border-radius: 4px; background: var(--fresh); margin: 7px 0 4px; overflow: hidden; }
+  .meter i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ok); border-radius: 4px; }
+  .meter.warn { background: #f6c9a3; }
+  .meter.warn i { background: var(--warn); }
+  .meter .tick { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; }
+  .b4 .sub { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); }
+  .b4 .sub.warn { color: var(--warn); font-weight: 700; }
+
+  /* 5 divider + sheet */
+  .div5 { display: flex; align-items: center; gap: 8px; margin: 14px 4px 8px; }
+  .div5 .line { flex: 1; height: 1px; background: var(--rule); }
+  .div5 .pill { font-size: 11.5px; color: #615b50; border: 1px solid var(--rule); background: #fffdf6; border-radius: 999px; padding: 3px 10px; white-space: nowrap; }
+  .div5.warn .line { background: var(--warn); height: 2px; }
+  .div5.warn .pill { border-color: var(--warn); color: var(--warn); font-weight: 700; background: #fff3e6; }
+  .div5.run .pill { color: var(--accent); border-color: #c9d7ee; }
+  .sheet { margin: 10px -14px -22px; background: #fffdf6; border-radius: 18px 18px 26px 26px; box-shadow: 0 -4px 16px rgba(0,0,0,.08); padding: 10px 18px 18px; }
+  .sheet .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--faint); margin: 0 auto 10px; }
+  .sheet h4 { margin: 0 0 8px; font-size: 14px; }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; font-size: 13px; }
+  .kv span:nth-child(odd) { color: var(--dim); }
+  .kv .warn { color: var(--warn); font-weight: 700; }
+
+  /* 6 model badge on the reply */
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #615b50; background: #fff; border: 1px solid var(--rule); padding: 2px 9px 2px 3px; border-radius: 999px; margin: 10px 4px 2px; }
+  .badge .avatar { width: 16px; height: 16px; font-size: 9px; }
+  .badge.warn { border-color: var(--warn); }
+  .badge .lost { color: #fff; background: var(--warn); border-radius: 999px; padding: 0 6px; font-weight: 700; margin-left: 2px; }
+  .f6 { font-size: 11.5px; color: var(--dim); margin: 4px 4px 8px; display: flex; justify-content: space-between; }
+  .f6 a { color: var(--accent); text-decoration: none; }
+  .f6.warn span:first-child { color: var(--warn); font-weight: 700; }
+
+  .note { font-size: 12px; color: #5d584e; margin-top: 10px; line-height: 1.55; }
+  .note b { color: var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1>安卓聊天页：每一轮结束处的统计，六种设计</h1>
+  <p>每种设计都用同一组真实数据：第一轮是 Claude（正常），第二轮是 Antigravity 编排模式里 Hydrogen 写的回复、而且这一轮丢了缓存，第三轮是正在进行的。每张手机图最下面是「点开这一轮」后看到的详情。</p>
+  <p>界面文字按工程规定用英文。你发的消息下面统一加「#编号 · 时间」；Claude 的对话如果缓存已经过期，再用琥珀色加「cache expired」。这部分六种设计都一样。</p>
+</header>
+<div class="grid">
+
+<!-- 1 -->
+<div class="option">
+  <h2>① 一行文字（和电脑上的 TUI 一样）</h2>
+  <p class="why">最省地方，和 TUI 完全一致。放不下就换行。丢缓存时整行变橙色加粗。缺点是信息挤在一起，扫一眼不容易找到某个数字。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="t1">took 3m02s <span class="sep">·</span> 22:30 <span class="sep">·</span> claude-opus-5-5 <span class="sep">·</span> in 1.6M <span class="sep">·</span> 95% cached <span class="sep">·</span> out 13k <span class="sep">·</span> 85 tok/s <span class="sep">·</span> $1.19 <span class="sep">·</span> +199 −0 <span class="sep">·</span> 30 req <span class="sep">·</span> <span class="copy">Copy</span></div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="t1 warn">took 4m37s <span class="sep">·</span> 14:05 <span class="sep">·</span> gemini-4-hydrogen-high <span class="sep">·</span> in 6.4M <span class="sep">·</span> cache lost <span class="sep">·</span> 85% cached <span class="sep">·</span> out 13k <span class="sep">·</span> +188 −38 <span class="sep">·</span> 14 req <span class="sep">·</span> <span class="copy" style="font-weight:400">Copy</span></div>
+    <div class="t1d">14 requests · 23 tools · 3 files +188 −38 · cache lost on 1 request</div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="t1"><span class="run">⠙ working 1m02s</span> <span class="sep">·</span> in 420k <span class="sep">·</span> 99% cached <span class="sep">·</span> 4 req</div>
+  </div>
+</div>
+
+<!-- 2 -->
+<div class="option">
+  <h2>② 胶囊标签</h2>
+  <p class="why">每个数字一个小胶囊，自动换行。模型带颜色圆点，一眼能分出 Neon / Hydrogen / Opus。丢缓存时出现一个实心橙色的「cache lost」，其余胶囊也变成浅橙。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="chips">
+      <span class="chip">⏱ 3m02s · 22:30</span>
+      <span class="chip model"><span class="dot" style="background:var(--opus)"></span>claude-opus-5-5</span>
+      <span class="chip">in 1.6M · 95% cached</span>
+      <span class="chip">out 13k · 85 tok/s</span>
+      <span class="chip">$1.19</span>
+      <span class="chip">+199 −0</span>
+      <span class="chip">30 req</span>
+      <span class="chip copy">Copy</span>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="chips warn">
+      <span class="chip lost">⚠ cache lost</span>
+      <span class="chip">⏱ 4m37s · 14:05</span>
+      <span class="chip model"><span class="dot" style="background:var(--hydrogen)"></span>gemini-4-hydrogen-high</span>
+      <span class="chip">in 6.4M · 85% cached</span>
+      <span class="chip">out 13k</span>
+      <span class="chip">+188 −38</span>
+      <span class="chip">14 req</span>
+      <span class="chip copy">Copy</span>
+    </div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="chips">
+      <span class="chip run">⠙ working 1m02s</span>
+      <span class="chip">in 420k · 99% cached</span>
+      <span class="chip">4 req</span>
+    </div>
+  </div>
+</div>
+
+<!-- 3 -->
+<div class="option">
+  <h2>③ 统计卡片</h2>
+  <p class="why">每轮结束处一张小卡片，上面是模型和用时，下面是六格数字。信息最清楚，适合仔细看花了多少。丢缓存时卡片描橙边，顶上一条橙色横幅。缺点是最占地方，每轮都多出一块。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="card">
+      <div class="head"><span><b>claude-opus-5-5</b></span><span>took 3m02s · 22:30</span></div>
+      <div class="stats">
+        <div class="stat"><div class="k">input</div><div class="v">1.6M</div></div>
+        <div class="stat"><div class="k">cached</div><div class="v">95%</div></div>
+        <div class="stat"><div class="k">output</div><div class="v">13k</div></div>
+        <div class="stat"><div class="k">cost</div><div class="v">$1.19</div></div>
+        <div class="stat"><div class="k">speed</div><div class="v">85 tok/s</div></div>
+        <div class="stat"><div class="k">requests</div><div class="v">30</div></div>
+      </div>
+      <div class="foot"><span>+199 −0 in 3 files</span><a>Copy</a></div>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="card warn">
+      <div class="banner">⚠ Cache lost on 1 request</div>
+      <div class="head"><span><b>gemini-4-hydrogen-high</b></span><span>took 4m37s · 14:05</span></div>
+      <div class="stats">
+        <div class="stat"><div class="k">input</div><div class="v">6.4M</div></div>
+        <div class="stat"><div class="k">cached</div><div class="v warn">85%</div></div>
+        <div class="stat"><div class="k">output</div><div class="v">13k</div></div>
+        <div class="stat"><div class="k">cost</div><div class="v">—</div></div>
+        <div class="stat"><div class="k">tools</div><div class="v">23</div></div>
+        <div class="stat"><div class="k">requests</div><div class="v">14</div></div>
+      </div>
+      <div class="foot"><span>+188 −38 in 3 files</span><a>Copy</a></div>
+    </div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="card"><div class="head"><span style="color:var(--accent)"><b style="color:var(--accent)">⠙ working 1m02s</b></span><span>4 req · in 420k</span></div></div>
+  </div>
+</div>
+
+<!-- 4 -->
+<div class="option">
+  <h2>④ 缓存条</h2>
+  <p class="why">一行概要（模型头像、用时、花费）加一根细条：绿色是从缓存读的，灰色是按全价发的。缓存好坏一眼看出来。丢缓存时整根条变橙色，下面一行橙字写明。点开看全部数字。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="b4">
+      <div class="row"><span class="left"><span class="avatar" style="background:var(--opus)">O</span>claude-opus-5-5 · took 3m02s</span><span>$1.19</span></div>
+      <div class="meter"><i style="width:95%"></i></div>
+      <div class="sub"><span>in 1.6M · 95% cached · out 13k · 30 req</span><span style="color:var(--accent)">Copy</span></div>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="b4">
+      <div class="row"><span class="left"><span class="avatar" style="background:var(--hydrogen)">H</span>gemini-4-hydrogen-high · took 4m37s</span><span>14:05</span></div>
+      <div class="meter warn"><i style="width:85%"></i></div>
+      <div class="sub warn"><span>⚠ cache lost · in 6.4M · 85% cached · 14 req</span><span style="color:var(--accent);font-weight:400">Copy</span></div>
+    </div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="b4">
+      <div class="row"><span class="left" style="color:var(--accent)">⠙ working 1m02s</span><span>4 req</span></div>
+      <div class="meter"><i style="width:99%"></i></div>
+    </div>
+  </div>
+</div>
+
+<!-- 5 -->
+<div class="option">
+  <h2>⑤ 分隔线 + 底部弹出详情</h2>
+  <p class="why">每轮之间一条细分隔线，中间一个小胶囊只放最重要的三项（用时、模型简称、花费），聊天最干净。点胶囊从底部弹出详情面板。丢缓存时分隔线和胶囊都变橙。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="div5"><span class="line"></span><span class="pill">3m02s · opus-5-5 · $1.19</span><span class="line"></span></div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="div5 warn"><span class="line"></span><span class="pill">⚠ cache lost · 4m37s · hydrogen-high</span><span class="line"></span></div>
+
+    <div class="sheet">
+      <div class="grab"></div>
+      <h4>Turn #21 · gemini-4-hydrogen-high</h4>
+      <div class="kv">
+        <span>Took</span><span>4m37s, ended 14:05</span>
+        <span>Cache</span><span class="warn">lost on 1 request</span>
+        <span>Input</span><span>6.4M · 85% cached</span>
+        <span>Output</span><span>13k</span>
+        <span>Requests</span><span>14</span>
+        <span>Tools</span><span>23</span>
+        <span>Files</span><span>3 · +188 −38</span>
+      </div>
+      <div style="text-align:right;margin-top:10px;color:var(--accent);font-size:13px">Copy reply</div>
+    </div>
+  </div>
+</div>
+
+<!-- 6 -->
+<div class="option">
+  <h2>⑥ 模型标在回复开头</h2>
+  <p class="why">在 agent 回复的开头放一个小徽章，写明这段是哪个模型说的（编排模式下最直观）。每轮结尾只留一行最重要的数字。丢缓存时徽章上出现橙色「cache lost」，结尾那行也变橙。</p>
+  <div class="phone">
+    <div class="bar"><span>22:31</span><span>Attaché</span></div>
+    <div class="title">rotate-in for 3D glass <small>claude</small></div>
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <span class="badge"><span class="avatar" style="background:var(--opus)">O</span>claude-opus-5-5</span>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="f6"><span>3m02s · in 1.6M · 95% cached · $1.19</span><a>Copy</a></div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <span class="badge warn"><span class="avatar" style="background:var(--hydrogen)">H</span>gemini-4-hydrogen-high <span class="lost">cache lost</span></span>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="f6 warn"><span>⚠ 4m37s · in 6.4M · 85% cached · 14 req</span><a>Copy</a></div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <span class="badge"><span class="avatar" style="background:var(--neon)">N</span>gemini-4-neon-high</span>
+    <div class="fold">▸ 4 steps</div>
+    <div class="f6"><span style="color:var(--accent)">⠙ working 1m02s · 4 req</span></div>
+  </div>
+  <p class="note"><b>注意</b>：徽章写的是这一轮「最后写回复的模型」。编排模式下一轮里可能先 Neon 后 Hydrogen，徽章只标最后那段回复是谁写的，和 TUI 一致。</p>
+</div>
+
+</div>
+</body>
+</html>

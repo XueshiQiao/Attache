@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统计卡片：三种压缩版</title>
+<style>
+  :root {
+    --bg: #fff8e7; --ink: #2b2a27; --dim: #8c877c; --faint: #b9b2a3; --rule: #e8dfcc;
+    --card: #f7eedb; --accent: #2864be; --warn: #de6400; --amber: #a06e14; --user: #e3eaf6;
+    --opus: #c0602a; --hydrogen: #1f8a8a; --neon: #7a4fd0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ece6da; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Roboto, sans-serif; color: var(--ink); }
+  header { padding: 18px 16px 4px; }
+  header h1 { margin: 0 0 6px; font-size: 19px; }
+  header p { margin: 4px 0; color: #5d584e; font-size: 13.5px; line-height: 1.6; }
+  .grid { display: flex; flex-wrap: wrap; gap: 26px; padding: 14px 16px 50px; justify-content: center; }
+  .option { width: 100%; max-width: 400px; }
+  .option h2 { font-size: 16px; margin: 0 0 4px; }
+  .why { font-size: 13px; color: #5d584e; line-height: 1.55; margin: 0 0 10px; }
+  .phone { background: var(--bg); border-radius: 26px; border: 8px solid #1d1c1a; padding: 14px 12px 16px; }
+  .user { margin: 12px 0 2px auto; max-width: 80%; background: var(--user); border-radius: 16px 16px 4px 16px; padding: 8px 11px; font-size: 14px; line-height: 1.45; }
+  .cap { text-align: right; font-size: 11px; color: var(--dim); margin: 3px 4px 8px; }
+  .cap .amber { color: var(--amber); }
+  .agent { font-size: 14px; line-height: 1.5; margin: 4px 2px; }
+  .fold { font-size: 12px; color: var(--dim); margin: 2px 2px 4px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: 1px; }
+
+  /* shared card */
+  .c { background: var(--card); border: 1px solid var(--rule); border-radius: 10px; margin: 6px 2px 4px; }
+  .c.warn { border: 1.5px solid var(--warn); background: #fff3e6; }
+  .h { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: #615b50; }
+  .h b { color: var(--ink); font-weight: 600; }
+  .h .lost { color: #fff; background: var(--warn); border-radius: 4px; padding: 0 5px; font-weight: 700; font-size: 10.5px; margin-left: 6px; }
+  .h a { color: var(--accent); text-decoration: none; margin-left: 8px; }
+  .run { color: var(--accent); }
+
+  /* A: two rows, six columns in one line */
+  .A { padding: 6px 9px 6px; }
+  .A .s { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 4px; }
+  .A .s div { line-height: 1.15; }
+  .A .k { font-size: 9.5px; color: var(--dim); }
+  .A .v { font-size: 13px; font-weight: 600; }
+  .A .v.w { color: var(--warn); }
+
+  /* B: one row; values with tiny unit labels, model in front */
+  .B { padding: 5px 9px; }
+  .B .s { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 12.5px; }
+  .B .s span { white-space: nowrap; }
+  .B .s i { font-style: normal; font-size: 10px; color: var(--dim); margin-left: 2px; }
+  .B .s b { font-weight: 600; }
+  .B .s .w b { color: var(--warn); }
+
+  /* C: collapsed one line; tap opens the grid */
+  .C { padding: 5px 9px; }
+  .C .open { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px 8px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--rule); }
+  .C .open .k { font-size: 9.5px; color: var(--dim); }
+  .C .open .v { font-size: 13px; font-weight: 600; }
+  .C .open .v.w { color: var(--warn); }
+  .C .chev { color: var(--faint); margin-left: 6px; }
+  .tag { font-size: 11px; color: var(--dim); margin: 0 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>统计卡片：三种压缩版</h1>
+  <p>都是在你选的「统计卡片」上压缩。丢缓存时不再单独占一行橙色横幅，改成卡片描橙边、标题行里出现橙色「cache lost」。往后要加新数字，A 和 C 加一格，B 加一项。</p>
+</header>
+<div class="grid">
+
+<!-- A -->
+<div class="option">
+  <h2>A. 两行：标题一行，六个数字一行</h2>
+  <p class="why">第一行是模型、用时、结束时间、Copy；第二行六格并排。每张卡片大约 46 像素高，比原来的卡片矮一半，数字依然排得整齐、好扫。</p>
+  <div class="phone">
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="c A">
+      <div class="h"><span><span class="dot" style="background:var(--opus)"></span><b>claude-opus-5-5</b></span><span>3m02s · 22:30<a>Copy</a></span></div>
+      <div class="s">
+        <div><div class="k">in</div><div class="v">1.6M</div></div>
+        <div><div class="k">cached</div><div class="v">95%</div></div>
+        <div><div class="k">out</div><div class="v">13k</div></div>
+        <div><div class="k">tok/s</div><div class="v">85</div></div>
+        <div><div class="k">cost</div><div class="v">$1.19</div></div>
+        <div><div class="k">req</div><div class="v">30</div></div>
+      </div>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="c A warn">
+      <div class="h"><span><span class="dot" style="background:var(--hydrogen)"></span><b>gemini-4-hydrogen-high</b><span class="lost">cache lost</span></span><span>4m37s · 14:05<a>Copy</a></span></div>
+      <div class="s">
+        <div><div class="k">in</div><div class="v">6.4M</div></div>
+        <div><div class="k">cached</div><div class="v w">85%</div></div>
+        <div><div class="k">out</div><div class="v">13k</div></div>
+        <div><div class="k">tools</div><div class="v">23</div></div>
+        <div><div class="k">files</div><div class="v">3</div></div>
+        <div><div class="k">req</div><div class="v">14</div></div>
+      </div>
+    </div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="c A"><div class="h"><span class="run"><b class="run">⠙ working 1m02s</b></span><span>in 420k · 4 req</span></div></div>
+  </div>
+</div>
+
+<!-- B -->
+<div class="option">
+  <h2>B. 最紧凑：数字跟着小字单位排一行</h2>
+  <p class="why">标题一行，下面的数字像句子一样排，单位用小灰字，放不下才换行。每张卡片大约 38 像素高，最省地方；代价是数字不按列对齐。</p>
+  <div class="phone">
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="c B">
+      <div class="h"><span><span class="dot" style="background:var(--opus)"></span><b>claude-opus-5-5</b></span><span>3m02s · 22:30<a>Copy</a></span></div>
+      <div class="s"><span><b>1.6M</b><i>in</i></span><span><b>95%</b><i>cached</i></span><span><b>13k</b><i>out</i></span><span><b>85</b><i>tok/s</i></span><span><b>$1.19</b></span><span><b>30</b><i>req</i></span></div>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="c B warn">
+      <div class="h"><span><span class="dot" style="background:var(--hydrogen)"></span><b>gemini-4-hydrogen-high</b><span class="lost">cache lost</span></span><span>4m37s · 14:05<a>Copy</a></span></div>
+      <div class="s"><span><b>6.4M</b><i>in</i></span><span class="w"><b>85%</b><i>cached</i></span><span><b>13k</b><i>out</i></span><span><b>+188 −38</b></span><span><b>14</b><i>req</i></span></div>
+    </div>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="c B"><div class="h"><span class="run"><b class="run">⠙ working 1m02s</b></span><span>in 420k · 4 req</span></div></div>
+  </div>
+</div>
+
+<!-- C -->
+<div class="option">
+  <h2>C. 平时一行，点开才是完整卡片</h2>
+  <p class="why">平时只显示一行：模型、用时、花费、缓存比例，大约 28 像素高。点一下展开成三列的完整卡片，可以放下任意多项数字（工具、文件、思考、缓存写入、模型用时……），最容易往后扩充。</p>
+  <div class="phone">
+    <div class="user">Why isn't spin-in on the 3D ring? Add it too.</div>
+    <div class="cap">#67 · 22:27 · <span class="amber">58m since last · cache expired</span></div>
+    <div class="agent">The 3D ring now has spin-in, and the preview plays the entrance whenever you change it.</div>
+    <div class="fold">▸ Thought · 21 steps</div>
+    <div class="c C">
+      <div class="h"><span><span class="dot" style="background:var(--opus)"></span><b>opus-5-5</b> · 3m02s · $1.19 · 95% cached</span><span><a>Copy</a><span class="chev">▾</span></span></div>
+    </div>
+
+    <div class="user">Add a summary at the end.</div>
+    <div class="cap">#21 · 14:00</div>
+    <div class="agent">Switched to the narrator voice and added a closing summary; the 720p preview is on your phone.</div>
+    <div class="fold">▸ Thought 3× · 23 steps</div>
+    <div class="c C warn">
+      <div class="h"><span><span class="dot" style="background:var(--hydrogen)"></span><b>hydrogen-high</b> · 4m37s<span class="lost">cache lost</span></span><span><a>Copy</a><span class="chev">▴</span></span></div>
+      <div class="open">
+        <div><div class="k">ended</div><div class="v">14:05</div></div>
+        <div><div class="k">input</div><div class="v">6.4M</div></div>
+        <div><div class="k">cached</div><div class="v w">85%</div></div>
+        <div><div class="k">output</div><div class="v">13k</div></div>
+        <div><div class="k">requests</div><div class="v">14</div></div>
+        <div><div class="k">cache lost on</div><div class="v w">1 req</div></div>
+        <div><div class="k">tools</div><div class="v">23</div></div>
+        <div><div class="k">files</div><div class="v">3 · +188 −38</div></div>
+        <div><div class="k">model</div><div class="v" style="font-size:11px">gemini-4-hydrogen-high</div></div>
+      </div>
+    </div>
+    <p class="tag">（这一张是点开后的样子）</p>
+
+    <div class="user">Render the 4K version.</div>
+    <div class="cap">#22 · 14:53</div>
+    <div class="fold">▸ 4 steps</div>
+    <div class="c C"><div class="h"><span class="run"><b class="run">⠙ working 1m02s</b> · 4 req</span><span class="chev">▾</span></div></div>
+  </div>
+  <p class="why" style="margin-top:8px">C 在收起时把模型名缩短了（去掉 gemini- / claude- 前缀），点开后显示完整名字。</p>
+</div>
+
+</div>
+</body>
+</html>
