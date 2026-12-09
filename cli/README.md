@@ -129,7 +129,17 @@ beside the last good numbers if there are any. Times are epoch seconds.
 
 `projects`: `id`, `name`, `path` (as written: `~/…` is the home folder
 of whoever runs it), `command` (empty for a plain shell), `exists` (the
-folder is there now). `project save` answers the same object with
+folder is there now), `folder` (0.3.45: the folder as a full path on
+this host, `~` resolved — how `icons` names folders, so a client finds
+the project's picture with the same deepest-folder rule; empty for a
+relative path), `agent` (0.3.45: the agent the command starts, by its
+program — `claude`, `agy`, `codex`, `gemini`, `grok` — or `null` for a
+shell or anything else, so a client can draw that agent's badge; a
+command that is an alias, `cyolo` for `claude …`, is looked up in the
+shell the project opens in, started interactive as `project open` starts
+it, and the answer kept for an hour in `shell-aliases.json` in the state
+folder, because that shell reads every startup file) and
+`agent_label` (its name for people, `Claude`, `Antigravity` …, or `null`). `project save` answers the same object with
 `"saved":true`, or `{"saved":false,"why"}`; `remove` answers
 `{"removed":true,"id"}`, `open` `{"opened":true,"id","window","pane"}`,
 `draft` `{"draft":true,"name","path","command"}`, each with `false` and a

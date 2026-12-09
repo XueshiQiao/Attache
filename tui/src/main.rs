@@ -2253,7 +2253,12 @@ impl App {
             let screen_rect = area;
             match &self.overlay {
                 Some(Overlay::Menu(menu, _, _)) => {
-                    menu.draw(&menu_items, buf, screen_rect, self.highlight());
+                    for p in menu.draw(&menu_items, buf, screen_rect, self.highlight()) {
+                        // Above the menu's ground and under its text: a
+                        // menu's pictures are the only ones over a cell
+                        // with a background (`menu_pictures`).
+                        self.add_rail_picture(chat::images::Placement { key: p.key, x: p.x, y: p.y, cols: 2, rows: 1, from: 0, rows_total: 1, z: chat::images::MENU_Z });
+                    }
                     cursor = None;
                 }
                 Some(Overlay::Dialog(dialog)) => cursor = dialog.draw(buf, screen_rect),

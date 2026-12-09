@@ -31,9 +31,11 @@ use crate::host::RealHost;
 use crate::input::decode;
 use crate::{config, paths, tmux};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 const HEADER: &str = "[[project]]";
 /// The longest command kept, in characters.
@@ -48,13 +50,21 @@ pub struct Project {
 }
 
 impl Project {
-    fn to_json(&self) -> Value {
+    /// `aliases`: what the person's shell expands words to
+    /// (`shell_aliases`), for a command that is an alias.
+    fn to_json(&self, aliases: &HashMap<String, String>) -> Value {
+        let agent = agent_of(&self.command, aliases);
         json!({
             "id": self.id,
             "name": self.name,
             "path": self.path,
             "command": self.command,
             "exists": is_full_path(&self.path) && expand(&self.path).is_dir(),
+            // The folder as a full path on this host, which is how `icons`
+            // names folders, so a client can find the project's picture.
+            "folder": if is_full_path(&self.path) { expand(&self.path).display().to_string() } else { String::new() },
+            "agent": agent,
+            "agent_label": agent.map(agents::label),
         })
     }
 }
@@ -563,6 +573,136 @@ fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Result
     config::update(change)
 }
 
+/// The agent a project's command starts: by its program, else by what the
+/// person's shell expands that word to — `cyolo` is an alias for `claude
+/// --dangerously-skip-permissions`, and the project runs in that shell
+/// (`run_open`), so the alias is what really starts.
+fn agent_of(command: &str, aliases: &HashMap<String, String>) -> Option<&'static str> {
+    agents::command_line_agent(command).or_else(|| {
+        let mut word = agents::command_line_program(command)?;
+        // An alias may name another alias; a few steps, never a loop.
+        for _ in 0..4 {
+            let expansion = aliases.get(word)?;
+            if let Some(agent) = agents::command_line_agent(expansion) {
+                return Some(agent);
+            }
+            word = agents::command_line_program(expansion)?;
+        }
+        None
+    })
+}
+
+/// How long the shell's aliases are trusted once read. Each read starts
+/// the person's interactive shell, which reads all of their startup files
+/// (1.2 s and a few dozen processes for one zsh, measured 2026-12-09), and
+/// a client asks for the projects every time a menu opens; aliases change
+/// rarely, and a word not read before is read at once.
+const ALIASES_KEPT: u64 = 3600;
+/// The longest an interactive shell is given to list its aliases.
+const ALIASES_WAIT: Duration = Duration::from_secs(5);
+
+/// What the person's shell expands the program words of `commands` to,
+/// for the words that name no agent and no path: read by starting the
+/// shell a project opens in, interactive and login as `run_open` starts
+/// it (only that shell has read the file defining an alias), and kept in
+/// the state folder for `ALIASES_KEPT`. Empty when no word needs it.
+fn shell_aliases(commands: &[&str]) -> HashMap<String, String> {
+    let mut words: Vec<String> = commands
+        .iter()
+        .filter(|c| agents::command_line_agent(c).is_none())
+        .filter_map(|c| agents::command_line_program(c))
+        .filter(|w| !w.contains('/') && w.chars().all(|c| c.is_alphanumeric() || "_-.+".contains(c)))
+        .map(str::to_owned)
+        .collect();
+    words.sort();
+    words.dedup();
+    if words.is_empty() {
+        return HashMap::new();
+    }
+    let shell = default_shell();
+    let file = paths::state_dir().join("shell-aliases.json");
+    let kept: Value = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let fresh = kept["shell"].as_str() == Some(shell.as_str())
+        && agents::now().saturating_sub(kept["read_at"].as_u64().unwrap_or(0)) < ALIASES_KEPT;
+    let known = |w: &String| kept["words"].get(w).is_some();
+    let table = if fresh && words.iter().all(known) {
+        kept["words"].clone()
+    } else {
+        let listed = read_aliases(&shell).unwrap_or_default();
+        // A word the shell has no alias for is kept as null, so it is not
+        // asked about again on every menu.
+        let mut table = serde_json::Map::new();
+        for w in &words {
+            table.insert(w.clone(), listed.get(w).map_or(Value::Null, |e| json!(e)));
+        }
+        let record = json!({ "shell": shell, "read_at": agents::now(), "words": table });
+        let _ = fs::create_dir_all(paths::state_dir());
+        let _ = crate::fsutil::write_atomic(&file, record.to_string().as_bytes());
+        Value::Object(table)
+    };
+    words
+        .into_iter()
+        .filter_map(|w| table.get(&w).and_then(Value::as_str).map(|e| (w.clone(), e.to_owned())))
+        .collect()
+}
+
+/// `<shell> -l -i -c alias`, parsed, or None when it did not answer in
+/// time. Its startup files may print anything; only lines shaped like an
+/// alias are read.
+fn read_aliases(shell: &str) -> Option<HashMap<String, String>> {
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", "alias"])
+        .current_dir(paths::home())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+        out
+    });
+    let deadline = Instant::now() + ALIASES_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    Some(parse_aliases(&reader.join().ok()?))
+}
+
+/// zsh's `name=value`, bash's `alias name='value'`, fish's `alias name
+/// 'value'`; the value with its quoting taken off.
+fn parse_aliases(text: &str) -> HashMap<String, String> {
+    let unquote = |v: &str| -> String {
+        let v = v.trim();
+        if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+            v[1..v.len() - 1].replace("'\\''", "'")
+        } else if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+            v[1..v.len() - 1].to_owned()
+        } else {
+            v.to_owned()
+        }
+    };
+    text.lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("alias ").unwrap_or(line);
+            let at = line.find(|c: char| c == '=' || c == ' ')?;
+            let (name, value) = (&line[..at], &line[at + 1..]);
+            (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || "_-.+".contains(c)))
+                .then(|| (name.to_owned(), unquote(value)))
+        })
+        .collect()
+}
+
 /// `~` and `~/…` are the home folder of whoever runs this, so one file can
 /// be shared between hosts whose home folders differ.
 fn expand(path: &str) -> PathBuf {
@@ -617,8 +757,10 @@ fn plain_arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 pub fn run_list(_args: &[String]) -> i32 {
     match read() {
         Ok(text) => {
-            for ws in list(&text) {
-                println!("{}", ws.to_json());
+            let projects = list(&text);
+            let aliases = shell_aliases(&projects.iter().map(|p| p.command.as_str()).collect::<Vec<_>>());
+            for ws in projects {
+                println!("{}", ws.to_json(&aliases));
             }
             // Always the last line, so a client can tell a whole answer
             // from one cut short. `commands_why` is there when the list is
@@ -696,7 +838,7 @@ fn run_save(args: &[String]) -> Option<i32> {
     });
     Some(match saved {
         Ok(ws) => {
-            let mut v = ws.to_json();
+            let mut v = ws.to_json(&shell_aliases(&[ws.command.as_str()]));
             v["saved"] = json!(true);
             println!("{v}");
             0
@@ -857,6 +999,23 @@ fn started_as(pid: u32, kind: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alias_names_the_agent_it_runs() {
+        let aliases = parse_aliases(
+            "Env Variables:\n🏠 HOME: /x\ncyolo='claude --dangerously-skip-permissions'\nalias gy='agy'\nalias cx 'codex -m o3'\nll='ls -l'\nyo=cyolo\nq='it'\\''s'\n",
+        );
+        assert_eq!(aliases["cyolo"], "claude --dangerously-skip-permissions");
+        assert_eq!(aliases["q"], "it's");
+        assert_eq!(agent_of("cyolo", &aliases), Some("claude"));
+        assert_eq!(agent_of("cyolo --resume x", &aliases), Some("claude"));
+        assert_eq!(agent_of("gy", &aliases), Some("agy"));
+        assert_eq!(agent_of("cx", &aliases), Some("codex"));
+        assert_eq!(agent_of("yo", &aliases), Some("claude"));
+        assert_eq!(agent_of("ll", &aliases), None);
+        assert_eq!(agent_of("zsh", &aliases), None);
+        assert_eq!(agent_of("gemini", &HashMap::new()), Some("gemini"));
+    }
 
     fn ws(id: &str, name: &str, path: &str, command: &str) -> Project {
         Project { id: id.into(), name: name.into(), path: path.into(), command: command.into() }

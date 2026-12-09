@@ -55,6 +55,40 @@ pub struct MenuItem {
     pub separator: bool,
     /// Dim text after the label.
     pub hint: Option<String>,
+    /// A picture before the label (a project's icon).
+    pub icon: Option<MenuPic>,
+    /// A picture at the row's right end (the agent a project starts).
+    pub badge: Option<MenuPic>,
+}
+
+/// What a menu row shows in a picture's place. Which one is chosen when
+/// the menu is made, by whether pictures can be shown over a menu at all
+/// (`App::menu_pictures`), so a row's width never depends on the terminal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuPic {
+    /// A picture by its key among the pictures, two cells wide — about a
+    /// square — on one row.
+    Picture(String),
+    /// Text in its own style, for where pictures cannot be drawn: letters
+    /// on a colour, an emoji, an agent's name.
+    Text(String, Style),
+}
+
+impl MenuPic {
+    fn width(&self) -> usize {
+        match self {
+            MenuPic::Picture(_) => 2,
+            MenuPic::Text(text, _) => text.width(),
+        }
+    }
+}
+
+/// A picture a menu row asks for: its key and its cell, two cells wide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuPlacement {
+    pub key: String,
+    pub x: u16,
+    pub y: u16,
 }
 
 impl MenuItem {
@@ -146,9 +180,13 @@ impl Menu {
         boxes
     }
 
-    pub fn draw(&self, root: &[MenuItem], buf: &mut Buffer, screen: Rect, hl: Highlight) {
+    /// Draws the open levels and returns the pictures their rows ask for,
+    /// leaving out any a deeper level is drawn over.
+    pub fn draw(&self, root: &[MenuItem], buf: &mut Buffer, screen: Rect, hl: Highlight) -> Vec<MenuPlacement> {
         let levels = self.levels(root);
-        for b in self.layout(root, screen) {
+        let boxes = self.layout(root, screen);
+        let mut pictures: Vec<(usize, MenuPlacement)> = Vec::new();
+        for b in &boxes {
             draw_frame(buf, b.rect, None);
             let items = levels[b.level];
             for (i, item) in items.iter().enumerate() {
@@ -181,6 +219,24 @@ impl Menu {
                 if let Some(color) = item.swatch {
                     put(buf, &mut x, y, inner.right(), "● ", hl.mark(style, color));
                 }
+                let picture = |pic: &MenuPic, x: &mut u16, buf: &mut Buffer, pictures: &mut Vec<(usize, MenuPlacement)>| match pic {
+                    MenuPic::Picture(key) => {
+                        if *x + 2 <= inner.right() {
+                            pictures.push((b.level, MenuPlacement { key: key.clone(), x: *x, y }));
+                        }
+                        put(buf, x, y, inner.right(), "  ", style);
+                    }
+                    // Its own colours on the lit row too, as a swatch keeps
+                    // its colour there.
+                    MenuPic::Text(text, own) => {
+                        let mark = if lit && item.enabled { style.remove_modifier(Modifier::REVERSED).patch(*own) } else { style.patch(*own) };
+                        put(buf, x, y, inner.right(), text, mark);
+                    }
+                };
+                if let Some(icon) = &item.icon {
+                    picture(icon, &mut x, buf, &mut pictures);
+                    put(buf, &mut x, y, inner.right(), " ", style);
+                }
                 put(buf, &mut x, y, inner.right(), &item.label, style);
                 if !item.dots.is_empty() {
                     put(buf, &mut x, y, inner.right(), " ", style);
@@ -191,11 +247,26 @@ impl Menu {
                 if let Some(hint) = &item.hint {
                     put(buf, &mut x, y, inner.right(), &format!("  {hint}"), style.add_modifier(Modifier::DIM));
                 }
+                // At the row's right end, before a submenu's ▸, so the
+                // badges of a list stand in one column.
+                if let Some(badge) = &item.badge {
+                    let end = inner.right().saturating_sub(if item.sub.is_empty() { 1 } else { 3 });
+                    let mut bx = end.saturating_sub(badge.width() as u16).max(x + 1);
+                    picture(badge, &mut bx, buf, &mut pictures);
+                }
                 if !item.sub.is_empty() && inner.width >= 2 {
                     set(buf, inner.right() - 2, y, "▸", style);
                 }
             }
         }
+        pictures
+            .into_iter()
+            .filter(|(level, p)| {
+                let cells = Rect { x: p.x, y: p.y, width: 2, height: 1 };
+                !boxes.iter().any(|b| b.level > *level && b.rect.intersects(cells))
+            })
+            .map(|(_, p)| p)
+            .collect()
     }
 
     fn hit(&self, root: &[MenuItem], screen: Rect, at: Position) -> Option<(usize, usize)> {
@@ -299,6 +370,12 @@ fn item_width(item: &MenuItem) -> u16 {
     }
     if item.swatch.is_some() {
         w += 2;
+    }
+    if let Some(icon) = &item.icon {
+        w += icon.width() + 1;
+    }
+    if let Some(badge) = &item.badge {
+        w += 2 + badge.width();
     }
     if !item.dots.is_empty() {
         w += 1 + item.dots.len();
@@ -917,6 +994,37 @@ mod tests {
     use alacritty_terminal::term::Config;
     use alacritty_terminal::term::Term;
     use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor, StdSyncHandler};
+
+    #[test]
+    fn a_menu_row_asks_for_its_pictures_unless_a_deeper_level_covers_them() {
+        let mut row = MenuItem::submenu("Attache", vec![MenuItem::disabled("Open"), MenuItem::disabled("Edit…")]);
+        row.icon = Some(MenuPic::Picture("icon:a".into()));
+        row.badge = Some(MenuPic::Picture("badge:claude".into()));
+        let mut plain = MenuItem::disabled("Shell");
+        plain.icon = Some(MenuPic::Text("SH".into(), Style::new()));
+        let root = vec![row, plain];
+        let screen = Rect::new(0, 0, 80, 20);
+        let mut buf = Buffer::empty(screen);
+        let menu = Menu::new(Position::new(2, 2));
+        let placed = menu.draw(&root, &mut buf, screen, Highlight(None));
+        assert_eq!(placed.len(), 2);
+        // The icon before the label, the badge at the right end before ▸,
+        // and the text stand-in drawn in cells.
+        assert_eq!((placed[0].key.as_str(), placed[0].x, placed[0].y), ("icon:a", 4, 3));
+        assert_eq!(placed[1].key, "badge:claude");
+        let right = 2 + item_width(&root[0]).max(item_width(&root[1])) + 2;
+        assert_eq!(placed[1].x, right - 1 - 3 - 2);
+        assert_eq!(buf[(4, 4)].symbol(), "S");
+        // A submenu with no room to the right opens to the left, over the
+        // row's icon, and takes that picture off; the badge stays.
+        let narrow = Rect::new(0, 0, right + 5, 20);
+        let mut buf = Buffer::empty(narrow);
+        let mut menu = Menu::new(Position::new(2, 2));
+        menu.open = vec![0];
+        let placed = menu.draw(&root, &mut buf, narrow, Highlight(None));
+        let keys: Vec<&str> = placed.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["badge:claude"]);
+    }
     use ratatui::backend::{Backend, CrosstermBackend};
 
     struct TermSize {

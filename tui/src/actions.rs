@@ -226,6 +226,8 @@ impl App {
                     row.action = Some(open);
                 }
                 row.hint = Some(if p.exists { short_path(&p.path) } else { "folder missing".into() });
+                row.icon = Some(self.project_menu_icon(p));
+                row.badge = p.agent.as_deref().and_then(|a| self.agent_menu_badge(a, p.agent_label.as_deref()));
                 row
             })
             .collect();

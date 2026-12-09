@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::model::Window;
 use crate::chat::images::Placement;
-use crate::overlay::{Menu, put};
+use crate::overlay::{Menu, MenuPic, put};
 use crate::sidebar::Tool;
 use crate::{Action, App, Drag, Layout, MenuFor, Overlay, Row, host};
 
@@ -1436,7 +1436,11 @@ impl App {
                 continue;
             }
             if p.key.starts_with(crate::avatar::PREFIX) {
-                if let Some(image) = crate::avatar::image(&p.key, 4 * cw, 2 * ch) {
+                // Its size in cells ends its key: 4 by 2 on the rail, 2 by 1
+                // in a menu.
+                let mut f = p.key.rsplit(':').map(|n| n.parse::<u32>().ok());
+                let (rows, cols) = (f.next().flatten().unwrap_or(2), f.next().flatten().unwrap_or(4));
+                if let Some(image) = crate::avatar::image(&p.key, cols * cw, rows * ch) {
                     self.chat.images.made(p.key.clone(), image);
                 }
                 continue;
@@ -1552,6 +1556,66 @@ impl App {
         });
     }
 
+    /// Whether pictures can be shown over an open menu: kitty's protocol,
+    /// which puts a picture above a cell's background and under its text,
+    /// and boxes filled with a ground of their own — without one every
+    /// picture is hidden while a menu is open (`App::pictures_hidden`).
+    pub fn menu_pictures(&self) -> bool {
+        self.outer.graphics == crate::outer::Graphics::Kitty && crate::overlay::has_ground()
+    }
+
+    /// A saved project's picture in a menu, by the rail's rule for a
+    /// window in that folder: the icon the person chose for it, else the
+    /// drawn tile with its first letter (`avatar.rs`), else letters on a
+    /// colour where pictures cannot be shown.
+    pub fn project_menu_icon(&self, p: &host::Project) -> MenuPic {
+        let name = folder_name(if p.folder.is_empty() { &p.path } else { &p.folder });
+        let pictures = self.menu_pictures();
+        let letters = |text: &str, colour: Color| {
+            let mut text: String = text.chars().take(2).collect();
+            while text.width() < 2 {
+                text.push(' ');
+            }
+            let ink = letters_ink(colour_rgb(colour));
+            MenuPic::Text(text, Style::new().fg(ink).bg(colour).add_modifier(Modifier::BOLD))
+        };
+        let icon = Some(p.folder.as_str()).filter(|f| !f.is_empty()).and_then(|f| host::icon_for(&self.h.icons, f));
+        match icon {
+            Some(icon) => {
+                let colour = icon.colour.map(|c| self.rgb(c)).unwrap_or_else(|| picture_colour(&name));
+                match &icon.kind {
+                    host::IconKind::Image(file) => {
+                        let key = icon_key(&self.h.name, file);
+                        if pictures && self.chat.images.ready(&key).is_some() { MenuPic::Picture(key) } else { letters(&initials(&name), colour) }
+                    }
+                    host::IconKind::Emoji(e) => {
+                        let mut e = e.clone();
+                        if e.width() < 2 {
+                            e.push(' ');
+                        }
+                        MenuPic::Text(e, Style::new())
+                    }
+                    host::IconKind::Letters(l) => letters(l, colour),
+                    host::IconKind::Colour => letters(&initials(&name), colour),
+                }
+            }
+            None if pictures && crate::avatar::ready() => {
+                MenuPic::Picture(crate::avatar::key(self.paint().dark, &name, initials(&name).chars().next(), 2, 1))
+            }
+            None => letters(&initials(&name), picture_colour(&name)),
+        }
+    }
+
+    /// The badge of the agent a project starts, as on the rail; its name,
+    /// dim, where pictures cannot be shown. None for an agent with no badge.
+    pub fn agent_menu_badge(&self, kind: &str, label: Option<&str>) -> Option<MenuPic> {
+        let key = badge_key(kind)?;
+        if self.menu_pictures() && self.chat.images.ready(&key).is_some() {
+            return Some(MenuPic::Picture(key));
+        }
+        Some(MenuPic::Text(label.unwrap_or(kind).to_string(), Style::new().add_modifier(Modifier::DIM)))
+    }
+
     /// Whether a window with no icon chosen gets its drawn tile
     /// (`avatar.rs`): pictures can be shown and the font has been read.
     fn avatar_shown(&self) -> bool {
@@ -1599,7 +1663,7 @@ impl App {
 
     /// One row of a picture, joined to the row above it when it continues
     /// the same picture, as the chat page joins its rows.
-    fn add_rail_picture(&self, p: Placement) {
+    pub(crate) fn add_rail_picture(&self, p: Placement) {
         let mut placed = self.rail_pictures.borrow_mut();
         if let Some(last) = placed.last_mut() {
             if last.key == p.key && last.x == p.x && last.y + last.rows == p.y && last.from + last.rows == p.from {

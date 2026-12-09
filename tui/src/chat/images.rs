@@ -68,7 +68,7 @@ pub struct Placement {
     pub rows: u16,
     pub from: u16,
     pub rows_total: u16,
-    /// The kitty z-index. Every value here is below
+    /// The kitty z-index. Every value here but `MENU_Z` is below
     /// `UNDER_GROUNDED_CELLS`, so a cell with a background of its own — a
     /// menu, a tooltip — covers the picture; among pictures a higher one is
     /// drawn over a lower one.
@@ -80,6 +80,9 @@ pub struct Placement {
 pub const UNDER_GROUNDED_CELLS: i32 = -1_073_741_824;
 /// The chat page's pictures.
 pub const PAGE_Z: i32 = UNDER_GROUNDED_CELLS - 1;
+/// A menu's pictures (a project's icon, an agent's badge): above every
+/// cell's background — the menu's own included — and under the text.
+pub const MENU_Z: i32 = -1;
 
 #[derive(Default)]
 pub struct Images {

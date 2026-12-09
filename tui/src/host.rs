@@ -470,6 +470,15 @@ pub struct Project {
     pub path: String,
     pub command: String,
     pub exists: bool,
+    /// The folder as a full path on the host (attache-cli 0.3.43), how
+    /// `icons` names folders; empty from an older attache-cli or for a
+    /// relative path.
+    pub folder: String,
+    /// The agent the command starts (`claude`, `codex` …), as attache-cli
+    /// reads the command; None for a shell or anything else.
+    pub agent: Option<String>,
+    /// That agent's name for people, from attache-cli.
+    pub agent_label: Option<String>,
 }
 
 pub fn parse_projects(lines: &[String]) -> Vec<Project> {
@@ -485,6 +494,9 @@ pub fn parse_projects(lines: &[String]) -> Vec<Project> {
                 path: printable(&text(&o, "path")),
                 command: printable(&text(&o, "command")),
                 exists: o.get("exists").and_then(Value::as_bool).unwrap_or(true),
+                folder: Some(printable(&text(&o, "folder"))).filter(|f| f.starts_with('/')).unwrap_or_default(),
+                agent: o.get("agent").and_then(Value::as_str).filter(|a| is_safe_id(a)).map(str::to_string),
+                agent_label: o.get("agent_label").and_then(Value::as_str).map(printable).filter(|l| !l.is_empty()),
             })
         })
         .collect()
@@ -686,6 +698,21 @@ fn printable(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_carries_its_folder_and_agent() {
+        let lines = vec![
+            r#"{"id":"a1","name":"Attache","path":"~/Code/Attache","command":"claude","exists":true,"folder":"/home/x/Code/Attache","agent":"claude","agent_label":"Claude"}"#.to_string(),
+            r#"{"id":"b2","name":"Old","path":"/w/old","command":"zsh","exists":true}"#.to_string(),
+            r#"{"id":"c3","name":"Odd","path":"rel","command":"x","folder":"rel","agent":"no way"}"#.to_string(),
+        ];
+        let p = super::parse_projects(&lines);
+        assert_eq!((p[0].folder.as_str(), p[0].agent.as_deref(), p[0].agent_label.as_deref()), ("/home/x/Code/Attache", Some("claude"), Some("Claude")));
+        // An older attache-cli: no folder, no agent.
+        assert_eq!((p[1].folder.as_str(), p[1].agent.as_deref()), ("", None));
+        // A folder that is not a full path, an agent that is not an id.
+        assert_eq!((p[2].folder.as_str(), p[2].agent.as_deref()), ("", None));
+    }
+
     #[test]
     fn restore_cards_read_what_the_menus_need() {
         let line = r#"{"server":"200-9","restored":"200-9","order":["@4","@2","x;rm"],"cards":[

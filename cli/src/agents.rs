@@ -270,6 +270,33 @@ pub fn command_kind(command: &str) -> String {
         .unwrap_or_else(|| command.to_owned())
 }
 
+/// The program a command line starts: its first word that is not a
+/// variable set for it (`FOO=1`), an option, or a wrapper that runs the
+/// rest (`env`, `exec` …), with quotes taken off — `/opt/bin/codex` in
+/// `FOO=1 env /opt/bin/codex -m o3`.
+pub fn command_line_program(line: &str) -> Option<&str> {
+    const WRAPPERS: [&str; 5] = ["env", "exec", "command", "nohup", "caffeinate"];
+    line.split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '\'' || c == '"'))
+        .find(|w| !w.is_empty() && !w.contains('=') && !w.starts_with('-') && !WRAPPERS.contains(w))
+}
+
+/// Which agent a command line starts, by its program (`claude --resume x`,
+/// `FOO=1 /opt/bin/codex`, `env agy`), or None for anything else — a shell,
+/// a script, an alias (`projects::agent_of` looks those up in the person's
+/// shell). A saved project's command is read this way so a client can draw
+/// the agent it opens.
+pub fn command_line_agent(line: &str) -> Option<&'static str> {
+    let program = command_line_program(line)?;
+    let name = program.rsplit('/').next().unwrap_or(program);
+    // A version number is how Claude's own process is named, not something
+    // a person types to start it.
+    if is_version(name) {
+        return None;
+    }
+    providers().iter().find(|p| p.is_command(name)).map(|p| p.kind())
+}
+
 pub fn providers() -> Vec<Box<dyn Provider>> {
     vec![
         Box::new(Claude),
@@ -1126,6 +1153,22 @@ impl Provider for Recognised {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_line_names_the_agent_it_starts() {
+        assert_eq!(command_line_agent("claude"), Some("claude"));
+        assert_eq!(command_line_agent("claude --resume abc --model opus"), Some("claude"));
+        assert_eq!(command_line_agent("FOO=1 BAR=2 /opt/homebrew/bin/codex -m o3"), Some("codex"));
+        assert_eq!(command_line_agent("env agy --dangerously-skip-permissions"), Some("agy"));
+        assert_eq!(command_line_agent("antigravity"), Some("agy"));
+        assert_eq!(command_line_agent("gemini"), Some("gemini"));
+        assert_eq!(command_line_agent("grok"), Some("grok"));
+        assert_eq!(command_line_agent(""), None);
+        assert_eq!(command_line_agent("zsh"), None);
+        assert_eq!(command_line_agent("npm run dev"), None);
+        assert_eq!(command_line_agent("2.1.337"), None);
+        assert_eq!(command_line_agent("claudette"), None);
+    }
     use crate::host::Process;
     use std::collections::HashSet;
     use std::time::Duration;
