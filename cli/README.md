@@ -390,8 +390,8 @@ Under `~/.local/state/attache/` (`$XDG_STATE_HOME/attache`):
 `claude/<session>/status.json` (status line snapshot),
 `<kind>/<conversation>/seen.json`, `claude/context-windows.json`,
 `claude/statusline.json` (the status line `setup` replaced), and lock files.
-`send` keeps `~/.local/share/attache/outbox.queue`, where `attache-send`
-kept it. `usage` reads, never writes, AIUsageKit's
+`send` keeps `outbox.queue` in the state folder (until 0.3.36
+`~/.local/share/attache/outbox.queue`, which the phone still drains). `usage` reads, never writes, AIUsageKit's
 `~/Library/Caches/AIUsageKit/v1/`, and logs to `usage/usage.log` under the
 state folder: every watch's start and end with where it came from, and
 every call to the desktop listener with each provider's answer, errors word for
@@ -451,7 +451,8 @@ replaces, so each upgrade would raise a dialog in front of whichever agent
 ran first — on a host over SSH, one nobody can answer.
 
 How each agent is wired (Claude Code 2.1.325, Codex 0.164 and agy 1.5.9): Claude Code gets a mod (`guard-mod/`, embedded in this
-binary, written to `~/.local/share/attache/claude-guard/` and named in
+binary, written to `claude-guard/` in the state folder — moved there from
+`~/.local/share/attache/claude-guard/` by the first `setup` of 0.3.36 — and named in
 `env.CLAUDE_CODE_PLUGIN_DIRS` of `~/.claude/settings.json`) that masks the
 prompt, every stored row and every tool result (whose structured record a
 row hook cannot reach — it kept a raw value in the first experiment), and

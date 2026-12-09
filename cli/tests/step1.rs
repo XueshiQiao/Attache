@@ -115,7 +115,7 @@ fn send_queues_the_file_and_rings_the_phone_as_attache_send_did() {
     assert!(out.status.success());
     let abs = file.canonicalize().unwrap();
     assert_eq!(
-        fs::read_to_string(host.path(".local/share/attache/outbox.queue")).unwrap(),
+        fs::read_to_string(host.path(".local/state/attache/outbox.queue")).unwrap(),
         format!("{}\n", abs.display())
     );
     let log = host.tmux_log();
@@ -134,7 +134,7 @@ fn send_refuses_a_missing_file_and_queues_nothing() {
     let host = Host::new();
     let out = host.run(&["send", host.path("nope").to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!host.path(".local/share/attache/outbox.queue").exists());
+    assert!(!host.path(".local/state/attache/outbox.queue").exists());
     assert!(host.tmux_log().is_empty());
 }
 
@@ -153,7 +153,7 @@ fn called_attache_send_it_sends() {
         .status
         .success());
     assert!(
-        fs::read_to_string(host.path(".local/share/attache/outbox.queue"))
+        fs::read_to_string(host.path(".local/state/attache/outbox.queue"))
             .unwrap()
             .ends_with("a.png\n")
     );

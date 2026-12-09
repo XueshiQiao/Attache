@@ -56,14 +56,15 @@ pub fn announcing(words: &[String], how: Announce) -> String {
 /// macOS, and ssh adds a 17-byte suffix while it makes one — measured
 /// 2026-12-05, ssh's own `%C` (40 hex digits) under a deep home folder was
 /// refused as "ControlPath too long". So the name is a short hash of what
-/// picks the connection, in `~/.cache/attache-tui/ssh/`, or, when even that
+/// picks the connection, in `~/.local/state/attache/ssh/` (everything a
+/// program makes is under that folder, issue #51), or, when even that
 /// is too long, in a folder of this user's own under `/tmp`.
 fn control_path(dest: &str, config: Option<&str>) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (dest, config).hash(&mut h);
     let name = format!("{:012x}", h.finish() & 0xffff_ffff_ffff);
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache/attache-tui/ssh");
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state/attache/ssh");
     let candidate = home.join(&name);
     if candidate.as_os_str().len() + 17 < 104 {
         return candidate;

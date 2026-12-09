@@ -54,8 +54,9 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
-/// The folder the phone's file inbox reads its queue from. It predates this
-/// program (`attache-send`), so it keeps its place.
-pub fn share_dir() -> PathBuf {
+/// Where the phone's file queue and the guard's Claude mod were kept until
+/// 0.3.36; both are under `state_dir` now (issue #51), and this is only read
+/// to move what is still there.
+pub fn older_share_dir() -> PathBuf {
     home().join(".local/share/attache")
 }

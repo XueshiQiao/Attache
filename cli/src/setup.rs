@@ -27,6 +27,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn run_setup() -> i32 {
+    // The guard's mod moved under the state folder in 0.3.36; a host whose
+    // Claude Code still names the older folder is moved over here, with the
+    // first setup of the new version. Said, never stopping the setup.
+    match crate::guard::install::move_claude_mod() {
+        Some(Ok(_)) => eprintln!("attache-cli setup: the privacy guard's Claude mod moved under ~/.local/state/attache"),
+        Some(Err(why)) => eprintln!("attache-cli setup: could not move the privacy guard's Claude mod: {why}"),
+        None => {}
+    }
     report(
         "setup",
         with_lock(|| claude_statusline_install(&our_command())),

@@ -53,7 +53,7 @@ cleanup() {
         kill -0 "$pid" 2>/dev/null && { kill "$pid"; sleep 1; }
     fi
     driver kill-server 2>/dev/null
-    for s in "$RUN"/home/.cache/attache-tui/ssh/* /tmp/attache-tui-"$(id -u)"/*; do
+    for s in "$RUN"/home/.local/state/attache/ssh/* /tmp/attache-tui-"$(id -u)"/*; do
         [ -S "$s" ] || continue
         /usr/bin/ssh -F "$RUN/ssh_config" -o ControlPath="$s" -O check t >/dev/null 2>&1 &&
             /usr/bin/ssh -F "$RUN/ssh_config" -o ControlPath="$s" -O exit t >/dev/null 2>&1

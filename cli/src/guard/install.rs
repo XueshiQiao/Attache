@@ -1,7 +1,7 @@
 //! Wiring the guard into each agent on this host, and saying whether it is.
 //!
 //! - Claude Code 2.1.287 and later: the mod in `guard-mod/`, written to
-//!   `~/.local/share/attache/claude-guard/attache-guard` and named in the
+//!   `~/.local/state/attache/claude-guard/attache-guard` and named in the
 //!   `env.CLAUDE_CODE_PLUGIN_DIRS` of `~/.claude/settings.json`, which Claude
 //!   Code reads at every start (desktop-hosted sessions included). Older
 //!   versions get `PreToolUse`/`PostToolUse` settings hooks instead.
@@ -72,8 +72,32 @@ fn locked<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 
 // ── Claude Code ───────────────────────────────────────────────────────────
 
+/// Under the state folder, with everything else this program makes (issue
+/// #51); until 0.3.36 under `~/.local/share/attache`.
 fn mod_dir() -> PathBuf {
-    paths::share_dir().join("claude-guard/attache-guard")
+    paths::state_dir().join("claude-guard/attache-guard")
+}
+
+fn older_mod_dir() -> PathBuf {
+    paths::older_share_dir().join("claude-guard/attache-guard")
+}
+
+/// When Claude Code's settings still name the mod's folder from before
+/// 0.3.36: the mod is written to its new folder, the settings name that
+/// one instead, and the older folder goes. `setup` runs this, so it happens
+/// with the first install of 0.3.36 on a host. None when there was nothing
+/// to move.
+pub fn move_claude_mod() -> Option<Result<String, String>> {
+    let settings = read_json(&claude_settings()).ok()?;
+    let older = older_mod_dir().to_string_lossy().into_owned();
+    if !plugin_dirs(&settings).iter().any(|d| d == &older) {
+        return None;
+    }
+    let done = claude_install();
+    if done.is_ok() {
+        let _ = fs::remove_dir_all(paths::older_share_dir().join("claude-guard"));
+    }
+    Some(done)
 }
 
 fn claude_settings() -> PathBuf {
@@ -158,8 +182,9 @@ fn claude_install() -> Result<String, String> {
     let path = claude_settings();
     let mut settings = read_json(&path)?;
     let dir = mod_dir().to_string_lossy().into_owned();
+    let older = older_mod_dir().to_string_lossy().into_owned();
     let mut dirs = plugin_dirs(&settings);
-    dirs.retain(|d| d != &dir);
+    dirs.retain(|d| d != &dir && d != &older);
     let mut hooks = settings.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
     remove_our_hooks(&mut hooks);
     if use_mod {
@@ -192,9 +217,10 @@ fn claude_uninstall() -> Result<String, String> {
     let path = claude_settings();
     let mut settings = read_json(&path)?;
     let dir = mod_dir().to_string_lossy().into_owned();
+    let older = older_mod_dir().to_string_lossy().into_owned();
     let mut dirs = plugin_dirs(&settings);
     let had = dirs.len();
-    dirs.retain(|d| d != &dir);
+    dirs.retain(|d| d != &dir && d != &older);
     let mut changed = dirs.len() != had;
     set_plugin_dirs(&mut settings, &dirs);
     if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
@@ -355,6 +381,36 @@ mod tests {
         let out = f(dir.path());
         paths::TEST_HOME.with(|h| *h.borrow_mut() = None);
         out
+    }
+
+    #[test]
+    fn the_mod_moves_from_the_older_folder_and_the_settings_follow() {
+        with_home(|home| {
+            let older = older_mod_dir();
+            fs::create_dir_all(older.join("hooks")).unwrap();
+            fs::write(older.join("hooks/hooks.json"), "{}").unwrap();
+            let path = claude_settings();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let theirs = format!("{}/their-plugin", home.display());
+            let settings = json!({"theme": "dark", "env": {"CLAUDE_CODE_PLUGIN_DIRS": format!("{theirs}:{}", older.display()), "X": "1"}});
+            fs::write(&path, settings.to_string()).unwrap();
+            // A Claude Code without mods (or none at all) gets hooks
+            // instead; either way the older folder must leave the settings.
+            let moved = move_claude_mod().expect("there was something to move");
+            assert!(moved.is_ok(), "{moved:?}");
+            let root = read_json(&path).unwrap();
+            let dirs = plugin_dirs(&root);
+            assert!(dirs.contains(&theirs), "the person's own plugin stays: {dirs:?}");
+            assert!(!dirs.iter().any(|d| d == &older.to_string_lossy()), "{dirs:?}");
+            assert_eq!(root["theme"], "dark");
+            assert_eq!(root["env"]["X"], "1");
+            assert!(!older.exists(), "the older folder is gone");
+            if dirs.iter().any(|d| d == &mod_dir().to_string_lossy()) {
+                assert!(mod_dir().join(".claude-plugin/plugin.json").exists());
+            }
+            // Nothing left to move the second time.
+            assert!(move_claude_mod().is_none());
+        });
     }
 
     #[test]

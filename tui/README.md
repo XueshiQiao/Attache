@@ -131,7 +131,7 @@ windows, so that one spot switches between the two. From outside the terminal, `
 in the attache-tui you looked at last (or puts it away if it is up in front
 of you) and brings that terminal app forward — bind it to a global shortcut
 in whatever runs commands on a key (HyperCapsLock, Raycast, skhd…). It finds
-the TUI by `~/.cache/attache/summon/<pid>`, touched whenever a TUI's
+the TUI by `~/.local/state/attache/summon/<pid>`, touched whenever a TUI's
 terminal gains the focus, and signals it with SIGUSR2. `open -a` cannot pick
 a tab, so a TUI in a tab behind another opens its dashboard there. Click a card (or select one with the arrow keys and
 press Enter) to go to its window; `n` goes to the newest finished one, `d`
@@ -205,7 +205,7 @@ Every `[[host]]` is in the rail beside this machine, under a heading of its
 own. Clicking one of its windows — or `Ctrl-] n` / `p` past the last window
 of a host — puts that host in the middle; the others stay listed and keep
 following tmux. A host is reached over ssh with one connection (an ssh
-master under `~/.cache/attache-tui/ssh/`) that every later process rides,
+master under `~/.local/state/attache/ssh/`) that every later process rides,
 which a restart keeps and a quit ends. Hosts connect in the background
 without asking anything, so one that needs a password or an answer about
 its key says so under its heading (hover it for all of what ssh said).
@@ -424,7 +424,7 @@ each gets `SIGUSR1`, tidies its terminal as quitting does and execs the new
 binary in the same tab, keeping its hidden windows, folded sessions, the
 windows switched to their terminal and the rail's width (`restart.rs`). A
 running `attache-tui` advertises that it can do this with
-`~/.cache/attache/restartable/<pid>`.
+`~/.local/state/attache/restartable/<pid>`.
 
 ## Emoji sequences
 

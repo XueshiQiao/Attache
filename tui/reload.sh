@@ -12,7 +12,9 @@ set -e
 cd "$(dirname "$0")"
 cargo build --release
 BIN="$PWD/target/release/attache-tui"
-MARKS="$HOME/.cache/attache/restartable"
+MARKS="$HOME/.local/state/attache/restartable"
+# Where a build from before 2026-12-09 left its marker (issue #51).
+OLD_MARKS="$HOME/.cache/attache/restartable"
 built_inode=$(stat -f %i "$BIN")
 
 # The inode of the executable a process is running: a fresh build is a new
@@ -23,7 +25,7 @@ running_inode() {
 
 # A tab closed under attache-tui kills it with SIGHUP, which leaves its marker
 # behind; only markers of processes that no longer exist are removed.
-for f in "$MARKS"/*; do
+for f in "$MARKS"/* "$OLD_MARKS"/*; do
     [ -e "$f" ] || continue
     kill -0 "$(basename "$f")" 2>/dev/null || rm -f "$f"
 done
@@ -33,7 +35,7 @@ for pid in $(/usr/bin/pgrep -x attache-tui); do
     cmd=$(/bin/ps -o command= -p "$pid")
     case "$cmd" in "$BIN" | "$BIN "*) ;; *) continue ;; esac
     found=1
-    if [ ! -e "$MARKS/$pid" ]; then
+    if [ ! -e "$MARKS/$pid" ] && [ ! -e "$OLD_MARKS/$pid" ]; then
         echo "pid $pid: started before restarting existed — quit it (Ctrl-] q) and start $BIN by hand, once"
         continue
     fi

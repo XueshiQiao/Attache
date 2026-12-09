@@ -4,7 +4,7 @@
 //! with HyperCapsLock or any launcher that can run a command).
 //!
 //! It goes to the TUI looked at last — each running one keeps
-//! `~/.cache/attache/summon/<pid>` and touches it whenever its terminal
+//! `~/.local/state/attache/summon/<pid>` and touches it whenever its terminal
 //! gains the focus — sends it SIGUSR2, and brings the terminal app it runs
 //! in to the front. The TUI opens its dashboard, or puts it away when it is
 //! already up in front of the person, so the same key opens and closes it.
@@ -35,7 +35,7 @@ extern "C" fn on_usr2(_: libc::c_int) {
 }
 
 fn dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache/attache/summon"))
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state/attache/summon"))
 }
 
 /// This process's marker; removed when the TUI quits, and before a restart

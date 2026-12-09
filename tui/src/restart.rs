@@ -30,7 +30,7 @@ extern "C" fn on_usr1(_: libc::c_int) {
     }
 }
 
-/// `~/.cache/attache/restartable/<pid>` exists while this process handles
+/// `~/.local/state/attache/restartable/<pid>` exists while this process handles
 /// SIGUSR1. A build from before restarting existed takes SIGUSR1's default
 /// action and simply dies, leaving its tab at a shell prompt — so
 /// `reload.sh` signals only a process that has this file.
@@ -43,7 +43,7 @@ impl Drop for Marker {
 }
 
 fn mark() -> Option<Marker> {
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".cache/attache/restartable");
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state/attache/restartable");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(std::process::id().to_string());
     std::fs::write(&path, b"").ok()?;

@@ -2,7 +2,8 @@
 //!
 //! What `attache-send`, the shell script it replaces, did, byte for byte,
 //! because the phone already reads it that way: each absolute path appended
-//! as a line to `~/.local/share/attache/outbox.queue` (the phone renames the
+//! as a line to `~/.local/state/attache/outbox.queue` (until 0.3.36 under
+//! `~/.local/share/attache`, which the phone also drains; the phone renames the
 //! file away and reads it, so an append never lands in a half-read queue),
 //! then the global option `@attache_push` set to `<epoch>-<pid>:<last path>`,
 //! then every session's current window renamed to its own name, which is
@@ -36,7 +37,9 @@ pub fn run(args: &[String]) -> i32 {
         };
         queued.push(text.to_owned());
     }
-    let dir = paths::share_dir();
+    // Under the state folder since 0.3.36 (issue #51); the phone drains the
+    // older queue too, so whatever was left there still arrives.
+    let dir = paths::state_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!("attache-cli send: {e}");
         return 1;
