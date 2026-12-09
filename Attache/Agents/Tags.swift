@@ -10,7 +10,7 @@ import Foundation
 /// when it is done.
 ///
 /// Two halves, neither authored here. Which tags exist (id, name, colour)
-/// is attache-cli's, in `~/.config/attache-tags.toml` on the host, so the
+/// is attache-cli's, in the `[[tag]]` tables of `~/.config/attache.toml` on the host, so the
 /// phone lists the same ones. Which window carries which is the window's own
 /// tmux option `@attache_tags`, a comma-separated list of ids, so it goes
 /// when the window goes and a plain `tmux show-options -w` agrees with the

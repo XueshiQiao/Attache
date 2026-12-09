@@ -8,6 +8,7 @@
 mod agents;
 mod agy_transcript;
 mod chat;
+mod config;
 mod claude_transcript;
 mod follow;
 mod fsutil;

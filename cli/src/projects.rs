@@ -2,8 +2,9 @@
 //! host so a window can be closed and made again with one click from either
 //! client.
 //!
-//! They live in `~/.config/attache-projects.toml`, a file the person can
-//! read, edit and keep in their dotfiles:
+//! They are the `[[project]]` tables of `~/.config/attache.toml`
+//! (`config.rs`), a file the person can read, edit and keep in their
+//! dotfiles:
 //!
 //! ```toml
 //! [[project]]
@@ -25,15 +26,14 @@
 //! this program's making.
 
 use crate::agents::{self, tidy_name, tmux_literal};
-use crate::fsutil::{safe_id, write_atomic, Lock};
+use crate::fsutil::safe_id;
 use crate::host::RealHost;
 use crate::input::decode;
-use crate::{paths, tmux};
+use crate::{config, paths, tmux};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
 
 const HEADER: &str = "[[project]]";
 /// The longest command kept, in characters.
@@ -290,7 +290,7 @@ pub fn list(text: &str) -> Vec<Project> {
     parse_blocks(&lines).iter().filter_map(Block::project).collect()
 }
 
-const PREAMBLE: &str = "# Attaché projects: a folder and the command to start in it.\n#\n# Yours to edit. Attaché rewrites only the lines it recognises, so comments\n# and anything else you put here survive.\n";
+use crate::config::PREAMBLE;
 
 /// The file with `ws` saved, and the project as it now is. With
 /// `existing`, the block that has that id is changed in place and keeps the
@@ -379,7 +379,7 @@ enum Commands {
 /// string that opened on an earlier line: text, whatever it looks like. A
 /// line of one that starts with `[` is not a table, and one that reads
 /// `commands = …` is not a key.
-fn in_strings(lines: &[&str]) -> Vec<bool> {
+pub(crate) fn in_strings(lines: &[&str]) -> Vec<bool> {
     let mut closing: Option<&'static str> = None;
     lines
         .iter()
@@ -404,7 +404,7 @@ fn in_strings(lines: &[&str]) -> Vec<bool> {
 }
 
 /// One past the last line that belongs to no table.
-fn top_level_end(lines: &[&str]) -> usize {
+pub(crate) fn top_level_end(lines: &[&str]) -> usize {
     let text = in_strings(lines);
     (0..lines.len())
         .find(|&i| !text[i] && lines[i].trim_start().starts_with('['))
@@ -555,99 +555,12 @@ fn run_commands(args: &[String]) -> Option<i32> {
     })
 }
 
-fn file() -> PathBuf {
-    let path = paths::home().join(".config/attache-projects.toml");
-    // A dotfiles setup keeps the real file elsewhere and a link here; a
-    // rename over the link would leave the dotfiles copy stale.
-    fs::canonicalize(&path).unwrap_or(path)
-}
-
-/// Where 0.3.9 and 0.3.10 kept these, when they were called workspaces.
-fn old_file() -> PathBuf {
-    paths::home().join(".config/attache-workspaces.toml")
-}
-
-/// That file's text as this one's: its `[[workspace]]` headers renamed.
-fn renamed(old: &str) -> String {
-    let lines: Vec<&str> = old.split('\n').collect();
-    let text = in_strings(&lines);
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            if !text[i] && bare(l) == "[[workspace]]" {
-                l.replacen("[[workspace]]", HEADER, 1)
-            } else {
-                (*l).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn read_file(path: &std::path::Path) -> Result<Option<String>, String> {
-    match fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "the projects file is not UTF-8 text".to_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read the projects file: {e}")),
-    }
-}
-
-/// The file, or the one from before the rename when this one was never
-/// written. Reading moves nothing; the first change writes the new file and
-/// takes the old one away (`update`).
 fn read() -> Result<String, String> {
-    if let Some(text) = read_file(&file())? {
-        return Ok(text);
-    }
-    Ok(read_file(&old_file())?.map(|old| renamed(&old)).unwrap_or_default())
+    config::read()
 }
 
-/// Reads the file, lets `change` make the new one, and writes it, all under
-/// the lock so two clients saving at once both land.
 fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Result<T, String> {
-    let lock = Lock::acquire(&paths::state_dir().join("projects.lock"), Duration::from_secs(2))
-        .map_err(|e| format!("cannot lock the projects file: {e}"))?;
-    if lock.is_none() {
-        return Err("another change to the projects file is still running".into());
-    }
-    // Decided before anything is written: the old file is taken away only
-    // when this very change was read from it. With both files there, the
-    // old one was never read, and deleting it would lose what it holds.
-    let new = file();
-    let old = old_file();
-    let moving = !new.exists() && old.exists();
-    let (text, value) = change(&read()?)?;
-    let failed = |e: std::io::Error| format!("cannot write the projects file: {e}");
-    if !moving {
-        write_atomic(&new, text.as_bytes()).map_err(failed)?;
-        return Ok(value);
-    }
-    // A link into a dotfiles folder: the new file goes beside the old one
-    // there, with a link to it here, so the dotfiles copy stays the real
-    // one. The old dotfiles file is left where it is; it is in someone's
-    // repository, and only the link here is this program's to remove.
-    let linked = fs::symlink_metadata(&old).is_ok_and(|m| m.file_type().is_symlink());
-    let real = fs::canonicalize(&old).ok().filter(|_| linked).map(|t| t.with_file_name("attache-projects.toml"));
-    let written = match &real {
-        Some(real) if !real.exists() => {
-            write_atomic(real, text.as_bytes()).map_err(failed)?;
-            if std::os::unix::fs::symlink(real, &new).is_err() {
-                write_atomic(&new, text.as_bytes()).map_err(failed)?;
-            }
-            real.clone()
-        }
-        _ => {
-            write_atomic(&new, text.as_bytes()).map_err(failed)?;
-            new.clone()
-        }
-    };
-    // A file the person made private stays private.
-    if let Ok(meta) = fs::metadata(&old) {
-        let _ = fs::set_permissions(&written, meta.permissions());
-    }
-    let _ = fs::remove_file(&old);
-    Ok(value)
+    config::update(change)
 }
 
 /// `~` and `~/…` are the home folder of whoever runs this, so one file can
@@ -976,7 +889,7 @@ mod tests {
     #[test]
     fn the_first_one_makes_the_file() {
         let (out, _) = save("", None, &ws("11112222", "T", "/tmp", "")).unwrap();
-        assert!(out.starts_with("# Attaché projects"));
+        assert!(out.starts_with(PREAMBLE));
         assert_eq!(list(&out), vec![ws("11112222", "T", "/tmp", "")]);
     }
 
@@ -1077,7 +990,6 @@ mod tests {
             set_commands(stringy, &["x".to_owned()]).unwrap(),
             stringy.replace("\n\n[[project]]", "\n\ncommands = [\"x\"]\n\n[[project]]")
         );
-        assert_eq!(renamed("a = \"\"\"\n[[workspace]]\n\"\"\"\n[[workspace]]\n"), "a = \"\"\"\n[[workspace]]\n\"\"\"\n[[project]]\n");
         // Not written yet: what the saved projects run. Written: as written.
         assert_eq!(commands(HAND), ["cyolo"]);
         assert!(commands(&format!("commands = []\n{HAND}")).is_empty());
@@ -1112,14 +1024,6 @@ mod tests {
     fn commands_are_tidied_one_a_line() {
         assert_eq!(tidy_commands(" cyolo \n\ngemini\ncyolo\n").unwrap(), ["cyolo", "gemini"]);
         assert!(tidy_commands("a\tb").is_err());
-    }
-
-    #[test]
-    fn the_file_from_before_the_rename_reads_as_projects() {
-        let old = "# note\n[[workspace]]\nid = \"abcd1234\"\npath = \"/a\"\n\n  [[workspace]]  # two\npath = \"/b\"\n";
-        let new = renamed(old);
-        assert_eq!(new, "# note\n[[project]]\nid = \"abcd1234\"\npath = \"/a\"\n\n  [[project]]  # two\npath = \"/b\"\n");
-        assert_eq!(list(&new).len(), 2);
     }
 
     #[test]

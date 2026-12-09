@@ -91,7 +91,7 @@ impl Server {
     }
 
     fn file(&self) -> String {
-        fs::read_to_string(self.home.path().join(".config/attache-projects.toml")).unwrap()
+        fs::read_to_string(self.home.path().join(".config/attache.toml")).unwrap()
     }
 
     fn session(&self) -> String {
@@ -131,7 +131,7 @@ fn a_project_is_saved_listed_edited_and_removed() {
 
     // What the person adds by hand stays through an edit.
     let by_hand = s.file().replace("command = \"cyolo\"", "command = \"cyolo\"  # my alias\ncolour = \"red\"");
-    fs::write(s.home.path().join(".config/attache-projects.toml"), &by_hand).unwrap();
+    fs::write(s.home.path().join(".config/attache.toml"), &by_hand).unwrap();
     let e = s.json(&["project", "save", "--id", ida, "--name", &b64("Paw"), "--path", &b64("~/code"), "--command", &b64("claude -c")]);
     assert_eq!(e["id"], ida);
     assert_eq!(s.file(), by_hand.replace("\"Paste Paw\"", "\"Paw\"").replace("\"cyolo\"", "\"claude -c\""));
@@ -152,10 +152,10 @@ fn a_project_is_saved_listed_edited_and_removed() {
 fn a_link_to_a_dotfiles_copy_stays_a_link() {
     let Some(tmux) = tmux_bin() else { return };
     let s = Server::start(tmux, "link");
-    let real = s.home.path().join("dotfiles/projects.toml");
+    let real = s.home.path().join("dotfiles/attache.toml");
     fs::create_dir_all(real.parent().unwrap()).unwrap();
     fs::write(&real, "").unwrap();
-    let link = s.home.path().join(".config/attache-projects.toml");
+    let link = s.home.path().join(".config/attache.toml");
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
     assert_eq!(s.save("A", "/tmp", "")["saved"], true);
@@ -252,7 +252,7 @@ fn the_commands_list_is_set_and_read_and_comes_with_the_projects() {
     assert_eq!(last["commands"], set["commands"]);
     // Written over several lines by hand: said, so a client does not offer
     // to edit what it would be refused for.
-    let path = s.home.path().join(".config/attache-projects.toml");
+    let path = s.home.path().join(".config/attache.toml");
     let by_hand = s.file().replace("commands = [\"cyolo\", \"gemini\", \"claude --model 'x y'\"]", "commands = [\n  \"cyolo\",\n]");
     fs::write(&path, &by_hand).unwrap();
     let all = String::from_utf8_lossy(&s.cli(&["projects"]).stdout).into_owned();
@@ -266,33 +266,36 @@ fn the_commands_list_is_set_and_read_and_comes_with_the_projects() {
 }
 
 #[test]
-fn the_file_from_before_the_rename_is_read_and_then_moved() {
+fn an_older_file_is_moved_into_the_one_file_once() {
     let Some(tmux) = tmux_bin() else { return };
     let s = Server::start(tmux, "rename");
     let config = s.home.path().join(".config");
     fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("attache.toml"), "font_size = 13\n").unwrap();
     let old = config.join("attache-workspaces.toml");
-    fs::write(&old, "# mine\n[[workspace]]\nid = \"abcd1234\"\nname = \"Old\"\npath = \"/tmp\"\ncommand = \"cyolo\"\n").unwrap();
-    // Reading shows it and moves nothing.
+    let old_text = "# mine\ncommands = [\"cyolo\"]\n[[workspace]]\nid = \"abcd1234\"\nname = \"Old\"\npath = \"/tmp\"\ncommand = \"cyolo\"\n";
+    fs::write(&old, old_text).unwrap();
+    // The first read moves it in and takes it away.
     assert_eq!(s.list()[0]["name"], "Old");
-    assert!(old.exists() && !config.join("attache-projects.toml").exists());
-    // The first change writes the new file, with the old one's contents, and
-    // the old one goes.
-    assert_eq!(s.save("New", "/tmp", "")["saved"], true);
     assert!(!old.exists());
-    assert!(s.file().starts_with("# mine\n[[project]]\nid = \"abcd1234\"\nname = \"Old\""));
+    assert!(s.file().starts_with("font_size = 13\n"));
+    assert!(s.file().contains("\n[[project]]\nid = \"abcd1234\"\nname = \"Old\""));
+    assert_eq!(s.json(&["project", "commands"])["commands"], serde_json::json!(["cyolo"]));
+    assert_eq!(s.save("New", "/tmp", "")["saved"], true);
     assert_eq!(s.list().len(), 2);
 
-    // An old file that turns up beside the new one was never read, so it
-    // is not this program's to delete.
+    // The same file put back (a dotfiles tool restoring its link) is taken
+    // away without being added twice; a different one is added.
+    fs::write(&old, old_text).unwrap();
+    assert_eq!(s.list().len(), 2);
+    assert!(!old.exists());
     fs::write(&old, "[[workspace]]\npath = \"/kept\"\n").unwrap();
-    assert_eq!(s.save("Third", "/tmp", "")["saved"], true);
-    assert!(old.exists());
     assert_eq!(s.list().len(), 3);
+    assert!(!old.exists());
 }
 
 #[test]
-fn an_old_file_linked_into_dotfiles_moves_inside_the_dotfiles() {
+fn an_older_file_linked_into_dotfiles_leaves_the_dotfiles_copy_alone() {
     use std::os::unix::fs::PermissionsExt;
     let Some(tmux) = tmux_bin() else { return };
     let s = Server::start(tmux, "relink");
@@ -300,23 +303,18 @@ fn an_old_file_linked_into_dotfiles_moves_inside_the_dotfiles() {
     let dotfiles = s.home.path().join("dotfiles");
     fs::create_dir_all(&config).unwrap();
     fs::create_dir_all(&dotfiles).unwrap();
-    let real_old = dotfiles.join("attache-workspaces.toml");
-    fs::write(&real_old, "[[workspace]]\nid = \"abcd1234\"\npath = \"/tmp\"\n").unwrap();
+    let real_old = dotfiles.join("attache-projects.toml");
+    fs::write(&real_old, "[[project]]\nid = \"abcd1234\"\npath = \"/tmp\"\n").unwrap();
     fs::set_permissions(&real_old, fs::Permissions::from_mode(0o600)).unwrap();
-    std::os::unix::fs::symlink(&real_old, config.join("attache-workspaces.toml")).unwrap();
+    std::os::unix::fs::symlink(&real_old, config.join("attache-projects.toml")).unwrap();
 
     assert_eq!(s.save("New", "/tmp", "")["saved"], true);
-    // The new file is in the dotfiles folder, private as the old one was,
-    // with a link to it where the program looks.
-    let real_new = dotfiles.join("attache-projects.toml");
-    assert!(fs::read_to_string(&real_new).unwrap().contains("name = \"New\""));
-    assert_eq!(fs::metadata(&real_new).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(fs::symlink_metadata(config.join("attache-projects.toml")).unwrap().file_type().is_symlink());
+    let merged = config.join("attache.toml");
+    assert!(fs::read_to_string(&merged).unwrap().contains("id = \"abcd1234\""));
+    // Private as the file it took in.
+    assert_eq!(fs::metadata(&merged).unwrap().permissions().mode() & 0o777, 0o600);
     // The link is gone; the file in the person's repository is untouched.
-    assert!(fs::symlink_metadata(config.join("attache-workspaces.toml")).is_err());
+    assert!(fs::symlink_metadata(config.join("attache-projects.toml")).is_err());
     assert!(real_old.exists());
     assert_eq!(s.list().len(), 2);
-    // And the next change goes through the link.
-    assert_eq!(s.save("Again", "/tmp", "")["saved"], true);
-    assert!(fs::read_to_string(&real_new).unwrap().contains("name = \"Again\""));
 }

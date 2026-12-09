@@ -16,8 +16,12 @@ whoever fills the file in, and the second half of this document is how.
 
 ## The file
 
-`~/.config/attache-icons.toml`, on the machine where the folders are — for a
-remote host, on that host. The Mac app, the TUI and the phone all read it
+The `[[icon]]` tables of `~/.config/attache.toml`, on the machine where the
+folders are — for a remote host, on that host. The same file holds
+Attaché's other settings: add `[[icon]]` tables and leave everything else
+in it as it is. (Before attache-cli 0.3.35 icons had a file of their own,
+`~/.config/attache-icons.toml`; attache-cli moves one it finds into
+`attache.toml`.) The Mac app, the TUI and the phone all read it
 through `attache-cli icons`, so every client shows the same pictures.
 
 ```toml
@@ -169,9 +173,9 @@ try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWith
 A prompt that works:
 
 > Read `docs/project-icons.md` in the Attache repository. For every project
-> in `~/.config/attache-projects.toml` (and any folder I name), find the
+> in the `[[project]]` tables of `~/.config/attache.toml` (and any folder I name), find the
 > project's own app icon, convert it to a 256 px PNG in
 > `~/.config/attache-icons/`, and add an `[[icon]]` entry to
-> `~/.config/attache-icons.toml`. For a project with no icon, make one with
+> the `[[icon]]` tables of `~/.config/attache.toml`, leaving the rest of that file as it is. For a project with no icon, make one with
 > the script in the document. Show me the pictures before you finish, then
 > run `~/.local/bin/attache-cli icons` and make sure no line has a `why`.

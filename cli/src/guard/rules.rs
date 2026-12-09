@@ -1,7 +1,7 @@
 //! The rules: what the guard looks for, and what it does with each find.
 //!
 //! They live in `~/.config/attache-guard.toml`, one file per host, beside
-//! `attache-projects.toml` and for the same reason: an agent runs on that
+//! `attache.toml` and for the same reason: an agent runs on that
 //! host, so the guard runs there, and both clients and a person at the
 //! keyboard must read the same rules. The file is read on every run, so an
 //! edit applies to the next row an agent stores, with no agent restarted.

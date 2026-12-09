@@ -388,25 +388,37 @@ state folder: every watch's start and end with where it came from, and
 every call to the desktop listener with each provider's answer, errors word for
 word.
 
-Projects are the person's own and live with their settings, not here:
-`~/.config/attache-projects.toml`, one `[[project]]` block each (`id`,
-`name`, `path`, `command`), and above them `commands = ["cyolo", …]`. A
-file from 0.3.9/0.3.10, `attache-workspaces.toml` with `[[workspace]]`
-blocks, is read as it is and moved to the new name by the first change
-(beside its target, behind a new link, when it was a link into a dotfiles
-folder; left alone when a new file is already there). It is theirs to edit by hand: this program
+Everything the person writes is in one file per machine,
+`~/.config/attache.toml` (0.3.35, issue #51), beside the Mac app's and the
+TUI's settings; every program that writes it takes the lock
+`config.lock` in the state folder and changes only its own lines. Until
+0.3.34 tags, projects and icons had files of their own
+(`attache-tags.toml`, `attache-projects.toml`, `attache-icons.toml`, and
+from 0.3.9/0.3.10 `attache-workspaces.toml` with `[[workspace]]` blocks).
+The first read moves each one in, once: its tables at the end of the file
+under a `# ---- moved here from … ----` line, its top-level keys (the
+projects' `commands`) above the file's first table, a key the file already
+has kept as a comment. The older file is then removed — only the link,
+when it was a link into a dotfiles folder — and its digest is kept under
+`config-moved/` in the state folder, so the same file put back is removed
+without being added twice. The merged file is made at least as private as
+the most private file it took in.
+
+Projects are the person's own and live with their settings, not here: one
+`[[project]]` block each (`id`, `name`, `path`, `command`), and above the
+first table `commands = ["cyolo", …]`. It is theirs to edit by hand: this program
 rewrites only the values of those four keys in the block it is changing,
 writes through a link to the file it points at, and a block written
 without an `id` works as it is.
 
-Window tags too: `~/.config/attache-tags.toml`, one `[[tag]]` block each
+Window tags too: one `[[tag]]` block each
 (`id`, `name`, `color`), rewritten the same way — only those three keys'
 values in the block being changed, through a link to the file it points
 at. A block written without an `id` works under one worked out from its
 name.
 
 Project icons are the person's as well, and this program only reads
-them: `~/.config/attache-icons.toml`, one `[[icon]]` block each (`folder`,
+them: one `[[icon]]` block each (`folder`,
 then `image`, `emoji` or `letters`, and `colour`), written by hand or by an
 agent following `docs/project-icons.md`.
 

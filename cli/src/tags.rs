@@ -4,11 +4,11 @@
 //!
 //! Two halves, kept in two places on purpose:
 //!
-//! - **Which tags there are** — each one's id, name and colour — lives in
-//!   `~/.config/attache-tags.toml`, a file the person can read, edit and keep
-//!   in their dotfiles, written the way `projects.rs` writes its file: only
-//!   the lines this program knows are changed, every comment and unknown key
-//!   stays byte for byte.
+//! - **Which tags there are** — each one's id, name and colour — is the
+//!   `[[tag]]` tables of `~/.config/attache.toml` (`config.rs`), a file the
+//!   person can read, edit and keep in their dotfiles, written the way
+//!   `projects.rs` writes its tables: only the lines this program knows are
+//!   changed, every comment and unknown key stays byte for byte.
 //!
 //!   ```toml
 //!   [[tag]]
@@ -29,14 +29,11 @@
 //! it hears that the list changed instead of asking again on a timer.
 
 use crate::agents::tidy_name;
-use crate::fsutil::{safe_id, write_atomic, Lock};
+use crate::fsutil::safe_id;
 use crate::input::decode;
 use crate::projects::{encode_string, new_id, parse_blocks_of, Block};
-use crate::{paths, tmux};
+use crate::{config, tmux};
 use serde_json::{json, Value};
-use std::fs;
-use std::path::PathBuf;
-use std::time::Duration;
 
 const HEADER: &str = "[[tag]]";
 const KNOWN: [&str; 3] = ["id", "name", "color"];
@@ -114,7 +111,7 @@ pub fn list(text: &str) -> Vec<Tag> {
     out
 }
 
-const PREAMBLE: &str = "# Attaché window tags: a name and a colour each.\n#\n# Yours to edit. Attaché rewrites only the lines it recognises, so comments\n# and anything else you put here survive. A window keeps the ids of its\n# tags in its tmux option @attache_tags.\n";
+use crate::config::PREAMBLE;
 
 /// The file with `tag` saved, and the tag as it now is; `Err` with the
 /// reason when it cannot be. With `existing`, the block that has that id
@@ -198,32 +195,12 @@ pub fn without(value: &str, id: &str) -> Option<String> {
     Some(ids.into_iter().filter(|s| *s != id).collect::<Vec<_>>().join(","))
 }
 
-fn file() -> PathBuf {
-    let path = paths::home().join(".config/attache-tags.toml");
-    // A dotfiles setup keeps the real file elsewhere and a link here; a
-    // rename over the link would leave the dotfiles copy stale.
-    fs::canonicalize(&path).unwrap_or(path)
-}
-
 fn read() -> Result<String, String> {
-    match fs::read(file()) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "the tags file is not UTF-8 text".to_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("cannot read the tags file: {e}")),
-    }
+    config::read()
 }
 
-/// Reads the file, lets `change` make the new one, and writes it, all under
-/// the lock so two clients saving at once both land.
 fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Result<T, String> {
-    let lock = Lock::acquire(&paths::state_dir().join("tags.lock"), Duration::from_secs(2))
-        .map_err(|e| format!("cannot lock the tags file: {e}"))?;
-    if lock.is_none() {
-        return Err("another change to the tags file is still running".into());
-    }
-    let (text, value) = change(&read()?)?;
-    write_atomic(&file(), text.as_bytes()).map_err(|e| format!("cannot write the tags file: {e}"))?;
-    Ok(value)
+    config::update(change)
 }
 
 /// Tells subscribed clients the list changed. A host with no tmux server

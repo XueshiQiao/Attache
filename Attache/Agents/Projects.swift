@@ -9,7 +9,7 @@ import Foundation
 /// be closed and made again with one click.
 ///
 /// They are attache-cli's, like everything else in this folder: the file
-/// (`~/.config/attache-projects.toml` on the host), the reading and writing
+/// (the `[[project]]` tables of `~/.config/attache.toml` on the host), the reading and writing
 /// of it, and the opening. That is what lets the phone show the same list,
 /// and what keeps the folder and the command — the person's own free text —
 /// off every command line this app builds: a project is named here by its

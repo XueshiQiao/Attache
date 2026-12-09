@@ -1,8 +1,9 @@
 //! Project icons: the picture a client draws beside a window, chosen by the
 //! person for a folder and everything under it.
 //!
-//! They live in `~/.config/attache-icons.toml`, a file the person (or an
-//! agent they ask) writes by hand — this program only reads it:
+//! They are the `[[icon]]` tables of `~/.config/attache.toml` (`config.rs`),
+//! written by the person (or an agent they ask) by hand — this program only
+//! reads them:
 //!
 //! ```toml
 //! [[icon]]
@@ -25,7 +26,7 @@
 //! `docs/project-icons.md` tells them how. A folder with no entry gets the
 //! letters a client works out from its name.
 
-use crate::paths;
+use crate::{config, paths};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -37,10 +38,6 @@ const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// (a screenshot, an uncompressed master) and would be carried to every
 /// client on every read.
 const IMAGE_MAX_BYTES: u64 = 1 << 20;
-
-pub fn file() -> PathBuf {
-    paths::home().join(".config/attache-icons.toml")
-}
 
 /// One `[[icon]]`, checked. `why` is set when the entry cannot be used, and
 /// then no kind is: a client skips it, the person reading the list sees why.
@@ -174,9 +171,8 @@ impl Icon {
 /// that cannot open this host's files.
 pub fn run(args: &[String]) -> i32 {
     let with_data = args.iter().any(|a| a == "--data");
-    let text = match fs::read_to_string(file()) {
+    let text = match config::read() {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             eprintln!("attache-cli icons: {e}");
             return 1;
@@ -191,7 +187,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Err(why) => {
-            eprintln!("attache-cli icons: {} is not valid TOML: {why}", file().display());
+            eprintln!("attache-cli icons: {} is not valid TOML: {why}", config::file().display());
             1
         }
     }

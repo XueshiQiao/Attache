@@ -64,7 +64,7 @@ exactly the same path a menu click does.
 - **Rail & workflow.** Drag rows to reorder or move windows across sessions,
   double-click to rename, hide rows without killing (`N hidden · show`), save
   reusable projects, attach coloured window tags, assign custom project icons
-  (`~/.config/attache-icons.toml`), and monitor AI subscription usage directly
+  (`[[icon]]` in `~/.config/attache.toml`), and monitor AI subscription usage directly
   in the rail with no separate desktop app required.
 - **Keyboard shortcuts.** Press `Ctrl-]` followed by `n`/`p` (next/prev
   window), `1`–`9` (window in session), `s`/`S` (next/prev session), `c` (new
@@ -165,7 +165,7 @@ MIT — see [LICENSE](LICENSE).
 - **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-cli input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
 - **多主机 SSH 管理。** 在 `~/.config/attache-tui.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `cli/dist/` 后还会自动将 `attache-cli` 部署到远端主机。
 - **右侧工具栏。** 在当前窗口所在仓库打开 **Git**（默认 `lazygit`，可通过 `git_tool_command` 替换），或通过 `gh` 查看 **PRs** 与 **Issues**（仅在打开、切换筛选或手动刷新时请求，绝不定时轮询）。
-- **左栏与工作流。** 拖拽排序或跨会话移动窗口、双击改名、隐藏窗口但不杀进程（从 `N hidden · show` 恢复）、保存常用项目、给窗口打彩色标签、设置项目图标（`~/.config/attache-icons.toml`），并内置 AI 订阅用量监控，无需再依赖单独的桌面 App。
+- **左栏与工作流。** 拖拽排序或跨会话移动窗口、双击改名、隐藏窗口但不杀进程（从 `N hidden · show` 恢复）、保存常用项目、给窗口打彩色标签、设置项目图标（`~/.config/attache.toml` 里的 `[[icon]]`），并内置 AI 订阅用量监控，无需再依赖单独的桌面 App。
 - **快捷键。** 按 `Ctrl-]` 后接 `n`/`p`（上/下个窗口）、`1`–`9`（当前会话窗口）、`s`/`S`（上/下个会话）、`c`（新窗口）、`r`/`h`/`x`（改名/隐藏/杀掉）、`t`（切换对话/终端）、`g`（Git）、`P`/`i`（PRs/Issues）、`Tab`（切换焦点）、`b`（收起/展开左栏）、`q`（退出 `attache-tui`）。完整快捷键见 [tui/README.md](tui/README.md)。
 - **浏览器访问。** [attache-web](web/README.md) 可通过仅监听本机回环地址且带令牌校验的 WebSocket，把同一个 `attache-tui` 直接放进浏览器标签页，配合 `ssh -L` 即可远程使用。
 - **纯文本配置。** TUI 设置保存在 `~/.config/attache-tui.toml`；各主机上的项目、标签、图标与隐私规则分别保存在 `~/.config/attache-{projects,tags,icons,guard}.toml`。
