@@ -385,6 +385,23 @@ paused, not restarted. Run after touching `tui/src/sidebar.rs`:
 (cd tui && cargo build --release) && Tools/TuiToolsCheck/run.sh
 ```
 
+**The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
+runs the TUI in a shell that stays when it has gone, as a terminal tab
+does, against a `-L` server with a scratch HOME, and sends it SIGTERM and
+then SIGHUP. It holds that the TUI quits the way Ctrl-] q does (exit 0,
+not 128 + the signal) and that no child is left — above all no control
+client, since a server keeps running, socket and all, while one is
+attached (issue #56). The TUI must not be exec'd by the pane: a pane that
+closes hangs up the TUI's process group, and that SIGHUP ends the children
+whatever the TUI did. Mutation, measured 2026-12-09: without `ending.rs`
+it exits 143 and 129 every run and leaves the control client in about one
+SIGTERM in three. Run after touching `tui/src/ending.rs` or the way out of
+`run` in `main.rs`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiSignalCheck/run.sh
+```
+
 **The TUI's remote hosts have one, and it runs the TUI over real ssh.**
 `Tools/TuiRemoteCheck/run.sh` starts a loopback sshd with its own keys, a
 scratch ssh config named by the `[[host]]` blocks, a scratch HOME for the TUI

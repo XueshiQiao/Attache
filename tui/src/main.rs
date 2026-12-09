@@ -15,6 +15,7 @@ mod control;
 mod dashboard;
 mod desktop;
 mod embed;
+mod ending;
 mod github;
 mod host;
 mod hosts;
@@ -80,6 +81,9 @@ pub enum AppEvent {
     Image(String, Result<(image::RgbaImage, Vec<u8>), String>),
     /// SIGUSR1: quit tidily and exec the binary again (`restart.rs`).
     Restart,
+    /// SIGTERM or SIGHUP: quit the way Ctrl-] q does, so every child is
+    /// ended by its handle (`ending.rs`).
+    Ended,
     /// SIGUSR2, from `attache-tui --dashboard`: show the dashboard, or put
     /// it away when it is up in front of the person (`summon.rs`).
     Summon,
@@ -724,6 +728,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     // process on a restart.
     let _restartable = restart::install(tx.clone());
     let _summonable = summon::install(tx.clone());
+    ending::install(tx.clone());
     let input_tx = tx.clone();
     // Until when (ms since the epoch) a colour reply is expected: set by the
     // main thread when it asks, on focus gained.
@@ -1199,6 +1204,7 @@ impl App {
                 self.restart = true;
                 self.quit = Some(String::new());
             }
+            AppEvent::Ended => self.quit = Some(String::new()),
             AppEvent::Summon => {
                 if !self.dash.open || self.refresher.focused() {
                     self.toggle_dashboard();
