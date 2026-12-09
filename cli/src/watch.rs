@@ -679,7 +679,11 @@ impl<'a> Watch<'a> {
             self.last_agents = Some(text);
         }
         if let Some(r) = self.recorder.as_mut() {
-            r.observe(&self.host.panes(), &agents);
+            if let Some(wait) = r.observe(&self.host.panes(), &agents) {
+                // A restore waiting for resurrect's rebuild: the panes are
+                // read again then, whether or not anything is heard.
+                self.panes_due.ask(now, wait, Duration::ZERO);
+            }
             if saves_now {
                 r.saves_changed(&agents);
             }

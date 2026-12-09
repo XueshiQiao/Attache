@@ -28,7 +28,7 @@ local_() { "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
 # The attache-cli the TUI installs, run the way it is: on "this machine"'s
 # server, in the scratch HOME, with none of this shell's agent variables.
 CLI="$ROOT/cli/dist/darwin-$(uname -m)/attache-cli"
-cli_() { env -i HOME="$RUN/home" PATH=/usr/bin:/bin ATTACHE_TMUX_SOCKET="$LOCAL" "$CLI" "$@"; }
+cli_() { env -i HOME="$RUN/home" PATH="$(dirname "$TMUX_BIN"):/usr/bin:/bin" ATTACHE_TMUX_SOCKET="$LOCAL" "$CLI" "$@"; }
 driver() { "$TMUX_BIN" -u -L "$DRIVER" -f /dev/null "$@"; }
 # The TUI under test by the pid it wrote itself — never by its command
 # line: the person's own attache-tui is the same binary.

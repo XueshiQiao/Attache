@@ -938,7 +938,20 @@ pub struct Recorder {
     seen: String,
     /// The newest save the polling loop has dealt with.
     newest: Option<String>,
+    /// While a restore waits for resurrect's rebuild: the panes seen, and
+    /// since when they have been the same.
+    rebuild: Option<(String, std::time::Instant)>,
 }
+
+/// How long the pane list has to stay the same before a restore trusts
+/// that resurrect has finished rebuilding.
+const REBUILD_QUIET: Duration = Duration::from_secs(5);
+/// A server older than this restores with the panes it has, even with
+/// fewer than its save had lines: a line resurrect could not rebuild must
+/// not hold the restore back for ever.
+/// Short, since a window closed right after the restart (before any watch
+/// looked) also leaves fewer panes than lines, and waits this long.
+const REBUILD_LONGEST: u64 = 30;
 
 impl Recorder {
     /// Where resurrect saves, found once.
@@ -948,26 +961,35 @@ impl Recorder {
 
     /// After each read of the pane list: restores first if tmux restarted,
     /// else brings the cards up to date.
-    pub fn observe(&mut self, panes: &[Pane], agents: &[Agent]) {
+    ///
+    /// Returns when to look again, when a restore is waiting for the
+    /// rebuild to finish.
+    pub fn observe(&mut self, panes: &[Pane], agents: &[Agent]) -> Option<Duration> {
         if panes.is_empty() {
-            return;
+            return None;
         }
         let folder = self.folder();
         let seen = signature(panes, agents);
         if seen == self.seen {
-            return;
+            return None;
         }
         self.seen = seen;
-        let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else { return };
+        let Ok(Some(_lock)) = Lock::acquire(&lock_path(), Duration::from_secs(2)) else { return None };
         let mut doc = Doc::load();
         let now = agents::now();
         let server = panes[0].server.clone();
         if needs_restore(&doc, &panes[0]) {
+            if let Some(wait) = self.rebuilding(panes, &folder, now) {
+                // Looked at again even if nothing about the panes changes.
+                self.seen.clear();
+                return Some(wait);
+            }
+            self.rebuild = None;
             // The tags and titles just put back reach the cards with the
             // next read of the panes, which `names.changed` asks for.
             apply(&mut doc, panes, &folder, now);
             let _ = doc.save();
-            return;
+            return None;
         }
         if doc.restored() != Some(server.as_str()) && doc.cards.iter().all(|c| s(c, "server") == server) {
             doc.root.insert("restored".into(), json!(server));
@@ -977,6 +999,35 @@ impl Recorder {
         if doc != had {
             let _ = doc.save();
         }
+        None
+    }
+
+    /// Whether resurrect still looks to be rebuilding, and how long to
+    /// wait if so. A watch that runs through the restart (the phone's, or
+    /// a TUI opened early) sees the new server one window at a time;
+    /// restoring on its first look paired the cards with the few panes
+    /// there were and marked every other card orphaned, its tags with it
+    /// (found 2026-12-09, before restarting the owner's tmux). So: the
+    /// same panes for `REBUILD_QUIET`, and as many panes as the save has
+    /// lines, unless the server is older than `REBUILD_LONGEST`.
+    fn rebuilding(&mut self, panes: &[Pane], folder: &Path, now: u64) -> Option<Duration> {
+        let ids: String = panes.iter().map(|p| format!("{} ", p.id)).collect();
+        let at = std::time::Instant::now();
+        if self.rebuild.as_ref().is_none_or(|(seen, _)| *seen != ids) {
+            self.rebuild = Some((ids, at));
+        }
+        let quiet = at.duration_since(self.rebuild.as_ref().map_or(at, |r| r.1));
+        if quiet < REBUILD_QUIET {
+            return Some(REBUILD_QUIET - quiet);
+        }
+        let start: u64 = panes[0].server.split('-').next().and_then(|t| t.parse().ok()).unwrap_or(0);
+        if now.saturating_sub(start) >= REBUILD_LONGEST {
+            return None;
+        }
+        let lines = save_before(&saves(folder), start)
+            .map(|(name, _)| parse_save(&fs::read_to_string(folder.join(name)).unwrap_or_default()).len())
+            .unwrap_or(0);
+        (panes.len() < lines).then_some(REBUILD_QUIET)
     }
 
     /// resurrect's folder changed and has been quiet since: the newest save

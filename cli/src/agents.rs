@@ -753,7 +753,9 @@ fn run_watch(host: &dyn Host, only: Option<&str>) -> i32 {
         if let Some(r) = recorder.as_mut() {
             if recorded.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
                 recorded = Some(std::time::Instant::now());
-                r.observe(&host.panes(), &agents);
+                // Polled every 10 s anyway: a restore waiting for the
+                // rebuild is looked at again then.
+                let _ = r.observe(&host.panes(), &agents);
             }
             r.poll_saves(&agents);
         }

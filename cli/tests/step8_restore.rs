@@ -24,6 +24,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn tmux_bin() -> Option<PathBuf> {
+    // TMUX_BIN runs the test on another tmux (a newer one beside the
+    // server in use, before switching to it).
+    if let Some(p) = std::env::var_os("TMUX_BIN") {
+        return Some(PathBuf::from(p));
+    }
     ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
         .iter()
         .map(PathBuf::from)
@@ -206,7 +211,7 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
             static SIGNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _one = SIGNING.lock().unwrap_or_else(|e| e.into_inner());
             let out = Command::new("codesign").args(["-s", "-", "-f"]).arg(bin.join(name)).output().unwrap();
-            assert!(out.status.success());
+            assert!(out.status.success(), "codesign: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
     let agent = home.join("agent.sh");
@@ -387,8 +392,11 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
         v["panes"].as_array().unwrap().iter().find(|r| r["window"] == w.as_str()).map(|r| r["tags"].clone()).unwrap_or(serde_json::json!([]))
     };
     {
+        // Dev:1 was closed before the watch looked, so the server has
+        // fewer panes than the save has lines: the restore waits until the
+        // server is 30 s old, in case resurrect is still rebuilding.
         let _w = b.watch();
-        wait_for("the cards to move to the new panes", 15, || tags_of(&b, "Dev:0") == serde_json::json!(["t1"]));
+        wait_for("the cards to move to the new panes", 45, || tags_of(&b, "Dev:0") == serde_json::json!(["t1"]));
     }
     assert_eq!(tags_of(&b, "Dev:1"), serde_json::json!(["t4"]), "the window that moved up keeps its tags");
     assert_eq!(tags_of(&b, "Ops:0"), serde_json::json!(["t9"]));
@@ -493,4 +501,86 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     assert_eq!(again["last_restore"]["at"], status["last_restore"]["at"]);
     drop(a);
     drop(b);
+}
+
+/// A watch that runs through the restart — the phone's, or a TUI opened
+/// while tmux-resurrect is still rebuilding — sees the new server one
+/// window at a time. Restoring on its first look paired the cards with
+/// the few panes there were and marked the rest orphaned, so their tags
+/// were gone (found before restarting the owner's tmux, 2026-12-09). It
+/// waits for the rebuild: the pane list quiet, and as many panes as the
+/// save has lines.
+#[test]
+fn a_watch_running_through_the_rebuild_waits_for_it() {
+    let Some(tmux) = tmux_bin() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let home = fs::canonicalize(tmp.path()).unwrap();
+    fs::create_dir_all(home.join("bin")).unwrap();
+    let saves = home.join(".tmux/resurrect");
+    fs::create_dir_all(&saves).unwrap();
+    let d = |n: &str| {
+        let p = home.join("w").join(n);
+        fs::create_dir_all(&p).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let names = ["one", "two", "three", "four", "five", "six"];
+    let socket = format!("attache-restore-live-{}", std::process::id());
+
+    let a = Server::new(&tmux, &socket, &home);
+    for (i, n) in names.iter().enumerate() {
+        if i == 0 {
+            a.t(&["new-session", "-d", "-s", "Dev", "-x", "160", "-y", "40", "-c", &d(n), "sh"]);
+        } else {
+            a.t(&["new-window", "-d", "-t", &format!("Dev:{i}"), "-c", &d(n), "sh"]);
+        }
+    }
+    let win = |s: &Server, i: usize| s.t(&["display-message", "-p", "-t", &format!("Dev:{i}"), "#{window_id}"]);
+    for i in 0..names.len() {
+        assert_eq!(a.cli(&["tag", "window", &win(&a, i), &format!("t{i}")])["set"], true);
+    }
+    let watch = a.watch();
+    let cards_file = home.join(".local/state/attache/restore/cards.json");
+    wait_for("a card per pane", 10, || {
+        fs::read_to_string(&cards_file).unwrap_or_default().matches("\"socket\"").count() == names.len()
+    });
+    // A save written before the watch watches resurrect's folder is not
+    // heard of; the watch is up once its first look has written the cards.
+    std::thread::sleep(Duration::from_secs(2));
+
+    // resurrect's save, written before the restart.
+    let fmt = "pane\t#{session_name}\t#{window_index}\t#{window_active}\t:#{window_flags}\t#{pane_index}\t#{pane_title}\t:#{pane_current_path}\t#{pane_active}\t#{pane_current_command}\t:sh";
+    let text = a.t(&["list-panes", "-a", "-F", fmt]) + "\n";
+    let name = format!("tmux_resurrect_{}.txt", stamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - 120));
+    fs::write(saves.join(".writing"), &text).unwrap();
+    fs::rename(saves.join(".writing"), saves.join(&name)).unwrap();
+    let snapshot = home.join(".local/state/attache/restore/saves").join(format!("{name}.json"));
+    wait_for("the watch to take the save's snapshot", 15, || snapshot.exists());
+
+    // The restart, with the same watch still running; then the rebuild,
+    // slowly, as resurrect does on a busy machine.
+    a.kill();
+    std::thread::sleep(Duration::from_millis(1500));
+    let b = Server::new(&tmux, &socket, &home);
+    b.t(&["new-session", "-d", "-s", "first", "-x", "160", "-y", "40", "sh"]);
+    for (i, n) in names.iter().enumerate() {
+        std::thread::sleep(Duration::from_millis(400));
+        if i == 0 {
+            b.t(&["new-session", "-d", "-s", "Dev", "-x", "160", "-y", "40", "-c", &d(n), "sh"]);
+        } else {
+            b.t(&["new-window", "-d", "-t", &format!("Dev:{i}"), "-c", &d(n), "sh"]);
+        }
+    }
+    b.t(&["kill-session", "-t", "first"]);
+
+    let tags_of = |i: usize| -> Value {
+        let w = win(&b, i);
+        let v = b.cli(&["cards"]);
+        v["panes"].as_array().unwrap().iter().find(|r| r["window"] == w.as_str()).map(|r| r["tags"].clone()).unwrap_or(serde_json::json!([]))
+    };
+    wait_for("every window's tags to come back", 30, || (0..names.len()).all(|i| tags_of(i) == serde_json::json!([format!("t{i}")])));
+    let status = b.cli(&["restore", "record"]);
+    assert_eq!(status["last_restore"]["matched"].as_array().unwrap().len(), names.len(), "{status:#}");
+    assert!(cards(&status).iter().all(|c| c.get("orphaned").is_none()), "{status:#}");
+    drop(watch);
+    b.kill();
 }

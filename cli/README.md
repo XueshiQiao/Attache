@@ -505,7 +505,8 @@ under `restore/` in the state folder, and only reads tmux-resurrect's:
 After a restart (the running server is not the cards' server, on the same
 socket: a server on another socket, `tmux -L work` or a test's, is a
 different server whose cards no restore touches — issue #54), the first
-look takes the last save written before the server's `#{start_time}` —
+look after the rebuild — the pane list the same for 5 s and as many panes
+as the save has lines, or the server 30 s old (issue #55) — takes the last save written before the server's `#{start_time}` —
 not `last`, which moves on with each later save — pairs line k with the
 k-th pane the new server made (resurrect rebuilds in the save's order),
 and line k with a card (its snapshot, else the one card that was at that
