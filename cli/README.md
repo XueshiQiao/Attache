@@ -213,6 +213,12 @@ spinner line, `⣯  0/3 steps · Running command... 13s`, as verb `Running
 command…` and detail `0/3 steps · 13s`; the rows of the plan under it are
 cut to the pane's width and to six, so they come from `follow`'s `plan`.
 On any other agent all of them are empty.
+agy's `state` comes from its screen alone. Since 0.3.48 an agy whose turn
+ended with a command still running in the background — no spinner, the
+prompt empty, and a row ending in `running` in the strip under the input
+box (`  ● [00:41:43] '/path… running`) — is `working`, not `idle`: when
+the command finishes agy takes the turn up again by itself (measured on
+1.5.27). A row that says the task completed does not count.
 
 `rename` sets the pane's `allow-set-title` off and its title, every `#`
 doubled because `select-pane -T` expands formats and `#(…)` in a format

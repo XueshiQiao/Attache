@@ -1112,6 +1112,11 @@ pub fn agy_state(screen: &[String]) -> State {
     if crate::screen::agy_activity(screen).is_some() {
         return State::Working;
     }
+    // The turn ended with a command still running in the background; agy
+    // carries on when it finishes.
+    if crate::screen::agy_background_running(screen) {
+        return State::Working;
+    }
     State::Idle
 }
 

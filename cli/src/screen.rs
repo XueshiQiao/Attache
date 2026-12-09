@@ -454,6 +454,36 @@ pub fn agy_activity(rows: &[String]) -> Option<Activity> {
     None
 }
 
+/// Whether agy shows a background task still running, in the strip under
+/// its input box. Measured on agy 1.5.27 (2026-12-10): a turn that starts
+/// a long command in the background ends — no spinner, the prompt empty —
+/// with `  ● [00:41:43] '/Users/…/.local... running` under the box, and
+/// when the command finishes agy takes the turn up again by itself (the
+/// strip gone). So the agent is still at work, and reading the empty
+/// prompt as Idle put it among the idle ones, with no Done to follow.
+/// Only a row that ends in `running` counts: agy also has a
+/// `completed (exit %d)` to write there, and a finished task left on
+/// screen is not work.
+pub fn agy_background_running(rows: &[String]) -> bool {
+    let lines: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_box_rule(lines[i])).collect();
+    let Some(bottom) = rules
+        .windows(2)
+        .rev()
+        .find(|pair| lines.get(pair[0] + 1).is_some_and(|l| l.starts_with('>')))
+        .map(|pair| pair[1])
+    else {
+        return false;
+    };
+    lines[bottom + 1..]
+        .iter()
+        .take_while(|l| !is_box_rule(l))
+        .any(|l| {
+            let l = l.trim();
+            l.starts_with("● [") && l.ends_with(" running")
+        })
+}
+
 fn is_braille(c: char) -> bool {
     ('\u{2801}'..='\u{28FF}').contains(&c)
 }
@@ -1449,6 +1479,26 @@ mod tests {
         // Idle: the reply above the box, a bullet at the left edge before it.
         assert_eq!(a(&["● Ran 3 commands", "  Marked A done.", "  OK"]), None);
         assert_eq!(agy_activity(&agy_screen(&["  OK"], &["  ● [18:52:47] sleep 12"])), None);
+    }
+
+    /// The screen of an agy turn that left a render running in the
+    /// background, as it was on 2026-12-10 (agy 1.5.27), and the same
+    /// screen once the task has finished.
+    #[test]
+    fn agy_background_task_is_work_until_it_ends() {
+        use crate::agents::{agy_state, State};
+        let reply = ["  现在正在后台重渲竖版 4K 母带。大约两分多钟渲染", "  完后，我会立刻混音、转出 1080P。"];
+        let running = agy_screen(&reply, &["  ● [00:41:43] '/Users/someone/.local... running"]);
+        assert!(agy_background_running(&running));
+        assert_eq!(agy_state(&running), State::Working);
+        // Finished and still listed, or gone: the turn is over.
+        let completed = agy_screen(&reply, &["  ● [00:41:43] '/Users/someone/.local... completed (exit 0)"]);
+        assert!(!agy_background_running(&completed));
+        assert_eq!(agy_state(&completed), State::Idle);
+        assert_eq!(agy_state(&agy_screen(&reply, &[])), State::Idle);
+        // A reply that only talks about something running is not the strip.
+        let said = agy_screen(&["● [00:41:43] the render is running"], &[]);
+        assert_eq!(agy_state(&said), State::Idle);
     }
 
     fn asked() -> Vec<String> {
