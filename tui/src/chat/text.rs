@@ -172,6 +172,13 @@ impl Paint {
     pub fn amber(&self) -> Color {
         if self.dark { self.rgb(226, 176, 90) } else { self.rgb(160, 110, 20) }
     }
+    /// Louder than amber, for what cost money just now: a turn whose
+    /// requests found the prompt cache gone. Amber already marks quieter
+    /// things (queued, "cache expired" on a message), and on a light
+    /// ground it reads as brown.
+    pub fn warn(&self) -> Color {
+        if self.dark { self.rgb(255, 150, 40) } else { self.rgb(222, 100, 0) }
+    }
     /// A selection's ground.
     pub fn selection(&self) -> Color {
         self.blend((110, 160, 230), if self.dark { 0.40 } else { 0.30 })

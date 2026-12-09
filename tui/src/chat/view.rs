@@ -443,6 +443,10 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
     if let Some(t) = &f.turn {
         if t.input > 0 {
             items.push((format!("in {}", tokens(t.input)), dim, 7));
+            if t.cache_lost > 0 {
+                let n = if t.cache_lost > 1 { format!(" {}×", t.cache_lost) } else { String::new() };
+                items.push((format!("cache lost{n}"), dim, 0));
+            }
             items.push((format!("{}% cached", t.cache_read * 100 / t.input), dim, 4));
         }
         if t.output > 0 {
@@ -466,11 +470,15 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
         let worst = items.iter().enumerate().max_by_key(|(_, it)| it.2).map(|(i, _)| i).unwrap_or(0);
         items.remove(worst);
     }
+    // A turn that sent the conversation again at full price is drawn in
+    // one loud colour, edge and all, so it is seen while scrolling past —
+    // the owner asked for a line that warns, not one more word in grey.
+    let warn = f.turn.as_ref().is_some_and(|t| t.cache_lost > 0).then(|| Style::new().fg(paint.warn()).add_modifier(Modifier::BOLD));
     let toggle = Target::Row(f.key.clone());
-    let mut runs = vec![Run::decor("╰─ ", faint).on(toggle.clone())];
+    let mut runs = vec![Run::decor("╰─ ", warn.unwrap_or(faint)).on(toggle.clone())];
     for (t, st, _) in &items {
-        runs.push(Run::decor(t.clone(), *st).on(toggle.clone()));
-        runs.push(Run::decor(" · ", faint).on(toggle.clone()));
+        runs.push(Run::decor(t.clone(), warn.unwrap_or(*st)).on(toggle.clone()));
+        runs.push(Run::decor(" · ", warn.unwrap_or(faint)).on(toggle.clone()));
     }
     runs.push(Run::decor("Copy", Style::new().fg(paint.accent())).on(Target::Copy(f.copy.clone())));
     let mut out = vec![Line::of(runs)];
@@ -485,6 +493,9 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
             }
             if t.thinking > 0 {
                 parts.push(format!("thinking {}", tokens(t.thinking)));
+            }
+            if t.cache_lost > 0 {
+                parts.push(format!("cache lost on {} request{}", t.cache_lost, if t.cache_lost == 1 { "" } else { "s" }));
             }
             if t.cache_write > 0 {
                 parts.push(format!("cache written {}", tokens(t.cache_write)));
@@ -1726,6 +1737,29 @@ mod tests {
 
     fn reply(key: &str, text: &str) -> Element {
         Element::Row(Row::Agent { key: key.into(), text: text.into() })
+    }
+
+    #[test]
+    fn a_turn_that_lost_the_cache_is_drawn_in_the_warning_colour() {
+        let footer = |lost| Footer {
+            key: "turn:u".into(),
+            took: None,
+            end: None,
+            turn: Some(rows::Turn { requests: 1, input: 170_000, output: 1200, cache_lost: lost, ..Default::default() }),
+            copy: String::new(),
+        };
+        let lost = footer_lines(&footer(1), 30, paint(), false);
+        // Kept however narrow the page: it is the reason for the colour.
+        assert!(text_of(&lost)[0].starts_with("╰─ cache lost · "), "{:?}", text_of(&lost));
+        let warn = paint().warn();
+        let runs = &lost[0].runs;
+        assert!(runs[..runs.len() - 1].iter().all(|r| r.style.fg == Some(warn)));
+        // Copy keeps its own colour, and a first turn's 0% is not a loss.
+        assert_ne!(runs.last().unwrap().style.fg, Some(warn));
+        let first = footer_lines(&footer(0), 100, paint(), false);
+        assert_eq!(text_of(&first)[0], "╰─ in 170k · 0% cached · out 1.2k · 1 req · Copy");
+        assert!(first[0].runs.iter().all(|r| r.style.fg != Some(warn)));
+        assert_eq!(text_of(&footer_lines(&footer(2), 100, paint(), false))[0], "╰─ in 170k · cache lost 2× · 0% cached · out 1.2k · 1 req · Copy");
     }
 
     #[test]

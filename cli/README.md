@@ -281,11 +281,16 @@ that can hold a message); and `previous_turn`, what the turn before it
 cost and took, on a message sent outside a turn. A turn runs from such a
 message to the next; a queued message is answered inside one and carries
 none. `status` carries the running (or last) turn as `turn`. Both are
-`{requests, input, cache_read, cache_write, output, thinking,
+`{requests, input, cache_read, cache_write, cache_lost, output, thinking,
 timed_output, model_ms, tools, tools_failed, files, added, removed,
 interrupted, cost_usd}`: `input` is everything sent, summed over the requests
 (fresh, cache read and cache written — each request sends the whole
-conversation again); `output` includes `thinking`; `model_ms` is the
+conversation again); `cache_lost` (0.3.41) is how many of the requests
+found the prompt cache gone — read back less than half of what they share
+with the request before them (the smaller of the two, so a compaction does
+not count), when that is at least 10,000 tokens; the conversation's first
+request is never one. The summed share cached cannot say this: one request
+that sent everything again hides among sixty that hit; `output` includes `thinking`; `model_ms` is the
 requests' time from going out to their last record, and `timed_output`
 the output of those requests, so their ratio is a rate that includes the
 wait for the first token and excludes running tools. Claude's replies are

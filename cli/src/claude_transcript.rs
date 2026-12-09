@@ -43,6 +43,9 @@ pub struct ClaudeTranscript {
     /// in the order they went out, and the rest of its counts.
     requests: Vec<(String, Request)>,
     started: HashMap<String, u64>,
+    /// What the last request before the running turn sent, which the
+    /// turn's first request is compared with (`chat::lost_cache`).
+    sent_before: Option<u64>,
     turn: Turn,
     files: HashSet<String>,
 }
@@ -61,6 +64,13 @@ struct Request {
     model: String,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
+}
+
+impl Request {
+    /// Everything the request sent: fresh, read from the cache and written.
+    fn sent(&self) -> u64 {
+        self.input + self.cache_read + self.cache_write
+    }
 }
 
 impl ClaudeTranscript {
@@ -153,6 +163,9 @@ impl ClaudeTranscript {
             None
         } else {
             let t = self.turn_so_far();
+            if let Some((_, r)) = self.requests.last() {
+                self.sent_before = Some(r.sent());
+            }
             self.requests.clear();
             self.started.clear();
             self.files.clear();
@@ -176,8 +189,11 @@ impl ClaudeTranscript {
         let mut t = self.turn.clone();
         t.requests = self.requests.len() as u64;
         t.files = self.files.len() as u64;
+        let mut previous = self.sent_before;
         for (_, r) in &self.requests {
-            t.input += r.input + r.cache_read + r.cache_write;
+            t.count_cache(previous, r.sent(), r.cache_read);
+            previous = Some(r.sent());
+            t.input += r.sent();
             t.cache_read += r.cache_read;
             t.cache_write += r.cache_write;
             t.output += r.output;
@@ -861,6 +877,41 @@ mod tests {
         );
         // The new turn has no request yet.
         assert_eq!(t.said().turn, None);
+    }
+
+    #[test]
+    fn a_turn_whose_first_request_wrote_everything_again_lost_the_cache() {
+        let reply = |u: &str, q: &str, read: u64, write: u64| {
+            format!(
+                r#"{{"type":"assistant","uuid":"{u}","requestId":"{q}","timestamp":"2026-11-06T05:00:05.000Z","message":{{"model":"claude-opus-5-5","usage":{{"input_tokens":5,"cache_read_input_tokens":{read},"cache_creation_input_tokens":{write},"output_tokens":10}},"content":[{{"type":"text","text":"ok"}}]}}}}"#
+            )
+        };
+        let person = |u: &str| {
+            format!(r#"{{"type":"user","uuid":"{u}","timestamp":"2026-11-06T05:00:00.000Z","message":{{"content":"go"}}}}"#)
+        };
+        let mut t = ClaudeTranscript::new();
+        for l in [
+            person("u1"),
+            reply("a1", "q1", 0, 50_000),
+            person("u2"),
+            reply("a2", "q2", 50_000, 1_000),
+            person("u3"),
+            // The cache had lapsed: the whole conversation written again.
+            reply("a3", "q3", 0, 51_500),
+            reply("a4", "q4", 51_500, 800),
+            person("u4"),
+        ] {
+            t.accept(&l);
+        }
+        let lost: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { previous_turn, .. } => Some(previous_turn.as_ref().map(|p| p.cache_lost)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, vec![None, Some(0), Some(0), Some(1)]);
     }
 
     #[test]

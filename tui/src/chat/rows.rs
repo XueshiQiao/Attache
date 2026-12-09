@@ -135,6 +135,8 @@ pub struct Turn {
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// Requests that found the prompt cache gone (attache-cli 0.3.41).
+    pub cache_lost: u64,
     pub output: u64,
     pub thinking: u64,
     pub timed_output: u64,
@@ -157,6 +159,7 @@ impl Turn {
             input: n("input"),
             cache_read: n("cache_read"),
             cache_write: n("cache_write"),
+            cache_lost: n("cache_lost"),
             output: n("output"),
             thinking: n("thinking"),
             timed_output: n("timed_output"),

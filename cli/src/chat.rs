@@ -176,6 +176,10 @@ pub struct Turn {
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// How many of its requests found the prompt cache gone (`lost_cache`).
+    /// The share cached cannot say it: summed over a long turn, one request
+    /// that sent 170k tokens again hides among sixty that hit.
+    pub cache_lost: u64,
     /// What the model wrote, its thinking included.
     pub output: u64,
     pub thinking: u64,
@@ -201,12 +205,21 @@ impl Turn {
     pub fn to_json(&self) -> Value {
         json!({
             "requests": self.requests, "input": self.input, "cache_read": self.cache_read,
-            "cache_write": self.cache_write, "output": self.output, "thinking": self.thinking,
+            "cache_write": self.cache_write, "cache_lost": self.cache_lost, "output": self.output, "thinking": self.thinking,
             "timed_output": self.timed_output, "model_ms": self.model_ms,
             "tools": self.tools, "tools_failed": self.tools_failed,
             "files": self.files, "added": self.added, "removed": self.removed,
             "interrupted": self.interrupted, "cost_usd": self.cost_usd,
         })
+    }
+
+    /// Counts one request: `sent` is everything it sent (fresh, read from
+    /// the cache and written to it), `read` what was read from the cache,
+    /// `previous` what the request before it sent.
+    pub fn count_cache(&mut self, previous: Option<u64>, sent: u64, read: u64) {
+        if lost_cache(previous, sent, read) {
+            self.cache_lost += 1;
+        }
     }
 
     /// Counts a file change shown as a diff.
@@ -392,6 +405,26 @@ pub mod line_diff {
     }
 }
 
+/// Whether a request found the prompt cache gone. Each request sends the
+/// conversation so far again, so everything the request before it sent is
+/// a prefix this one shares, and a warm cache serves it: a request that read
+/// back less than half of that paid to send it again. Counted against the
+/// smaller of the two, because a compaction or a rewind makes the next
+/// request shorter and the old prefix is then not this request's to read.
+/// Both kinds were seen in the owner's agy transcripts (2026-12-09): a
+/// request after a 30-minute gap that read back nothing of 170k, and one an
+/// hour later that read back only the 18k system prompt of a 200k
+/// conversation — which a bare "anything read" test would call a hit. The first request has nothing to compare
+/// with, and below 10k tokens a cache may never have been written at all
+/// (Claude caches nothing under 1,024–4,096 tokens, by model).
+pub fn lost_cache(previous: Option<u64>, sent: u64, read: u64) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    let shared = previous.min(sent);
+    shared >= 10_000 && read * 2 < shared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +448,21 @@ mod tests {
         // A rewind that removed the tail.
         assert_eq!(first_change(&a, &[note("1")]), Some(1));
         assert_eq!(first_change(&a, &[]), Some(0));
+    }
+
+    #[test]
+    fn a_request_that_reads_back_less_than_half_lost_the_cache() {
+        // Gemini 4 Hydrogen after 30 minutes: nothing read back.
+        assert!(lost_cache(Some(168_000), 170_000, 0));
+        // Only the system prompt read back.
+        assert!(lost_cache(Some(199_000), 200_000, 18_000));
+        assert!(!lost_cache(Some(168_000), 170_000, 160_000));
+        // The conversation's first request has nothing to lose.
+        assert!(!lost_cache(None, 170_000, 0));
+        // After a compaction: 30k sent, the system prompt and tools read.
+        assert!(!lost_cache(Some(400_000), 30_000, 18_000));
+        // Too small for a cache to have been written.
+        assert!(!lost_cache(Some(6_000), 7_000, 0));
     }
 
     #[test]

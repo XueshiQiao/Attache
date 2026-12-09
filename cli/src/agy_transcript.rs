@@ -51,6 +51,9 @@ pub struct AgyTranscript {
     /// The running turn. agy writes no time a request went out, so it has
     /// no model time and no rate.
     turn: Turn,
+    /// What the last request sent, which the next is compared with
+    /// (`chat::lost_cache`).
+    sent_before: Option<u64>,
     files: HashSet<String>,
 }
 
@@ -68,6 +71,7 @@ impl AgyTranscript {
         self.last_at = None;
         self.people = self.people_before;
         self.turn = Turn::default();
+        self.sent_before = None;
         self.files.clear();
         let steps = std::mem::take(&mut self.steps);
         for (index, line) in &steps {
@@ -139,6 +143,11 @@ impl AgyTranscript {
                 // what was read from the cache.
                 let n = |k: &str| step.get(k).and_then(Value::as_u64).unwrap_or(0);
                 let in_window = n("input_tokens") + n("cache_read_tokens");
+                if in_window > 0 {
+                    self.turn
+                        .count_cache(self.sent_before, in_window, n("cache_read_tokens"));
+                    self.sent_before = Some(in_window);
+                }
                 self.turn.requests += 1;
                 self.turn.input += in_window;
                 self.turn.cache_read += n("cache_read_tokens");
@@ -707,6 +716,38 @@ mod tests {
         );
         assert_eq!(t.said().context_tokens, Some(107_313));
         assert_eq!(t.said().model, None);
+    }
+
+    #[test]
+    fn a_request_that_found_the_cache_gone_is_counted_on_its_turn() {
+        let cold = |i| {
+            step(
+                i,
+                "PLANNER_RESPONSE",
+                "DONE",
+                json!({ "input_tokens": 170_000, "cache_read_tokens": 0, "content": "late" }),
+            )
+        };
+        let t = read(&[
+            user(0, "a"),
+            answer(1, "one"),
+            user(2, "b"),
+            // Half an hour later the whole conversation is sent again, then
+            // the next request in the turn hits.
+            cold(3),
+            answer(4, "two"),
+            user(5, "c"),
+        ]);
+        let lost: Vec<_> = t
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { previous_turn, .. } => Some(previous_turn.as_ref().map(|p| p.cache_lost)),
+                _ => None,
+            })
+            .collect();
+        // The conversation's first request has nothing to lose.
+        assert_eq!(lost, vec![None, Some(0), Some(1)]);
     }
 
     #[test]
