@@ -193,8 +193,12 @@ what neither agent sends:
 - `done` and `error` are meant to stay until seen — the same idea as the
   rail's unread finished turn.
 - A tmux PR adding `#{pane_program_kind}` is the one change that would
-  bring `kind` through; it is small and inside nicm's narrow design. Not
-  sent: an outward step for the owner to decide.
+  bring `kind` through; it is small and inside nicm's narrow design.
+  Sent 2026-12-10 as tmux/tmux#6000: kind kept on the root record while
+  `blocked`, shown in tree and switch mode, forwarded to the outer
+  terminal; tested with a regress group and with Claude Code in a pane
+  (`permission` at the approval, `question` at the question, both
+  forwarded).
 
 ## Reproducing
 

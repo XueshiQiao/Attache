@@ -166,7 +166,12 @@ while True:
         if not data:
             break
         raw.write(data)
-        stream.feed(data)
+        try:
+            stream.feed(data)
+        except Exception:
+            # pyte is only for screen.txt; a sequence it cannot take
+            # (tmux's CSI ? n, for one) must not end the recording.
+            stream = pyte.ByteStream(screen)
         pending = scan(pending + data)
     if ctl_fd in r:
         chunk = os.read(ctl_fd, 4096)
