@@ -225,6 +225,14 @@ prompt empty, and a row ending in `running` in the strip under the input
 box (`  ● [00:41:43] '/path… running`) — is `working`, not `idle`: when
 the command finishes agy takes the turn up again by itself (measured on
 1.5.27). A row that says the task completed does not count.
+Claude's `state` comes from the `status` in its session file
+(`~/.claude/sessions/<pid>.json`): `busy` is `working`, `waiting` is
+`needs_you`, `idle` is `idle` (or `done` until seen), and since 0.3.50
+`shell` — written by Claude Code 2.1.341 when the turn has ended with a
+background shell still running, "1 shell still running" under the reply —
+is `working` too, for the same reason as agy's: Claude is told when the
+shell finishes and goes on by itself. Claude's own OSC 7501 report says
+`done` at that moment. Any other value is `unknown`.
 
 `rename` sets the pane's `allow-set-title` off and its title, every `#`
 doubled because `select-pane -T` expands formats and `#(…)` in a format

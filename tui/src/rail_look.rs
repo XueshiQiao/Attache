@@ -646,7 +646,7 @@ impl App {
             Phase::NeedsYou => ("needs you", t.amber()),
             Phase::Working => ("working", t.accent),
             Phase::Done => ("done", t.green()),
-            Phase::Idle if agent.unknown => ("running", ink.dim),
+            Phase::Idle if agent.unknown => ("unknown", ink.dim),
             Phase::Idle => ("idle", ink.dim),
         };
         let quiet = agent.phase == Phase::Idle;

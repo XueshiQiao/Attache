@@ -2211,7 +2211,7 @@ fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
         crate::agents::Phase::NeedsYou => ("needs you", Color::Indexed(214)),
         crate::agents::Phase::Working => ("working", Color::Indexed(74)),
         crate::agents::Phase::Done => ("done", Color::Indexed(71)),
-        crate::agents::Phase::Idle if agent.unknown => ("running", DIM),
+        crate::agents::Phase::Idle if agent.unknown => ("unknown", DIM),
         crate::agents::Phase::Idle => ("idle", DIM),
     }
 }

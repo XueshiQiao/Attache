@@ -952,6 +952,12 @@ impl Provider for Claude {
             .map(|ms| ms / 1000);
         agent.state = match text("status").as_deref() {
             Some("busy") => State::Working,
+            // Claude Code 2.1.341: the turn is over but a background shell
+            // it started is still running, and when that shell finishes
+            // Claude is told and takes the turn up again by itself — the
+            // same case agy's strip shows (0.3.48). Its own OSC 7501
+            // report says `done` here, which is why ours does not follow it.
+            Some("shell") => State::Working,
             Some("waiting") => State::NeedsYou,
             Some("idle") => State::Idle,
             _ => State::Unknown,
@@ -1306,6 +1312,23 @@ mod tests {
                 home.join(".claude/projects/-Users-j-Code-A-b/s1.jsonl")
                     .to_string_lossy()
             );
+        })
+    }
+
+    #[test]
+    fn a_claude_waiting_on_its_background_shell_is_working() {
+        with_home(|home| {
+            let mut m = Fake::default();
+            m.pane("%16", 100, "2.1.341");
+            m.process(101, 100, "2.1.341");
+            // The fields Claude Code 2.1.341 wrote while its turn had ended
+            // with "1 shell still running" under the reply.
+            session_file(
+                home,
+                101,
+                json!({ "sessionId": "s", "cwd": "/w", "status": "shell", "statusUpdatedAt": 7_000 }),
+            );
+            assert_eq!(discover(&m, None)[0].state, State::Working);
         })
     }
 
