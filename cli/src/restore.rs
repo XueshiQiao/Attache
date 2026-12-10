@@ -1529,6 +1529,7 @@ mod tests {
             socket: String::new(),
             tags: String::new(),
             title: String::new(),
+            ..Default::default()
         }
     }
 

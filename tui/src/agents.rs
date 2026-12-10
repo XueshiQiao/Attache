@@ -86,6 +86,13 @@ pub struct AgentRow {
     pub topic: Option<String>,
     /// attache-cli's name for the agent (0.3.31), when it gave one.
     pub cli_label: Option<String>,
+    /// What the program reported about itself with OSC 7501, as tmux keeps
+    /// it (attache-cli 0.3.49, `program.state`: `idle`, `working`,
+    /// `blocked`, `done`, `error`); None on a tmux that keeps none. Drawn
+    /// beside `phase` for comparison, never mixed into it (issue #46).
+    pub program_state: Option<String>,
+    /// The report's one-line message, when it has one.
+    pub program_message: Option<String>,
 }
 
 impl AgentRow {
@@ -110,6 +117,8 @@ impl AgentRow {
             command: text(o, "command"),
             topic: opt_text(o, "topic"),
             cli_label: opt_text(o, "label"),
+            program_state: o.get("program").and_then(Value::as_object).map(|p| text(p, "state")).filter(|s| !s.is_empty()),
+            program_message: o.get("program").and_then(Value::as_object).and_then(|p| opt_text(p, "message")),
         })
     }
 

@@ -507,7 +507,9 @@ impl App {
                     put(buf, &mut x, y, edge, mark, colour.map_or(style, |c| hl.mark(style, c)));
                     put(buf, &mut x, y, edge, " ", style);
                     let state = phase_word(agent);
-                    let word_w = state.0.width() as u16;
+                    let tmux = tmux_word(agent);
+                    let tmux_w = tmux.as_ref().map_or(0, |(w, _)| w.width() as u16 + 1);
+                    let word_w = state.0.width() as u16 + tmux_w;
                     let limit = edge.saturating_sub(word_w + 1);
                     let mut title = if active { style } else { hl.mark(style, DIM) };
                     if agent.phase == crate::agents::Phase::Done {
@@ -516,6 +518,10 @@ impl App {
                     let heading = truncate_end(&self.agent_heading(agent), limit.saturating_sub(x) as usize);
                     put(buf, &mut x, y, limit, &heading, title);
                     let mut sx = edge.saturating_sub(word_w).max(x + 1);
+                    if let Some((word, colour)) = &tmux {
+                        put(buf, &mut sx, y, edge, word, hl.mark(style, *colour).add_modifier(Modifier::ITALIC));
+                        put(buf, &mut sx, y, edge, " ", style);
+                    }
                     put(buf, &mut sx, y, edge, state.0, hl.mark(style, state.1));
                 }
                 Row::Hidden(_, count) => {
@@ -1767,7 +1773,11 @@ impl App {
                     put(buf, &mut x, y, edge, " ", style);
                 }
                 let state = agent.filter(|_| self.rail_agent_text).map(phase_word);
-                let state_w = state.map(|(w, _)| w.width() as u16 + 1).unwrap_or(0);
+                // tmux's word is drawn whether or not ours is: it is there
+                // to be compared (issue #46).
+                let tmux = agent.filter(|_| children < 2).and_then(tmux_word);
+                let tmux_w = tmux.as_ref().map_or(0, |(w, _)| w.width() as u16 + 1);
+                let state_w = state.map(|(w, _)| w.width() as u16 + 1).unwrap_or(0) + tmux_w;
                 if children > 1 {
                     // The heading is already the repository; here its
                     // branch, when it is not the main line, and the count.
@@ -1786,8 +1796,14 @@ impl App {
                     let text = head_truncate(&place, room as usize);
                     put(buf, &mut x, y, edge, &text, hl.mark(style, DIM));
                 }
+                let mut sx = edge.saturating_sub(state_w.saturating_sub(1)).max(x + 1);
+                if let Some((word, colour)) = &tmux {
+                    put(buf, &mut sx, y, edge, word, hl.mark(style, *colour).add_modifier(Modifier::ITALIC));
+                    if state.is_some() {
+                        put(buf, &mut sx, y, edge, " ", style);
+                    }
+                }
                 if let Some((word, colour)) = state {
-                    let mut sx = edge.saturating_sub(word.width() as u16).max(x + 1);
                     put(buf, &mut sx, y, edge, word, hl.mark(style, colour));
                 }
             }
@@ -2198,6 +2214,22 @@ fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
         crate::agents::Phase::Idle if agent.unknown => ("running", DIM),
         crate::agents::Phase::Idle => ("idle", DIM),
     }
+}
+
+/// What the program in the pane reported about itself with OSC 7501, as
+/// tmux keeps it and attache-cli passed it on, in tmux's own words and
+/// marked as tmux's: `tmux:blocked`. Drawn beside attache-cli's word so the
+/// two can be compared (issue #46); None when tmux keeps no report.
+fn tmux_word(agent: &crate::agents::AgentRow) -> Option<(String, Color)> {
+    let state = agent.program_state.as_deref()?;
+    let colour = match state {
+        "blocked" => Color::Indexed(214),
+        "working" => Color::Indexed(74),
+        "done" => Color::Indexed(71),
+        "error" => Color::Indexed(167),
+        _ => DIM,
+    };
+    Some((format!("tmux:{state}"), colour))
 }
 
 fn now() -> i64 {

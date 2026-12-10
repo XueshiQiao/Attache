@@ -76,7 +76,13 @@ what the agent calls the conversation, cleaned — Claude's `✳` or spinner
 taken off; null for a title that names no work, such as `Claude Code`, the
 host's name, a shell's `user@host:folder` or the agent's own command line;
 on a renamed pane, what a reset would put back), `label` (0.3.31: the
-agent's name for people, `Claude`, `Antigravity`, …).
+agent's name for people, `Claude`, `Antigravity`, …), `program` (0.3.49:
+what the program in the pane last reported about itself with OSC 7501, the
+Program Status Protocol, as tmux keeps it — `state` (`idle`, `working`,
+`blocked`, `done`, `error`), `app` (`claude-code`, `antigravity`, …) and
+`message`, the last two null when not reported; null when the pane has no
+report or tmux keeps none, which is every tmux up to 3.8). `program` is
+passed on beside `state` and is not used for it yet (issue #46).
 
 ### A window's name
 

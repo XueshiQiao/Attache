@@ -104,6 +104,22 @@ impl Agent {
             "name": self.name,
             "topic": self.topic(),
             "label": label(self.kind),
+            "program": self.program(),
+        })
+    }
+
+    /// The pane's OSC 7501 report as tmux keeps it, or null when there is
+    /// none: `{"state","app","message"}`. Beside `state`, not folded into
+    /// it (issue #46).
+    fn program(&self) -> Value {
+        let p = &self.pane;
+        if p.program_state.is_empty() {
+            return Value::Null;
+        }
+        json!({
+            "state": p.program_state,
+            "app": (!p.program_name.is_empty()).then_some(&p.program_name),
+            "message": (!p.program_message.is_empty()).then_some(&p.program_message),
         })
     }
 
@@ -1228,6 +1244,7 @@ mod tests {
                 socket: String::new(),
                 tags: String::new(),
                 title: "t".into(),
+                ..Default::default()
             });
         }
         fn process(&mut self, pid: u32, ppid: u32, name: &str) {

@@ -49,6 +49,18 @@ pub struct Pane {
     /// tmux's title for the pane, or the person's name for it when they
     /// gave it one (from the card).
     pub title: String,
+    /// What the program in the pane last reported about itself with OSC
+    /// 7501 (the Program Status Protocol), as tmux keeps it:
+    /// `#{pane_program_state}` (`idle`, `working`, `blocked`, `done`,
+    /// `error`), `#{pane_program_name}` (the report's `app`) and
+    /// `#{pane_program_message}` (its `msg`, decoded). Empty on a tmux
+    /// without the formats (3.8 and earlier expand an unknown one to
+    /// nothing) and while nothing has reported. Passed on beside the state
+    /// read from the screen, not used for it yet (issue #46): the owner
+    /// wants to see both side by side first.
+    pub program_state: String,
+    pub program_name: String,
+    pub program_message: String,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +104,11 @@ impl Host for RealHost {
             "#{pane_index}",
             "#{start_time}-#{pid}",
             "#{socket_path}",
+            "#{pane_program_state}",
+            "#{pane_program_name}",
+            // The protocol refuses a message with a control character in
+            // it, a tab included, so it cannot carry the separator.
+            "#{pane_program_message}",
             // Last: a title is anyone's text and may hold the separator.
             "#{pane_title}",
         ]
@@ -100,8 +117,8 @@ impl Host for RealHost {
         let mut panes: Vec<Pane> = lines
             .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(13, SEP).collect();
-                if f.len() != 13 || !f[0].starts_with('%') {
+                let f: Vec<&str> = line.splitn(16, SEP).collect();
+                if f.len() != 16 || !f[0].starts_with('%') {
                     return None;
                 }
                 Some(Pane {
@@ -119,7 +136,10 @@ impl Host for RealHost {
                     server: f[10].into(),
                     socket: f[11].into(),
                     tags: String::new(),
-                    title: f[12].into(),
+                    program_state: f[12].into(),
+                    program_name: f[13].into(),
+                    program_message: f[14].into(),
+                    title: f[15].into(),
                 })
             })
             .collect();

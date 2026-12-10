@@ -650,6 +650,21 @@ impl App {
             Phase::Idle => ("idle", ink.dim),
         };
         let quiet = agent.phase == Phase::Idle;
+        let start = self.look_state_ours(buf, y, edge, word, colour, quiet, ink, look, t);
+        // tmux's word to the left of ours, for comparison (issue #46).
+        match super::tmux_word(agent) {
+            Some((word, colour)) => {
+                let mut x = start.saturating_sub(word.width() as u16 + 1);
+                let left = x;
+                put(buf, &mut x, y, start, &word, ink.base.fg(colour).add_modifier(Modifier::ITALIC));
+                left
+            }
+            None => start,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn look_state_ours(&self, buf: &mut Buffer, y: u16, edge: u16, word: &str, colour: Rgb, quiet: bool, ink: Ink, look: u8, t: &Tones) -> u16 {
         if look == 1 || quiet {
             let text = if quiet { word.to_string() } else { format!("● {word}") };
             let mut x = edge.saturating_sub(text.width() as u16);
