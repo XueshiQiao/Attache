@@ -827,17 +827,17 @@ fn card_line(runs: Vec<Run>, width: usize, card: Style) -> Line {
     Line::of(cut(all, width)).fill(width, card)
 }
 
-/// One answer as a block across the whole card: its mark and number, a
-/// label that wraps under itself rather than being cut — on a narrow screen
-/// the end of an answer is often the part that matters ("…from this
-/// project") — and its description on lines of its own below. Every cell
-/// of the block, margins included, is the click target, so the pointer
-/// need not find a `[1]`; `bg` is the card's ground, or the hover's, and
-/// `bar` a colour for a bar down the block's left edge while it is lit.
+/// One answer across the whole card: its mark and number, then its label
+/// and description on one row that wraps under itself rather than being
+/// cut — on a narrow screen the end of an answer is often the part that
+/// matters ("…from this project"). Every cell of it, margins included, is
+/// the click target, so the pointer need not find a `[1]`; `bg` is the
+/// card's ground, or the hover's, and `bar` a colour for a bar down its
+/// left edge while it is lit. One row, not a block with the description
+/// under it: the owner found that read oddly (2026-12-11).
 fn answer_block(
     lead: Vec<Run>,
     label: Vec<Run>,
-    detail: Vec<Run>,
     width: usize,
     bg: ratatui::style::Color,
     bar: Option<ratatui::style::Color>,
@@ -853,11 +853,7 @@ fn answer_block(
     first.extend(on(lead));
     let indent: usize = first.iter().map(Run::width).sum();
     let rest = vec![edge, Run::decor(" ".repeat(indent - 1), ground)];
-    let mut lines = wrap(&on(label), width, &first, &rest);
-    if !detail.is_empty() {
-        lines.extend(wrap(&on(detail), width, &rest, &rest));
-    }
-    lines
+    wrap(&on(label), width, &first, &rest)
         .into_iter()
         .map(|l| {
             let mut l = l.fill(width, ground);
@@ -871,10 +867,6 @@ fn answer_block(
         .collect()
 }
 
-fn blank_card(width: usize, card: Style) -> Line {
-    Line::of(vec![Run::decor(" ".repeat(width), card)])
-}
-
 fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx) -> Vec<Line> {
     let runs = g.apply(plain(text, style.bg(card.bg.unwrap_or_default())));
     let lead = vec![Run::new(" ", card)];
@@ -882,9 +874,8 @@ fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx
 }
 
 /// The docks over the composer: whatever the agent's screen is asking.
-/// `hover` is what the pointer is over; `roomy` spaces the answers out and
-/// gives each its description, and is dropped when the card would not fit.
-fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, roomy: bool) -> Vec<Line> {
+/// `hover` is what the pointer is over.
+fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>) -> Vec<Line> {
     let card = Style::new().bg(g.paint.card());
     let dim = Style::new().fg(g.paint.dim());
     let accent = Style::new().fg(g.paint.accent());
@@ -899,9 +890,6 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, ro
         for s in menu.subject.iter().take(8) {
             out.push(card_line(g.apply(plain(&format!("  {s}"), dim)), width, card));
         }
-        if roomy {
-            out.push(blank_card(width, card));
-        }
         for o in &menu.options {
             let target = Target::Approve(o.number);
             let lit = hover == Some(&target);
@@ -914,7 +902,7 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, ro
                 let armed = page.armed.as_ref().is_some_and(|(_, n)| *n == o.number);
                 runs.push(Run::new(if armed { "  ⚠ press again" } else { "  ⚠" }, Style::new().fg(g.paint.amber())));
             }
-            out.extend(answer_block(lead, runs, Vec::new(), width, ground(&target), lit.then_some(accent_c), Some(&target)));
+            out.extend(answer_block(lead, runs, width, ground(&target), lit.then_some(accent_c), Some(&target)));
         }
         return out;
     }
@@ -933,14 +921,7 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, ro
         for (question, answer) in &q.answers {
             out.push(card_line(g.apply(plain(&format!("  {question} → {answer}"), dim)), width, card));
         }
-        let spaced = roomy && q.options.iter().any(|o| !o.description.is_empty());
-        if roomy {
-            out.push(blank_card(width, card));
-        }
-        for (i, o) in q.options.iter().enumerate() {
-            if spaced && i > 0 {
-                out.push(blank_card(width, card));
-            }
+        for o in &q.options {
             let target = Target::Choose(o.number);
             // The typed answer is the terminal's: no click, no hover.
             let lit = !o.typed && hover == Some(&target);
@@ -955,24 +936,16 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, ro
             let lead = vec![Run::new(mark, tone), Run::new(format!("{}  ", o.number), bold(tone))];
             let label_style = if o.typed { dim } else if lit { bold(Style::new()) } else { Style::new() };
             let mut runs = g.apply(plain(&o.label, label_style));
-            let mut detail = Vec::new();
             if o.typed {
                 runs.push(Run::new("  — type it in the terminal (Ctrl-] t)", dim));
             } else if !o.description.is_empty() {
-                if roomy {
-                    detail = g.apply(plain(&o.description, dim));
-                } else {
-                    runs.push(Run::new("  ", Style::new()));
-                    runs.extend(g.apply(plain(&o.description, dim)));
-                }
+                runs.push(Run::new("  ", Style::new()));
+                runs.extend(g.apply(plain(&o.description, dim)));
             }
             let bg = if o.typed { card_bg } else { ground(&target) };
-            out.extend(answer_block(lead, runs, detail, width, bg, lit.then_some(accent_c), (!o.typed).then_some(&target)));
+            out.extend(answer_block(lead, runs, width, bg, lit.then_some(accent_c), (!o.typed).then_some(&target)));
         }
         if q.submit_row {
-            if roomy {
-                out.push(blank_card(width, card));
-            }
             out.push(card_line(vec![Run::new("  ", Style::new()), button("Enter: Submit", Target::Submit)], width, card));
         }
         return out;
@@ -1205,12 +1178,8 @@ impl App {
         // that cannot be picked. Anything else keeps to half.
         let asking = page.approval().is_some() || page.question().is_some();
         let most = if asking { room.saturating_sub(4).max(room / 2) } else { room / 2 };
-        let mut dock = notice.clone();
-        dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), true));
-        if dock.len() > most {
-            dock = notice;
-            dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), false));
-        }
+        let mut dock = notice;
+        dock.extend(dock_lines(page, width, &mut g, hover.as_ref()));
         dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
         for (i, line) in dock.iter().enumerate() {
