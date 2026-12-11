@@ -1953,6 +1953,9 @@ impl App {
         let screen = Rect { x: 0, y: 0, width: self.size.0, height: self.size.1 };
         if matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
             self.hover = Some(at);
+            // Lit again by `chat_mouse` if the pointer is still over a
+            // click target of the page; anywhere else nothing is.
+            self.chat.hover = None;
         }
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.status = None;

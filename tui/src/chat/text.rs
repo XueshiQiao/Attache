@@ -183,6 +183,11 @@ impl Paint {
     pub fn selection(&self) -> Color {
         self.blend((110, 160, 230), if self.dark { 0.40 } else { 0.30 })
     }
+    /// The ground of whatever a click would act on, while the pointer is
+    /// over it: lighter than a selection, so the two are never confused.
+    pub fn hover(&self) -> Color {
+        self.blend((110, 160, 230), if self.dark { 0.30 } else { 0.24 })
+    }
     pub fn user_bg(&self) -> Color {
         self.blend(if self.dark { (110, 160, 230) } else { (40, 100, 190) }, if self.dark { 0.22 } else { 0.14 })
     }

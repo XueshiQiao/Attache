@@ -281,6 +281,10 @@ pub struct Chat {
     next_stream: u64,
     /// Where each clickable thing was drawn in the last frame.
     pub hits: Vec<(ratatui::layout::Rect, text::Target)>,
+    /// What a click would act on where the pointer is now: drawn on a
+    /// lighter ground, so a click target answers before it is clicked
+    /// (the owner, 2026-12-11: "only after a click does anything react").
+    pub hover: Option<text::Target>,
     /// Placeholders the last frame drew without a value.
     pub wanted: Vec<String>,
     pub images: images::Images,

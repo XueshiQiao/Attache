@@ -827,17 +827,52 @@ fn card_line(runs: Vec<Run>, width: usize, card: Style) -> Line {
     Line::of(cut(all, width)).fill(width, card)
 }
 
-/// An answer row: its button, then a label that wraps under itself rather
-/// than being cut — on a narrow screen the end of an answer is often the
-/// part that matters ("…from this project").
-fn option_lines(lead: Vec<Run>, body: Vec<Run>, width: usize, card: Style) -> Vec<Line> {
-    let bg = card.bg.unwrap_or_default();
-    let mut first = vec![Run::new(" ", card)];
-    first.extend(lead.into_iter().map(|r| Run { style: r.style.bg(bg), ..r }));
+/// One answer as a block across the whole card: its mark and number, a
+/// label that wraps under itself rather than being cut — on a narrow screen
+/// the end of an answer is often the part that matters ("…from this
+/// project") — and its description on lines of its own below. Every cell
+/// of the block, margins included, is the click target, so the pointer
+/// need not find a `[1]`; `bg` is the card's ground, or the hover's, and
+/// `bar` a colour for a bar down the block's left edge while it is lit.
+fn answer_block(
+    lead: Vec<Run>,
+    label: Vec<Run>,
+    detail: Vec<Run>,
+    width: usize,
+    bg: ratatui::style::Color,
+    bar: Option<ratatui::style::Color>,
+    target: Option<&Target>,
+) -> Vec<Line> {
+    let ground = Style::new().bg(bg);
+    let on = |runs: Vec<Run>| runs.into_iter().map(|r| Run { style: r.style.bg(bg), ..r }).collect::<Vec<_>>();
+    let edge = match bar {
+        Some(c) => Run::decor("▌", ground.fg(c)),
+        None => Run::decor(" ", ground),
+    };
+    let mut first = vec![edge.clone()];
+    first.extend(on(lead));
     let indent: usize = first.iter().map(Run::width).sum();
-    let rest = vec![Run::new(" ".repeat(indent), card)];
-    let body: Vec<Run> = body.into_iter().map(|r| Run { style: r.style.bg(bg), ..r }).collect();
-    wrap(&body, width, &first, &rest).into_iter().map(|l| l.fill(width, card)).collect()
+    let rest = vec![edge, Run::decor(" ".repeat(indent - 1), ground)];
+    let mut lines = wrap(&on(label), width, &first, &rest);
+    if !detail.is_empty() {
+        lines.extend(wrap(&on(detail), width, &rest, &rest));
+    }
+    lines
+        .into_iter()
+        .map(|l| {
+            let mut l = l.fill(width, ground);
+            if let Some(t) = target {
+                for r in &mut l.runs {
+                    r.target = Some(t.clone());
+                }
+            }
+            l
+        })
+        .collect()
+}
+
+fn blank_card(width: usize, card: Style) -> Line {
+    Line::of(vec![Run::decor(" ".repeat(width), card)])
 }
 
 fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx) -> Vec<Line> {
@@ -847,25 +882,39 @@ fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx
 }
 
 /// The docks over the composer: whatever the agent's screen is asking.
-fn dock_lines(page: &Page, width: usize, g: &mut Ctx) -> Vec<Line> {
+/// `hover` is what the pointer is over; `roomy` spaces the answers out and
+/// gives each its description, and is dropped when the card would not fit.
+fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, roomy: bool) -> Vec<Line> {
     let card = Style::new().bg(g.paint.card());
     let dim = Style::new().fg(g.paint.dim());
     let accent = Style::new().fg(g.paint.accent());
     let mut out = Vec::new();
     let button = |label: &str, t: Target| Run::new(format!("[{label}]"), bold(accent)).on(t);
+    // An answer's mark is hollow, and filled under the pointer, the way a
+    // radio button says "this is what a click picks"; its block is lit.
+    let (card_bg, hover_bg, accent_c) = (g.paint.card(), g.paint.hover(), g.paint.accent());
+    let ground = |t: &Target| if hover == Some(t) { hover_bg } else { card_bg };
     if let Some(menu) = page.approval() {
         out.extend(wrapped_card(&menu.question, width, bold(Style::new().fg(g.paint.amber())), card, g));
         for s in menu.subject.iter().take(8) {
             out.push(card_line(g.apply(plain(&format!("  {s}"), dim)), width, card));
         }
+        if roomy {
+            out.push(blank_card(width, card));
+        }
         for o in &menu.options {
-            let lead = vec![Run::new("  ", Style::new()), button(&o.number.to_string(), Target::Approve(o.number)), Run::new(" ", Style::new())];
-            let mut runs: Vec<Run> = g.apply(plain(&o.label, Style::new())).into_iter().map(|r| r.on(Target::Approve(o.number))).collect();
+            let target = Target::Approve(o.number);
+            let lit = hover == Some(&target);
+            let lead = vec![
+                Run::new(if lit { " ● " } else { " ○ " }, accent),
+                Run::new(format!("{}  ", o.number), bold(accent)),
+            ];
+            let mut runs: Vec<Run> = g.apply(plain(&o.label, if lit { bold(Style::new()) } else { Style::new() }));
             if o.risk.is_some() {
                 let armed = page.armed.as_ref().is_some_and(|(_, n)| *n == o.number);
                 runs.push(Run::new(if armed { "  ⚠ press again" } else { "  ⚠" }, Style::new().fg(g.paint.amber())));
             }
-            out.extend(option_lines(lead, runs, width, card));
+            out.extend(answer_block(lead, runs, Vec::new(), width, ground(&target), lit.then_some(accent_c), Some(&target)));
         }
         return out;
     }
@@ -884,24 +933,46 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx) -> Vec<Line> {
         for (question, answer) in &q.answers {
             out.push(card_line(g.apply(plain(&format!("  {question} → {answer}"), dim)), width, card));
         }
-        for o in &q.options {
+        let spaced = roomy && q.options.iter().any(|o| !o.description.is_empty());
+        if roomy {
+            out.push(blank_card(width, card));
+        }
+        for (i, o) in q.options.iter().enumerate() {
+            if spaced && i > 0 {
+                out.push(blank_card(width, card));
+            }
             let target = Target::Choose(o.number);
-            let mut lead = vec![Run::new("  ", Style::new()), button(&o.number.to_string(), target.clone()), Run::new(" ", Style::new())];
-            if q.multi {
-                lead.push(Run::new(if o.checked { "☑ " } else { "☐ " }, Style::new()));
-            }
-            let mut runs = Vec::new();
-            let label_style = if o.typed { dim } else { Style::new() };
-            runs.extend(g.apply(plain(&o.label, label_style)).into_iter().map(|r| r.on(target.clone())));
+            // The typed answer is the terminal's: no click, no hover.
+            let lit = !o.typed && hover == Some(&target);
+            let mark = match (o.typed, q.multi, o.checked, lit) {
+                (true, ..) => " ✎ ",
+                (_, true, true, _) => " ☑ ",
+                (_, true, false, _) => " ☐ ",
+                (_, false, _, true) => " ● ",
+                _ => " ○ ",
+            };
+            let tone = if o.typed { dim } else { accent };
+            let lead = vec![Run::new(mark, tone), Run::new(format!("{}  ", o.number), bold(tone))];
+            let label_style = if o.typed { dim } else if lit { bold(Style::new()) } else { Style::new() };
+            let mut runs = g.apply(plain(&o.label, label_style));
+            let mut detail = Vec::new();
             if o.typed {
-                runs.push(Run::new("  (type it in the terminal)", dim));
+                runs.push(Run::new("  — type it in the terminal (Ctrl-] t)", dim));
             } else if !o.description.is_empty() {
-                runs.push(Run::new("  ", Style::new()));
-                runs.extend(g.apply(plain(&o.description, dim)));
+                if roomy {
+                    detail = g.apply(plain(&o.description, dim));
+                } else {
+                    runs.push(Run::new("  ", Style::new()));
+                    runs.extend(g.apply(plain(&o.description, dim)));
+                }
             }
-            out.extend(option_lines(lead, runs, width, card));
+            let bg = if o.typed { card_bg } else { ground(&target) };
+            out.extend(answer_block(lead, runs, detail, width, bg, lit.then_some(accent_c), (!o.typed).then_some(&target)));
         }
         if q.submit_row {
+            if roomy {
+                out.push(blank_card(width, card));
+            }
             out.push(card_line(vec![Run::new("  ", Style::new()), button("Enter: Submit", Target::Submit)], width, card));
         }
         return out;
@@ -976,6 +1047,7 @@ impl App {
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
+        let hover = chat.hover.clone();
         chat.hits.clear();
         let mut hits = Vec::new();
         let Some(page) = here.pages.get_mut(pane) else { return None };
@@ -1097,13 +1169,11 @@ impl App {
             .then(|| Position { x: x + 2 + ccol as u16, y: box_top + 1 + (crow - first) as u16 })
             .filter(|p| p.x < right && p.y < bottom);
 
-        // The docks and the notice above it.
-        let mut dock = dock_lines(page, width, &mut g);
+        // The notice over the docks.
+        let mut notice = Vec::new();
         if let Some(n) = &page.notice {
-            let mut lines = wrap(&g.apply(plain(n, Style::new().fg(paint.amber()))), width, &[], &[]);
-            lines.truncate(3);
-            lines.extend(dock);
-            dock = lines;
+            notice = wrap(&g.apply(plain(n, Style::new().fg(paint.amber()))), width, &[], &[]);
+            notice.truncate(3);
         }
         // The tabs of a window with an agent in more than one pane, one
         // per agent, over the conversation.
@@ -1129,8 +1199,19 @@ impl App {
             draw_line(buf, x, top, right, &Line::of(cut(runs, width)), &mut hits);
             top += 2;
         }
-        let room = box_top.saturating_sub(top);
-        dock.truncate((room / 2) as usize);
+        let room = box_top.saturating_sub(top) as usize;
+        // Something to answer may take all but four rows of the
+        // conversation: an answer cut off the bottom of the card is one
+        // that cannot be picked. Anything else keeps to half.
+        let asking = page.approval().is_some() || page.question().is_some();
+        let most = if asking { room.saturating_sub(4).max(room / 2) } else { room / 2 };
+        let mut dock = notice.clone();
+        dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), true));
+        if dock.len() > most {
+            dock = notice;
+            dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), false));
+        }
+        dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
         for (i, line) in dock.iter().enumerate() {
             draw_line(buf, x, dock_top + i as u16, right, line, &mut hits);
@@ -1302,6 +1383,19 @@ impl App {
         page.prompts = prompts;
         let wanted = g.wanted;
         let want_images = g.want_images;
+        // Whatever the pointer is over is lit wherever it was drawn — a
+        // button, a link, a fold, every line of an answer — so the page
+        // answers the pointer before the click.
+        if let Some(t) = &hover {
+            let lit = paint.hover();
+            for (r, _) in hits.iter().filter(|(_, h)| h == t) {
+                for cx in r.x..r.right() {
+                    if let Some(cell) = buf.cell_mut((cx, r.y)) {
+                        cell.set_bg(lit);
+                    }
+                }
+            }
+        }
         chat.hits = hits;
         chat.wanted = wanted;
         chat.want_images.extend(want_images);
@@ -1416,6 +1510,7 @@ impl App {
     pub fn chat_mouse(&mut self, pane: &str, mouse: MouseEvent, area: Rect) {
         let at = Position { x: mouse.column, y: mouse.row };
         match mouse.kind {
+            MouseEventKind::Moved => self.chat.hover = self.chat_hit(at),
             MouseEventKind::ScrollUp => {
                 if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     page.scroll += 3;
