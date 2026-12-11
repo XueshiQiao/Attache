@@ -577,6 +577,26 @@ fn is_duration(word: &str) -> bool {
 ///   2. Cancel
 /// ```
 ///
+///
+/// Claude Code 2.1.345 (captured 2026-12-11; already so on 2.1.340) draws
+/// the same form with other words, and both shapes are read:
+///
+/// ```text
+///   Ask · Color                                  ← one question
+///   Which color do you prefer?                   (sometimes `│ `-prefixed)
+///   ❯ 1. Red
+///        warm
+///     4. Type something else                     ← the last row; no "Chat about this"
+///        Submit                                  ← a multiple choice's, after it
+///   ↑/↓ to navigate · enter to select · esc to cancel
+///
+///   Ask  Size ✔   Drink   Submit                 ← several: ✔ answered
+///   Size:   Small                                ← the last tab
+///   Drink:  Coffee
+///   ❯ 1. Submit answers
+///     2. Cancel
+/// ```
+///
 /// Rows are what the cursor moves through: the numbered answers and, in a
 /// multiple choice, the Submit row before "Chat about this". The answers
 /// that need typing are the terminal's. Where the current tab is shows only
@@ -636,9 +656,14 @@ impl Question {
     pub fn positions(&self, target: u32) -> Option<(usize, usize)> {
         let mut order: Vec<u32> = self.options.iter().map(|o| o.number).collect();
         if self.submit_row {
-            // Submit sits before "Chat about this", the last numbered row.
-            let at = order.len().saturating_sub(1);
-            order.insert(at, 0);
+            // Submit sits before "Chat about this", the last numbered row;
+            // with no "Chat about this" (2.1.345) it is the last row.
+            if self.options.last().is_some_and(|o| o.label.starts_with("Chat about this")) {
+                let at = order.len().saturating_sub(1);
+                order.insert(at, 0);
+            } else {
+                order.push(0);
+            }
         }
         let to = order.iter().position(|&n| n == target)?;
         let from = order.iter().position(|&n| n == self.cursor)?;
@@ -658,11 +683,18 @@ pub fn question(rows: &[String]) -> Option<Question> {
         lines.pop();
     }
     let last = lines.last()?.to_lowercase();
-    let footer = last.contains("enter to select") && last.contains("navigate");
+    // The hint changes with the row the cursor is on: `enter to select`,
+    // `enter to submit` on the typed answer, `space to toggle` on a
+    // multiple choice's box, `enter to confirm` on its Submit (2.1.345).
+    let footer = last.contains("navigate") && (last.contains("enter to") || last.contains("space to toggle"));
     // The header: the tab bar, or a single question's chip.
     let top = (0..lines.len()).rev().find(|&i| {
         let t = lines[i].trim_start();
-        t.starts_with('☐') || t.starts_with('☒') || (t.starts_with('←') && t.contains("Submit"))
+        t.starts_with('☐')
+            || t.starts_with('☒')
+            || (t.starts_with('←') && t.contains("Submit"))
+            || t.starts_with("Ask · ")
+            || (t.starts_with("Ask  ") && t.trim_end().ends_with("Submit"))
     })?;
     let header_line = lines[top].trim();
     let mut tabs = Vec::new();
@@ -679,11 +711,27 @@ pub fn question(rows: &[String]) -> Option<Question> {
             return None;
         }
         tabs.iter().find(|t| !t.1).or(tabs.last()).map(|t| t.0.clone()).unwrap_or_default()
+    } else if let Some(bar) = header_line.strip_prefix("Ask  ") {
+        // 2.1.345's tab bar: `Ask  Size ✔   Drink   Submit`, ✔ after an
+        // answered title; the current tab is only reverse video.
+        for part in bar.split("  ").map(str::trim).filter(|p| !p.is_empty() && *p != "Submit") {
+            match part.strip_suffix('✔') {
+                Some(title) => tabs.push((title.trim().to_owned(), true)),
+                None => tabs.push((part.to_owned(), false)),
+            }
+        }
+        if tabs.is_empty() {
+            return None;
+        }
+        tabs.iter().find(|t| !t.1).or(tabs.last()).map(|t| t.0.clone()).unwrap_or_default()
+    } else if let Some(title) = header_line.strip_prefix("Ask · ") {
+        title.trim().to_owned()
     } else {
         header_line.trim_start_matches(['☐', '☒']).trim().to_owned()
     };
     let body = &lines[top + 1..if footer { lines.len() - 1 } else { lines.len() }];
-    if body.iter().any(|l| l.trim() == "Review your answers") {
+    let submit_answers = body.iter().any(|l| option_line(l).is_some_and(|(_, label)| label == "Submit answers"));
+    if body.iter().any(|l| l.trim() == "Review your answers") || submit_answers {
         return review(&lines[top..], tabs, header);
     }
     if !footer {
@@ -746,10 +794,13 @@ pub fn question(rows: &[String]) -> Option<Question> {
         return None;
     }
     // A draft typed into the typed answer's row shows instead of its label:
-    // the row before "Chat about this" is the typed answer whatever it says.
+    // the row before "Chat about this" is the typed answer whatever it says,
+    // and with no "Chat about this" (2.1.345) it is the last row.
     let n = options.len();
-    if n >= 2 && options[n - 1].label.starts_with("Chat about this") {
+    if options[n - 1].label.starts_with("Chat about this") {
         options[n - 2].typed = true;
+    } else {
+        options[n - 1].typed = true;
     }
     // Not the hint line: it changes with the cursor (`ctrl+g to edit in
     // Vim` appears on the typed answer's row), and moving the cursor is not
@@ -783,6 +834,11 @@ fn review(lines: &[&str], tabs: Vec<(String, bool)>, header: String) -> Option<Q
             if let Some(last) = answers.last_mut() {
                 last.1 = a.trim().to_owned();
             }
+        } else if let Some((title, a)) =
+            tabs.iter().find_map(|(title, _)| t.strip_prefix(title.as_str()).and_then(|r| r.strip_prefix(':')).map(|a| (title, a)))
+        {
+            // 2.1.345 lists `Size:   Small`, one line per tab, by its title.
+            answers.push((title.clone(), a.trim().to_owned()));
         } else if t.ends_with('?') && !t.starts_with('❯') && option_line(line).is_none() && t != "Review your answers" {
             text = t.to_owned();
         } else if let Some((n, label)) = option_line(line) {
@@ -1611,6 +1667,65 @@ mod tests {
         assert_eq!(q.answers[1].1, "问题的标题, 选项编号");
         assert_eq!(q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Submit answers", "Cancel"]);
         assert_eq!(q.cursor, 1);
+    }
+
+    // Real captures of Claude Code 2.1.345, 2026-12-11, whose form says
+    // `Ask · <header>`, has no "Chat about this" and whose hint changes
+    // with the row the cursor is on.
+    #[test]
+    fn a_2_1_345_single_question_is_read() {
+        let q = question(&fixture(include_str!("../tests/fixtures/ask345-single.txt"))).unwrap();
+        assert_eq!(q.header, "Color");
+        assert!(q.tabs.is_empty() && !q.multi && !q.review && !q.submit_row);
+        assert_eq!(q.text, "Which color do you prefer?");
+        assert_eq!(q.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Red", "Blue", "Green", "Type something else"]);
+        assert_eq!(q.options[1].description, "cool");
+        assert_eq!(q.options.iter().map(|o| o.typed).collect::<Vec<_>>(), vec![false, false, false, true]);
+        assert_eq!(q.cursor, 1);
+        assert_eq!(q.positions(3), Some((0, 2)));
+        // On the typed answer the hint says `enter to submit`; a draft
+        // typed there shows instead of the label and is still that row.
+        let row = question(&fixture(include_str!("../tests/fixtures/ask345-typed-row.txt"))).unwrap();
+        assert_eq!(row.cursor, 4);
+        assert_eq!(row.fingerprint, q.fingerprint);
+        let draft = question(&fixture(include_str!("../tests/fixtures/ask345-typed-draft.txt"))).unwrap();
+        assert_eq!(draft.options[3].label, "my draft");
+        assert!(draft.options[3].typed);
+        let r = Reading::from_lines(&fixture(include_str!("../tests/fixtures/ask345-single.txt")));
+        assert!(r.question.is_some() && r.panel.is_none() && r.approval.is_none());
+    }
+
+    #[test]
+    fn a_2_1_345_multiple_choice_has_its_submit_row_last() {
+        let q = question(&fixture(include_str!("../tests/fixtures/ask345-multi.txt"))).unwrap();
+        assert!(q.multi && q.submit_row);
+        assert_eq!(q.header, "Toppings");
+        assert_eq!(q.options.len(), 4);
+        assert!(q.options[3].typed);
+        assert_eq!(q.cursor, 1);
+        // Rows: 1, 2, 3, 4 (typed), Submit.
+        assert_eq!(q.positions(0), Some((0, 4)));
+        let at = question(&fixture(include_str!("../tests/fixtures/ask345-multi-submit.txt"))).unwrap();
+        assert_eq!(at.cursor, 0);
+        assert_eq!(at.options.iter().map(|o| o.checked).collect::<Vec<_>>(), vec![true, false, false, false]);
+        assert_eq!(at.positions(2), Some((4, 1)));
+    }
+
+    #[test]
+    fn a_2_1_345_form_of_several_questions_reads_its_tabs_and_review() {
+        let first = question(&fixture(include_str!("../tests/fixtures/ask345-tabs-first.txt"))).unwrap();
+        assert_eq!(first.tabs, vec![("Size".to_owned(), false), ("Drink".to_owned(), false)]);
+        assert_eq!(first.header, "Size");
+        assert_eq!(first.text, "Which size?");
+        let second = question(&fixture(include_str!("../tests/fixtures/ask345-tabs-second.txt"))).unwrap();
+        assert_eq!(second.tabs, vec![("Size".to_owned(), true), ("Drink".to_owned(), false)]);
+        assert_eq!(second.header, "Drink");
+        assert_ne!(first.fingerprint, second.fingerprint);
+        let review = question(&fixture(include_str!("../tests/fixtures/ask345-review.txt"))).unwrap();
+        assert!(review.review);
+        assert_eq!(review.answers, vec![("Size".to_owned(), "Small".to_owned()), ("Drink".to_owned(), "Coffee".to_owned())]);
+        assert_eq!(review.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Submit answers", "Cancel"]);
+        assert_eq!(review.cursor, 1);
     }
 
     #[test]

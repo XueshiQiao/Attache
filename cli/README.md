@@ -203,7 +203,9 @@ and `fingerprint`, a hash of the whole dialog, the command included),
 `panel` (its last rows) and `panel_fingerprint`, `question` (an
 `AskUserQuestion`: `header`, `question`, `tabs` of `title`, `answered` when
 several are asked, `multi`, `review` with `answers` of `question`, `answer`
-on the last tab, `options` of `number`, `label`, `description`, `typed`,
+on the last tab — from Claude Code 2.1.340 on, whose form 0.3.51 reads
+(`Ask · <header>`, no "Chat about this"), that `question` is the tab's
+title, all that form's last tab shows — `options` of `number`, `label`, `description`, `typed`,
 `checked`, plus `cursor` (an option's number, 0 for Submit), `submit_row`,
 and `fingerprint`, which leaves the cursor and the hint line out), `activity` (`verb`, `detail`),
 and `suggestion` (0.3.32): the next message Claude suggests, drawn faint in

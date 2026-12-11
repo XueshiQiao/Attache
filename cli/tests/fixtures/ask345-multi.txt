@@ -1,0 +1,14 @@
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Toppings
+
+  Which toppings do you want?
+  ❯ 1. [ ] Cheese
+           melted
+    2. [ ] Ham
+           sliced
+    3. [ ] Olives
+           black
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
