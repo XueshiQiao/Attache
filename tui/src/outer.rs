@@ -210,6 +210,8 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 pub struct Replies {
     held: Vec<ratatui::crossterm::event::Event>,
     text: String,
+    /// What is held began `ESC _`: a Kitty graphics reply, not a colour.
+    image: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -231,9 +233,39 @@ impl Replies {
                 self.held.push(event);
                 return Vec::new();
             }
+            // A Kitty graphics reply (`ESC _ G … ; … ESC \`) can come at any
+            // time, not only while one is expected: the start-up query's
+            // answer when it came late, and anything else's. Typed out as
+            // keys it put `Gi=31;OK` into a chat page's composer (the owner,
+            // 2026-12-12). A person's own Alt+_ is given back by the next key
+            // that does not continue a reply, or by `flush` 50 ms on.
+            if key == Some((KeyCode::Char('_'), KeyModifiers::ALT)) {
+                self.image = true;
+                self.held.push(event);
+                return Vec::new();
+            }
             return vec![Reply::Pass(event)];
         }
         match key {
+            Some((KeyCode::Char('\\'), KeyModifiers::ALT)) if self.image => {
+                let text = std::mem::take(&mut self.text);
+                if text.starts_with('G') && text.contains(';') {
+                    self.held.clear();
+                    self.image = false;
+                    return Vec::new();
+                }
+                self.held.push(event);
+                self.give_back()
+            }
+            Some((KeyCode::Char(c), m)) if self.image && (m - KeyModifiers::SHIFT).is_empty() && could_be_image_reply(&format!("{}{c}", self.text)) => {
+                self.text.push(c);
+                self.held.push(event);
+                Vec::new()
+            }
+            _ if self.image => {
+                self.held.push(event);
+                self.give_back()
+            }
             Some((KeyCode::Char('\\'), KeyModifiers::ALT)) | Some((KeyCode::Char('g'), KeyModifiers::CONTROL)) => {
                 let text = std::mem::take(&mut self.text);
                 let parsed = text
@@ -260,8 +292,29 @@ impl Replies {
 
     fn give_back(&mut self) -> Vec<Reply> {
         self.text.clear();
+        self.image = false;
         std::mem::take(&mut self.held).into_iter().map(Reply::Pass).collect()
     }
+
+    /// Whether keys are held, waiting to be told a reply from keys.
+    pub fn holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Nothing more came: what is held was typed, and is given back. A
+    /// terminal's reply arrives in one read, so a pause means a person.
+    pub fn flush(&mut self) -> Vec<Reply> {
+        self.give_back()
+    }
+}
+
+/// Whether `text` could be the start of a Kitty graphics reply's body:
+/// `G`, then keys and values (`i=31`) and, after `;`, a status (`OK`,
+/// `ENOENT:…`).
+fn could_be_image_reply(text: &str) -> bool {
+    text.starts_with('G')
+        && text.len() <= 200
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || "=,;:_- .".contains(c))
 }
 
 /// Whether `text` is the start of `1N;rgb:` followed by hex digits and
@@ -337,6 +390,37 @@ mod tests {
                 .collect();
             assert_eq!(passed, events);
         }
+    }
+
+    fn image_reply(body: &str) -> Vec<Event> {
+        let mut v = vec![key('_', KeyModifiers::ALT)];
+        v.extend(body.chars().map(|c| key(c, if c.is_ascii_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE })));
+        v.push(key('\\', KeyModifiers::ALT));
+        v
+    }
+
+    #[test]
+    fn a_late_image_reply_is_dropped_even_unasked() {
+        let mut r = Replies::default();
+        let mut out = Vec::new();
+        for e in image_reply("Gi=31;OK").into_iter().chain(typed("hi")) {
+            out.extend(r.feed(e, false));
+        }
+        assert_eq!(out, typed("hi").into_iter().map(Reply::Pass).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_persons_alt_underscore_is_given_back() {
+        let mut r = Replies::default();
+        // Followed by a key that cannot continue a reply.
+        let mut out = r.feed(key('_', KeyModifiers::ALT), false);
+        assert!(out.is_empty() && r.holding());
+        out.extend(r.feed(key('x', KeyModifiers::NONE), false));
+        assert_eq!(out, vec![Reply::Pass(key('_', KeyModifiers::ALT)), Reply::Pass(key('x', KeyModifiers::NONE))]);
+        // Alone: the pause gives it back.
+        assert!(r.feed(key('_', KeyModifiers::ALT), false).is_empty());
+        assert_eq!(r.flush(), vec![Reply::Pass(key('_', KeyModifiers::ALT))]);
+        assert!(!r.holding());
     }
 
     #[test]

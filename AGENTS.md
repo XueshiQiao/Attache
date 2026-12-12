@@ -403,7 +403,8 @@ it. Mutation, measured
 folder case; dropping the `relayout` before the event loop fails the
 side-by-side cases (tmux stayed sized from a guessed rail width);
 dropping `claim_size` (and the always-sent `switch-client` in `select`)
-fails the two take-back cases. Splitting into an agent is `attache-cli split`, covered by
+fails the two take-back cases; not dropping a late Kitty reply in
+`outer::Replies` puts `Gi=31` in the composer case. Splitting into an agent is `attache-cli split`, covered by
 `cli/tests/step10_split.rs`. Run after touching the pane menu, the
 split/zoom/close keys or `Action::Split`:
 
@@ -656,6 +657,19 @@ one of them presents as "the code is obviously correct and yet".
   A restart settles its reaper threads before the exec (`offmain::settle`),
   or their children stay zombies of the new image; `TuiRemoteCheck` asserts
   none are left, and fails with the settle removed.
+
+- **A terminal's late answer to tmux is typed into a pane.** tmux's
+  development build (next-3.9) sends every client it attaches a Kitty
+  graphics query (`_Gi=31,…,a=q`) and takes the answer only for a few
+  seconds; measured against an `-L` server with a pty client, an answer
+  3 s late is taken, one 8 s late — or a second one, or one whose ESC came
+  600 ms before the rest — arrives in the client's active pane as keys.
+  The phone's terminal held its answer for an "inline images?" prompt, so
+  confirming it cleared an agent's prompt and left `Gi=31;OK` in it
+  (2026-12-12; fixed in its termlib, which now answers a query at once).
+  The TUI asks the same question itself at start (`outer::probe`, also
+  i=31), and an answer read as keys after that put `Gi=31;OK` in a chat
+  page's composer: `outer::Replies` drops a Kitty reply whenever it comes.
 
 - **`capture-pane` returns one line per row including blanks.** Painting all of
   them parks the cursor on the bottom row, so a prompt redrawn after SIGWINCH

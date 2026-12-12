@@ -748,9 +748,23 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     let expected = colour_query.clone();
     std::thread::spawn(move || {
         let mut replies = outer::Replies::default();
-        while let Ok(event) = cevent::read() {
-            let expecting = expected.load(std::sync::atomic::Ordering::Relaxed) > now_ms();
-            for reply in replies.feed(event, expecting) {
+        loop {
+            // While keys are held as a possible reply, a pause gives them
+            // back: a terminal's reply comes in one read, a person's Alt+_
+            // alone does not continue (`Replies::flush`).
+            let wait = if replies.holding() { std::time::Duration::from_millis(50) } else { std::time::Duration::from_secs(3600) };
+            let out = match cevent::poll(wait) {
+                Ok(true) => match cevent::read() {
+                    Ok(event) => {
+                        let expecting = expected.load(std::sync::atomic::Ordering::Relaxed) > now_ms();
+                        replies.feed(event, expecting)
+                    }
+                    Err(_) => return,
+                },
+                Ok(false) => replies.flush(),
+                Err(_) => return,
+            };
+            for reply in out {
                 let sent = match reply {
                     outer::Reply::Pass(event) => input_tx.send(AppEvent::Input(event)),
                     outer::Reply::Colour(which, rgb) => input_tx.send(AppEvent::OuterColour(which, rgb)),

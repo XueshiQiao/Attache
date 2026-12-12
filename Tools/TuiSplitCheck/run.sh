@@ -122,6 +122,11 @@ A=$(local_ display -p '#{window_id}')
 sleep 4
 pages() { screen | grep -o "Terminal" | wc -l | tr -d ' '; }
 check "two agent panes show two chat pages side by side" '[ "$(pages)" = 2 ]'
+# A Kitty graphics reply arriving late, as a terminal's answer to a
+# query, is not typed into the composer (the owner's "Gi=31;OK", 2026-12-12).
+driver send-keys -t drv -l $'\e_Gi=31;OK\e\\'; sleep 0.3; driver send-keys -t drv -l "hi"; sleep 1
+check "a late image reply is not typed into the composer" 'screen | grep -q "│ hi" && ! screen | grep -q "Gi=31"'
+driver send-keys -t drv BSpace BSpace; sleep 0.5
 prefix z
 check "zoomed, one page says it is zoomed" '[ "$(place "$A" "#{window_zoomed_flag}")" = 1 ] && [ "$(pages)" = 1 ] && screen | grep -q "Zoomed · 1 of 2 panes"'
 prefix z
