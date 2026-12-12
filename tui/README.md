@@ -83,11 +83,23 @@ of a window has an agent, the window's entry stays one entry — headed by
 its repository (else its folder), with the branch, how many agents and the
 most urgent state on its second line — and each agent is a child line
 inside it (`├ ✳ topic   state`, in tmux's pane order, the active pane
-marked ▸), all inside the selection's card. The chat page has a row of
-tabs at its top, one per agent. Which conversation the page shows is
-tmux's active pane, so a click on a child line or a tab is a
-`select-pane`, and choosing a pane with tmux's own keys moves the page the
-same way; double-clicking a child line renames that agent, and its
+marked ▸), all inside the selection's card. The content half shows the
+window the way tmux lays it out: tmux's own drawing of every pane, border
+and status line, with a chat page drawn over each agent pane — each page
+sits exactly where tmux has that pane, so dragging a border (tmux's, the
+mouse goes to tmux) moves the pages with it, and zooming a pane shows that
+page alone. A page fills its pane completely or not at all: a pane with no
+agent, one narrower than 30 columns or lower than 8 rows, and one switched
+to its terminal show tmux's drawing. `Ctrl-] t` turns only the active pane
+between its page and its terminal; the window's own Show Terminal shows
+all of tmux. The keyboard is the active pane's — its page's composer, or
+tmux when that pane shows its terminal — and a click on a page makes its
+pane the active one. When the window is bigger than the content half
+(another client sized it), the pages cannot line up with tmux's, so the
+page is drawn the old way: one at a time, with a row of tabs at its top,
+one per agent. Which conversation that page shows is tmux's active pane,
+so a click on a child line or a tab is a `select-pane`, and choosing a
+pane with tmux's own keys moves the page the same way; double-clicking a child line renames that agent, and its
 right-click menu's Rename and Restore Title are that agent's. When all but
 one are gone the children go too, and the entry is that agent's again.
 
@@ -102,7 +114,7 @@ one are gone the children go too, and the entry is that agent's again.
 | `c` | new window in the current session |
 | `r` / `h` / `x` | rename / hide / kill (asks) the current window |
 | `m` | the current window's menu, driven by the arrow keys |
-| `t` | the current window's chat page / its terminal |
+| `t` | the current window's chat page / its terminal; in a window split into panes, the active pane's alone |
 | `g` | open or close the Git tool |
 | `P` / `i` | open or close the pull requests / the issues of the window's repository |
 | `T` | the Tools menu: every tool, and Add Tool… |

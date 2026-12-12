@@ -11,8 +11,10 @@ pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{session_name}";
 pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{pane_current_path}\u{01}#{pane_id}\u{01}#{pane_current_command}\u{01}#{window_name}";
 /// Every pane's title, and its place in its window, which orders a window's
 /// agents the way tmux numbers its panes. Whether a person gave the title
-/// comes from the cards.
-pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{pane_index}\u{01}#{pane_title}";
+/// comes from the cards. Then where tmux draws the pane (`Place`), so a
+/// window split into panes can show a chat page over each agent's pane,
+/// exactly where tmux has it — tmux's layout, never one of this program's.
+pub const TITLES_FORMAT: &str = "#{pane_id}\u{01}#{pane_index}\u{01}#{window_id}\u{01}#{pane_left}\u{01}#{pane_top}\u{01}#{pane_width}\u{01}#{pane_height}\u{01}#{window_zoomed_flag}\u{01}#{window_width}\u{01}#{window_height}\u{01}#{status}\u{01}#{status-position}\u{01}#{pane_title}";
 /// The last field is the global `@attache_tui_content` (`Split` in main.rs),
 /// the same on every line; `parse_clients` does not read it.
 pub const CLIENTS_FORMAT: &str = "#{client_pid}\u{01}#{client_name}\u{01}#{session_id}\u{01}#{@attache_tui_content}";
@@ -48,6 +50,28 @@ pub struct PaneTitle {
     /// `pane-base-index`).
     pub index: u32,
     pub title: String,
+    pub place: Place,
+}
+
+/// Where tmux draws a pane in its window, in cells, and what a client
+/// attached to the window shows around it. Measured on tmux 3.6a and
+/// next-3.9: the four `pane_` numbers are relative to the window's top
+/// left, `window_height` leaves out the status line, and while the window
+/// is zoomed every other pane keeps its old numbers — only the active
+/// pane is on the screen then.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    pub window: String,
+    pub left: u16,
+    pub top: u16,
+    pub width: u16,
+    pub height: u16,
+    pub zoomed: bool,
+    pub window_width: u16,
+    pub window_height: u16,
+    /// Rows of tmux's status line (the `status` option: off, on, 2 to 5).
+    pub status_rows: u16,
+    pub status_top: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -153,9 +177,22 @@ pub fn parse_titles(lines: &[String]) -> std::collections::HashMap<String, PaneT
             let mut f = line.split(SEP);
             let pane = f.next()?.to_string();
             let index = f.next()?.parse().unwrap_or(0);
+            let window = f.next()?.to_string();
+            let mut n = || f.next().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let (left, top, width, height) = (n(), n(), n(), n());
+            let zoomed = n() == 1;
+            let (window_width, window_height) = (n(), n());
+            let status_rows = match f.next()? {
+                "off" => 0,
+                "on" => 1,
+                rows => rows.parse().unwrap_or(1),
+            };
+            let status_top = f.next()? == "top";
+            let place =
+                Place { window, left, top, width, height, zoomed, window_width, window_height, status_rows, status_top };
             // Last, so a separator inside it cannot shift the others.
             let title = printable(&f.collect::<Vec<_>>().join("\u{01}"));
-            Some((pane, PaneTitle { renamed: false, index, title }))
+            Some((pane, PaneTitle { renamed: false, index, title, place }))
         })
         .collect()
 }

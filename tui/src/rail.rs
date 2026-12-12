@@ -829,7 +829,7 @@ impl App {
     /// What the pointer is resting on, spelled out: a usage row's every
     /// window and when it resets.
     pub fn tooltip_at(&self, at: Position, layout: &Layout) -> Vec<(String, Style)> {
-        if layout.content.contains(at) && self.h.chat.shown.is_some() {
+        if layout.content.contains(at) && !self.h.chat.shown.is_empty() {
             return self.chat_tooltip(at);
         }
         if layout.side.is_some_and(|s| s.contains(at)) && self.side.tool.is_github() {

@@ -1010,18 +1010,23 @@ impl App {
     }
 
     /// Draws the page for `pane` into `area`; the cursor, when the composer
-    /// has the keyboard.
-    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str) -> Option<Position> {
+    /// has the keyboard. Several pages can be drawn in one frame, one over
+    /// each agent pane of a split window (`tiles`), so what a page leaves
+    /// for after the frame — its click targets, the values it lacked, its
+    /// pictures — is added to, never replaced; `draw` empties them first.
+    /// `tiled`: a page over its own pane, with no tabs, and the keyboard
+    /// only when its pane is tmux's active one.
+    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, tiled: bool) -> Option<Position> {
         let paint = self.paint();
-        let tabs = self.pane_tabs(pane);
-        let focused = self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
+        let tabs = if tiled { Vec::new() } else { self.pane_tabs(pane) };
+        let active = !tiled || self.current_window().is_some_and(|w| w.pane == pane);
+        let focused = active && self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
         let cwd = self.current_window().map(|w| w.path.clone());
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
         let hover = chat.hover.clone();
-        chat.hits.clear();
         let mut hits = Vec::new();
         let Some(page) = here.pages.get_mut(pane) else { return None };
         let mut g = Ctx::new(&here.values, paint);
@@ -1202,7 +1207,7 @@ impl App {
         }
         let now = unix_now();
         let (frames, footers, ticking) = frames(&elements, working, page.status.as_ref(), now, paint, g.values);
-        chat.tick = ticking;
+        chat.tick |= ticking;
         // Where each of the person's messages starts, and its element.
         let mut prompt_at: Vec<(usize, usize, usize)> = Vec::new();
         let mut seen = HashSet::new();
@@ -1365,15 +1370,15 @@ impl App {
                 }
             }
         }
-        chat.hits = hits;
-        chat.wanted = wanted;
+        chat.hits.extend(hits);
+        chat.wanted.extend(wanted);
         chat.want_images.extend(want_images);
         if graphics == crate::outer::Graphics::Blocks {
             for p in &placements {
                 draw_blocks(buf, &mut chat.images, p, paint);
             }
         } else {
-            chat.placements = placements;
+            chat.placements.extend(placements);
         }
         cursor
     }
@@ -1462,8 +1467,12 @@ impl App {
                 }
             }
             Target::Earlier => self.load_earlier(pane),
+            // Over one pane of a split window, only that pane's page gives
+            // way to its terminal.
             Target::Terminal => {
-                if let Some(w) = self.current_window().map(|w| w.id.clone()) {
+                if self.tiles().is_some() {
+                    self.toggle_pane_view(pane);
+                } else if let Some(w) = self.current_window().map(|w| w.id.clone()) {
                     self.toggle_chat(&w);
                 }
             }

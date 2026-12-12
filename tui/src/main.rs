@@ -219,8 +219,10 @@ pub enum Drag {
     Window { host: String, session: String, window: String, start: usize, over: Option<usize>, moved: bool },
     Content,
     Side,
-    /// A press on the chat page: a selection, until the release.
-    Chat,
+    /// A press on the chat page: a selection, until the release. The
+    /// pane it started on: in a split window there is a page per agent
+    /// pane, and the selection stays on the one it began in.
+    Chat(String),
 }
 
 /// One row of the rail, and what a click on it means.
@@ -1902,8 +1904,16 @@ impl App {
                 };
                 self.open_tools_menu(at);
             }
-            KeyCode::Char('t') => match self.current_window().map(|w| w.id.clone()) {
-                Some(w) if self.window_agent(&w).is_some_and(|a| a.is_followed()) => self.toggle_chat(&w),
+            KeyCode::Char('t') => match self.current_window().map(|w| (w.id.clone(), w.pane.clone())) {
+                // Split into panes: the active pane alone turns between its
+                // page and its terminal.
+                Some((_, pane))
+                    if self.tiles().is_some()
+                        && self.h.chat.agents.iter().any(|a| a.pane == pane && a.is_followed()) =>
+                {
+                    self.toggle_pane_view(&pane)
+                }
+                Some((w, _)) if self.window_agent(&w).is_some_and(|a| a.is_followed()) => self.toggle_chat(&w),
                 _ => self.status = Some(("No agent conversation in this window".into(), false)),
             },
             KeyCode::Tab | KeyCode::Char('o') => {
@@ -2057,9 +2067,14 @@ impl App {
                 return;
             }
             // A selection keeps going wherever the pointer goes.
-            Drag::Chat if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
-                if let Some(pane) = self.chat_pane() {
-                    self.chat_mouse(&pane, mouse, layout.content);
+            Drag::Chat(ref pane) if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                let pane = pane.clone();
+                let area = match self.tiles() {
+                    Some(tiles) => tiles.into_iter().find(|t| t.pane == pane).map(|t| t.rect),
+                    None => Some(layout.content),
+                };
+                if let Some(area) = area {
+                    self.chat_mouse(&pane, mouse, area);
                 }
                 if let MouseEventKind::Up(_) = mouse.kind {
                     self.drag = Drag::None;
@@ -2085,11 +2100,29 @@ impl App {
             return self.side_mouse(mouse, side, &layout);
         }
         if layout.content.contains(at) {
-            if let Some(pane) = self.chat_pane() {
+            // A window split into panes: a page answers inside its own pane;
+            // a press on it makes that pane tmux's active one, as a click
+            // in tmux would. Everywhere else — a pane showing its terminal,
+            // a border to drag, the status line — is tmux's.
+            if let Some(tiles) = self.tiles() {
+                if let Some(tile) = tiles.into_iter().find(|t| t.chat && t.rect.contains(at)) {
+                    if let MouseEventKind::Down(button) = mouse.kind {
+                        self.focus = Focus::Tmux;
+                        if button == MouseButton::Left {
+                            self.drag = Drag::Chat(tile.pane.clone());
+                        }
+                        if let Some(w) = self.current_window().filter(|w| w.pane != tile.pane).cloned() {
+                            self.select_pane(&w.session, &w.id, &tile.pane);
+                        }
+                    }
+                    return self.chat_mouse(&tile.pane, mouse, tile.rect);
+                }
+                self.chat.hover = None;
+            } else if let Some(pane) = self.chat_pane() {
                 if let MouseEventKind::Down(button) = mouse.kind {
                     self.focus = Focus::Tmux;
                     if button == MouseButton::Left {
-                        self.drag = Drag::Chat;
+                        self.drag = Drag::Chat(pane.clone());
                     }
                 }
                 return self.chat_mouse(&pane, mouse, layout.content);
@@ -2149,6 +2182,7 @@ impl App {
     /// The frame, then the pictures over it.
     fn draw(&mut self, screen: &mut Screen) {
         self.chat.placements.clear();
+        self.chat.hits.clear();
         // Set again by the chat page if this frame draws a running clock.
         self.chat.tick = false;
         self.draw_frame(screen);
@@ -2234,8 +2268,32 @@ impl App {
             }
             if self.split == Split::Rail {
                 cursor = None;
+            } else if let Some(tiles) = self.tiles() {
+                // A window split into panes: tmux's drawing of all of it,
+                // then a page over each agent pane that shows one.
+                let term = self.embedded.term.lock();
+                let at = embed::draw(&term, buf, layout.content, self.outer.truecolor);
+                drop(term);
+                let keyboard = self.chat_pane();
+                if self.focus == Focus::Tmux && keyboard.is_none() {
+                    cursor = at;
+                }
+                let paged: Vec<_> = tiles.into_iter().filter(|t| t.chat && self.h.chat.pages.contains_key(&t.pane)).collect();
+                for tile in paged {
+                    for y in tile.rect.top()..tile.rect.bottom() {
+                        for x in tile.rect.left()..tile.rect.right() {
+                            if let Some(cell) = buf.cell_mut((x, y)) {
+                                cell.reset();
+                            }
+                        }
+                    }
+                    let at = self.draw_chat(buf, tile.rect, &tile.pane, true);
+                    if self.focus == Focus::Tmux && keyboard.as_ref() == Some(&tile.pane) {
+                        cursor = at;
+                    }
+                }
             } else if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
-                let at = self.draw_chat(buf, layout.content, &pane);
+                let at = self.draw_chat(buf, layout.content, &pane, false);
                 if self.focus == Focus::Tmux {
                     cursor = at;
                 }

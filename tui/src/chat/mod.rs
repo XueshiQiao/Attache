@@ -257,6 +257,10 @@ pub struct HostChat {
     /// Windows switched to their terminal: this program's own, like the
     /// Mac app's `terminalWindows` — tmux has no opinion about it.
     pub terminal: HashSet<String>,
+    /// Panes of a window split into panes that show their terminal while
+    /// the window shows chat pages (`tiles`): this program's own, like
+    /// `terminal`.
+    pub terminal_panes: HashSet<String>,
     /// The values behind the guard's placeholders, in memory only — never
     /// a file or a log: the vault on the host is the one place a value is
     /// kept.
@@ -271,8 +275,10 @@ pub struct HostChat {
     /// to the front host's pane and back to None by the next host on every
     /// frame, so each frame killed one `agents --watch --pane` and started
     /// another, whose first line asked for the next frame (2026-12-06: a
-    /// second host was enough; ~8192 children in minutes).
-    pub shown: Option<String>,
+    /// second host was enough; ~8192 children in minutes). Several when
+    /// the window in front is split into panes and shows a page over each
+    /// agent's pane (`tiles`).
+    pub shown: Vec<String>,
 }
 
 /// What is on the screen, whichever host it came from.
@@ -301,6 +307,20 @@ pub struct Chat {
 /// Pages kept following their conversation while not in front: switching
 /// back to one of them is instant.
 const KEEP: usize = 6;
+
+/// The smallest pane a page is drawn over; a narrower one shows its
+/// terminal, which tmux has drawn there anyway.
+const TILE_MIN_WIDTH: u16 = 30;
+const TILE_MIN_HEIGHT: u16 = 8;
+
+/// A pane of the window in front, where it is in the content half, and
+/// whether a page is drawn over it.
+#[derive(Clone, Debug)]
+pub struct Tile {
+    pub pane: String,
+    pub rect: ratatui::layout::Rect,
+    pub chat: bool,
+}
 
 impl App {
     fn stream(&mut self, args: Vec<String>, owner: Owner) -> Option<Stream> {
@@ -336,7 +356,7 @@ impl App {
                 }
             }
             Later::Watch { pane, generation } => {
-                let wanted = self.h.chat.shown.as_deref() == Some(pane.as_str());
+                let wanted = self.h.chat.shown.contains(&pane);
                 if let Some(page) = self.h.chat.pages.get(&pane) {
                     if page.watch_generation == generation && page.watch.is_none() && wanted {
                         self.start_watch(&pane);
@@ -448,7 +468,79 @@ impl App {
         if self.h.chat.terminal.contains(&window.id) {
             return None;
         }
+        // Split into panes: the keyboard is the active pane's, a page when
+        // that pane shows one, tmux's otherwise.
+        if let Some(tiles) = self.tiles() {
+            return tiles.into_iter().find(|t| t.chat && t.pane == window.pane).map(|t| t.pane);
+        }
         self.window_agent(&window.id).filter(|a| a.is_followed()).map(|a| a.pane.clone())
+    }
+
+    /// Every page in view: one per agent pane shown as a page when the
+    /// window is split into panes, else the one page in front.
+    pub fn shown_panes(&self) -> Vec<String> {
+        match self.tiles() {
+            Some(tiles) => tiles.into_iter().filter(|t| t.chat).map(|t| t.pane).collect(),
+            None => self.chat_pane().into_iter().collect(),
+        }
+    }
+
+    /// The current window's panes where tmux draws them in the content
+    /// half, when it has more than one and its chat pages are in front: a
+    /// page over each agent pane wide enough for one, tmux's own drawing
+    /// everywhere else — borders, status line, the other panes. The embedded
+    /// `tmux attach` is always the content half's size, so tmux has drawn
+    /// every pane exactly there underneath. None when the window has one
+    /// pane, shows its terminal, or does not fit the content half (another
+    /// client made it bigger): then the page is drawn the old way, one at a
+    /// time with tabs.
+    pub fn tiles(&self) -> Option<Vec<Tile>> {
+        if self.split == crate::Split::Rail {
+            return None;
+        }
+        let window = self.current_window()?;
+        if self.h.chat.terminal.contains(&window.id) {
+            return None;
+        }
+        let mut panes: Vec<(&String, &crate::model::PaneTitle)> =
+            self.h.pane_titles.iter().filter(|(_, t)| t.place.window == window.id).collect();
+        if panes.len() < 2 {
+            return None;
+        }
+        panes.sort_by_key(|(_, t)| t.index);
+        let content = self.layout().content;
+        let p = &panes[0].1.place;
+        if p.window_width > content.width || p.window_height + p.status_rows > content.height {
+            return None;
+        }
+        let top = content.y + if p.status_top { p.status_rows } else { 0 };
+        let mut tiles = Vec::new();
+        for (pane, t) in panes {
+            let place = &t.place;
+            // Zoomed, only the active pane is on the screen.
+            if place.zoomed && **pane != window.pane {
+                continue;
+            }
+            let rect = ratatui::layout::Rect {
+                x: content.x + place.left,
+                y: top + place.top,
+                width: place.width.min(content.right().saturating_sub(content.x + place.left)),
+                height: place.height.min(content.bottom().saturating_sub(top + place.top)),
+            };
+            let followed = self.h.chat.agents.iter().any(|a| &a.pane == pane && a.is_followed());
+            let roomy = rect.width >= TILE_MIN_WIDTH && rect.height >= TILE_MIN_HEIGHT;
+            let chat = followed && roomy && !self.h.chat.terminal_panes.contains(pane.as_str());
+            tiles.push(Tile { pane: pane.clone(), rect, chat });
+        }
+        Some(tiles)
+    }
+
+    /// One pane's page or terminal, in a window split into panes.
+    pub fn toggle_pane_view(&mut self, pane: &str) {
+        if !self.h.chat.terminal_panes.remove(pane) {
+            self.h.chat.terminal_panes.insert(pane.to_string());
+        }
+        self.cursor_style = None;
     }
 
     /// The agent that speaks for a window: the one in its active pane, when
@@ -493,8 +585,8 @@ impl App {
         let looking = !self.dash.open && self.refresher.focused();
         if let Some(window) = self.current_window().map(|w| w.id.clone()).filter(|_| looking) {
             // On a chat page only its own agent is in view; the terminal
-            // shows every pane.
-            let page = self.chat_pane();
+            // shows every pane, and so does a window split into panes.
+            let page = if self.tiles().is_some() { None } else { self.chat_pane() };
             let done: Vec<Vec<String>> = self
                 .h.chat
                 .agents
@@ -511,14 +603,14 @@ impl App {
             }
         }
 
-        let shown = self.chat_pane();
+        let shown = self.shown_panes();
         let agents = self.h.chat.agents.clone();
         for (pane, page) in self.h.chat.pages.iter_mut() {
             if let Some(found) = agents.iter().find(|a| &a.pane == pane) {
                 page.agent = Some(found.clone());
             }
         }
-        if let Some(pane) = shown.clone() {
+        for pane in shown.iter().cloned() {
             if !self.h.chat.pages.contains_key(&pane) {
                 let agent = agents.iter().find(|a| a.pane == pane).cloned();
                 self.h.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
@@ -534,14 +626,15 @@ impl App {
             }
         }
         if shown != self.h.chat.shown {
-            if let Some(old) = self.h.chat.shown.take() {
-                if let Some(page) = self.h.chat.pages.get_mut(&old) {
+            let old = std::mem::take(&mut self.h.chat.shown);
+            for gone in old.iter().filter(|p| !shown.contains(p)) {
+                if let Some(page) = self.h.chat.pages.get_mut(gone) {
                     page.watch_generation += 1;
                     page.watch = None;
                 }
             }
             self.h.chat.shown = shown.clone();
-            if let Some(pane) = &shown {
+            for pane in shown.iter().filter(|p| !old.contains(p)) {
                 self.start_watch(pane);
             }
         }
@@ -550,12 +643,14 @@ impl App {
         let alive: HashSet<&str> = self.h.chat.agents.iter().map(|a| a.pane.as_str()).collect();
         let shown_ref = self.h.chat.shown.clone();
         let mut drop: Vec<String> =
-            self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && Some(*p) != shown_ref.as_ref()).cloned().collect();
-        while self.h.chat.recent.len() > KEEP {
+            self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && !shown_ref.contains(p)).cloned().collect();
+        // Every page in view is kept, however many a split window shows.
+        let keep = KEEP.max(shown_ref.len());
+        while self.h.chat.recent.len() > keep {
             drop.push(self.h.chat.recent.remove(0));
         }
         for pane in drop {
-            if Some(&pane) == shown_ref.as_ref() {
+            if shown_ref.contains(&pane) {
                 continue;
             }
             self.h.chat.pages.remove(&pane);
