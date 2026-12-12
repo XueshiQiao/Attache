@@ -68,7 +68,7 @@ always two lines, the picture's height.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Open in Finder, Copy Path, Save as Project…, New Window, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Split ▸ (right or down, a new agent like the pane's or a shell), Zoom Pane / Restore Panes and Close Pane… (asks first) once the window has several panes, Open in Finder, Copy Path, Save as Project…, New Window, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
 | a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸, New Project…, New Session… |
 | an agent's line inside a window | (a window split into panes with an agent in more than one) click makes that pane tmux's active one, and the chat page shows its conversation; double-click renames that agent; right-click: the window's menu, its Rename for that agent |
 | anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, Tools ▸, Add Host…, Keyboard Commands… |
@@ -99,7 +99,11 @@ pane the active one. When the window is bigger than the content half
 page is drawn the old way: one at a time, with a row of tabs at its top,
 one per agent. Which conversation that page shows is tmux's active pane,
 so a click on a child line or a tab is a `select-pane`, and choosing a
-pane with tmux's own keys moves the page the same way; double-clicking a child line renames that agent, and its
+pane with tmux's own keys moves the page the same way. A zoomed window
+(`Ctrl-] z`, the page's Zoom button, or tmux's own) shows its one pane
+with those tabs, and a tab or a child line zooms the pane it names
+(`select-pane -Z`) instead of giving the window its panes back — Restore
+(or `Ctrl-] z` again) does that; double-clicking a child line renames that agent, and its
 right-click menu's Rename and Restore Title are that agent's. When all but
 one are gone the children go too, and the entry is that agent's again.
 
@@ -115,6 +119,9 @@ one are gone the children go too, and the entry is that agent's again.
 | `r` / `h` / `x` | rename / hide / kill (asks) the current window |
 | `m` | the current window's menu, driven by the arrow keys |
 | `t` | the current window's chat page / its terminal; in a window split into panes, the active pane's alone |
+| `%` / `"` | split the pane in front: beside it / below it. Its agent again, as a new conversation (`attache-cli split`), when its chat page is showing; the shell in its folder when its terminal is |
+| `z` | tmux's zoom: the pane in front alone, or every pane back |
+| `X` | close the pane in front (asks first; a window's last pane is closed by killing the window) |
 | `g` | open or close the Git tool |
 | `P` / `i` | open or close the pull requests / the issues of the window's repository |
 | `T` | the Tools menu: every tool, and Add Tool… |

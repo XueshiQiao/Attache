@@ -1018,7 +1018,12 @@ impl App {
     /// only when its pane is tmux's active one.
     pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, tiled: bool) -> Option<Position> {
         let paint = self.paint();
-        let tabs = if tiled { Vec::new() } else { self.pane_tabs(pane) };
+        let window_id = self.current_window().map(|w| w.id.clone()).unwrap_or_default();
+        let several = self.pane_count(&window_id) > 1;
+        let zoomed = self.window_zoomed(&window_id);
+        // Zoomed, the page is the one pane on the screen and the tabs are
+        // the way to the others; side by side, each agent has its page.
+        let tabs = if tiled && !zoomed { Vec::new() } else { self.pane_tabs(pane) };
         let active = !tiled || self.current_window().is_some_and(|w| w.pane == pane);
         let focused = active && self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
@@ -1078,7 +1083,10 @@ impl App {
             head.push(Run::new(format!("  {}", facts.join(" · ")), dim));
         }
         let button = " Terminal ";
-        let room = width.saturating_sub(str_width(button) + 1);
+        // In a window of several panes, tmux's zoom: this pane alone, or
+        // all of them back.
+        let zoom = several.then_some(if zoomed { " Restore " } else { " Zoom " });
+        let room = width.saturating_sub(str_width(button) + zoom.map_or(0, |z| str_width(z) + 1) + 1);
         let head = cut(head, room);
         // The status line goes under the composer, where a terminal
         // program keeps its own (the owner's call, 2026-11-29).
@@ -1088,6 +1096,12 @@ impl App {
         let start = bx;
         crate::overlay::put(buf, &mut bx, status_y, right, button, Style::new().fg(paint.accent()).bg(paint.card()));
         hits.push((Rect { x: start, y: status_y, width: bx - start, height: 1 }, Target::Terminal));
+        if let Some(z) = zoom {
+            let mut zx = start.saturating_sub(str_width(z) as u16 + 1);
+            let zstart = zx;
+            crate::overlay::put(buf, &mut zx, status_y, start.saturating_sub(1), z, Style::new().fg(paint.accent()).bg(paint.card()));
+            hits.push((Rect { x: zstart, y: status_y, width: zx - zstart, height: 1 }, Target::Zoom));
+        }
 
         // The composer, from the bottom up.
         let can_type = page.can_type();
@@ -1476,6 +1490,7 @@ impl App {
                     self.toggle_chat(&w);
                 }
             }
+            Target::Zoom => self.run_action(crate::Action::Zoom { pane: pane.to_string() }),
             Target::Stop => self.interrupt(pane),
             Target::Approve(n) => self.answer(pane, n),
             Target::Choose(n) => self.choose(pane, Some(n)),
@@ -1725,6 +1740,7 @@ impl App {
                 ("Click to copy the real value".into(), Style::new().fg(self.paint().dim())),
             ],
             Some(Target::Terminal) => vec![("Show this window's terminal (Ctrl-] t)".into(), Style::new())],
+            Some(Target::Zoom) => vec![("This pane alone, or every pane of the window back — tmux's zoom (Ctrl-] z)".into(), Style::new())],
             Some(Target::Pane(_)) => vec![("Show this pane's conversation (makes it tmux's active pane)".into(), Style::new())],
             Some(Target::Link(url)) => vec![(url, Style::new())],
             Some(Target::OpenFile(path)) => vec![(path, Style::new()), ("Click to open it".into(), Style::new().fg(self.paint().dim()))],

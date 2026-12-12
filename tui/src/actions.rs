@@ -8,6 +8,7 @@ use crate::host::{self, Request};
 use crate::overlay::{Choice, Dialog, Field, MenuItem};
 use crate::settings::Scope;
 use crate::{Action, App, MenuFor, Overlay, Purpose, tmux};
+use ratatui::layout::Position;
 
 /// Add Tool…'s choice of what a tool follows, as the dialog words it.
 const TOOL_SCOPES: [(Scope, &str); 3] = [
@@ -54,7 +55,11 @@ impl App {
                 items
             }
             MenuFor::Pane { session, window, col, row } => {
-                let mut items = self.window_menu(session, window, None);
+                // In a split window, the pane under the click.
+                let content = self.layout().content;
+                let at = Position { x: content.x + col, y: content.y + row };
+                let pane = self.tiles().and_then(|t| t.into_iter().find(|t| t.rect.contains(at))).map(|t| t.pane);
+                let mut items = self.window_menu(session, window, pane.as_deref());
                 items.push(MenuItem::separator());
                 items.push(MenuItem::action("tmux's Own Menu", Action::PassRightClick { col: *col, row: *row }));
                 items
@@ -71,6 +76,9 @@ impl App {
             .filter_map(|t| self.h.tags.iter().find(|tag| &tag.id == t))
             .map(|t| host::tag_color(&t.color))
             .collect();
+        // Splitting, zooming and closing act on the pane the menu was
+        // opened on, else tmux's active one.
+        let panes = self.pane_group(window, pane.unwrap_or(&w.pane));
         // On one agent's line of a window with several, Rename is that
         // agent's pane; elsewhere the pane the window is named after.
         let pane = pane.filter(|p| self.h.chat.agents.iter().any(|a| a.pane == *p && a.window == window)).map(str::to_string);
@@ -101,6 +109,8 @@ impl App {
             items.insert(0, MenuItem::action(label, Action::ToggleChat { window: window.into() }));
             items.insert(1, MenuItem::separator());
         }
+        items.push(MenuItem::separator());
+        items.extend(panes);
         items.push(MenuItem::separator());
         // Finder opens on the machine attache runs on; over ssh that is not
         // the screen the person is looking at.
@@ -139,6 +149,69 @@ impl App {
             }
         }
         items
+    }
+
+    /// Split ▸, Zoom Pane / Restore Panes and Close Pane… for `pane`. The
+    /// split's first two rows are what Ctrl-] % and Ctrl-] " do: the same
+    /// agent when the pane shows its chat page, the shell when it shows its
+    /// terminal (docs/split-panes.md); the other two are the other kind.
+    fn pane_group(&self, window: &str, pane: &str) -> Vec<MenuItem> {
+        let pane = pane.to_string();
+        let agent = self.h.chat.agents.iter().find(|a| a.pane == pane);
+        let mut agent_rows = Vec::new();
+        if let Some(a) = agent {
+            let label = a.label().to_string();
+            for (side, down) in [("Right", false), ("Down", true)] {
+                let mut item =
+                    MenuItem::action(format!("{side} · New {label}"), Action::Split { pane: pane.clone(), down, shell: false });
+                if self.h.cli.is_none() {
+                    item.enabled = false;
+                    item.hint = Some("needs attache-cli".into());
+                }
+                agent_rows.push(item);
+            }
+        }
+        let shell_rows: Vec<MenuItem> = [("Right", false), ("Down", true)]
+            .into_iter()
+            .map(|(side, down)| MenuItem::action(format!("{side} · Shell"), Action::Split { pane: pane.clone(), down, shell: true }))
+            .collect();
+        let agent_first = !agent_rows.is_empty() && !self.split_makes_shell(&pane);
+        let (mut first, second) = if agent_first { (agent_rows, shell_rows) } else { (shell_rows, agent_rows) };
+        for (item, key) in first.iter_mut().zip(["Ctrl-] %", "Ctrl-] \""]) {
+            item.hint.get_or_insert_with(|| key.into());
+        }
+        let mut sub = first;
+        if !second.is_empty() {
+            sub.push(MenuItem::separator());
+            sub.extend(second);
+        }
+        let mut items = vec![MenuItem::submenu("Split", sub)];
+        if self.pane_count(window) > 1 {
+            let mut zoom = MenuItem::action(
+                if self.window_zoomed(window) { "Restore Panes" } else { "Zoom Pane" },
+                Action::Zoom { pane: pane.clone() },
+            );
+            zoom.hint = Some("Ctrl-] z".into());
+            items.push(zoom);
+            let mut close = MenuItem::action("Close Pane…", Action::ClosePane { pane });
+            close.hint = Some("Ctrl-] X".into());
+            items.push(close);
+        }
+        items
+    }
+
+    pub fn pane_count(&self, window: &str) -> usize {
+        self.h.pane_titles.values().filter(|t| t.place.window == window).count()
+    }
+
+    pub fn window_zoomed(&self, window: &str) -> bool {
+        self.h.pane_titles.values().any(|t| t.place.window == window && t.place.zoomed)
+    }
+
+    /// What a split from `pane` starts by default: the shell unless the
+    /// pane shows its agent's chat page.
+    pub fn split_makes_shell(&self, pane: &str) -> bool {
+        !self.shown_panes().iter().any(|p| p == pane)
     }
 
     /// One row per tag, ticked where the window carries it; then making a
@@ -398,6 +471,45 @@ impl App {
                 d.destructive = true;
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
+            Action::Split { pane, down, shell } => {
+                if !tmux::is_id(&pane, '%') {
+                    return;
+                }
+                if shell || self.h.cli.is_none() {
+                    // tmux expands `-c` as a format: the folder of the pane
+                    // split from, as tmux knows it now.
+                    let side = if down { "-v" } else { "-h" };
+                    self.command(format!("split-window {side} -t {pane} -c '#{{pane_current_path}}'"));
+                } else {
+                    let mut args = vec!["split", pane.as_str()];
+                    if down {
+                        args.push("--down");
+                    }
+                    self.cli_run(args, Request::Split);
+                }
+            }
+            Action::Zoom { pane } => {
+                if tmux::is_id(&pane, '%') {
+                    self.command(format!("resize-pane -Z -t {pane}"));
+                }
+            }
+            Action::ClosePane { pane } => {
+                if !tmux::is_id(&pane, '%') {
+                    return;
+                }
+                let what = match self.h.chat.agents.iter().find(|a| a.pane == pane) {
+                    Some(a) => format!("Close this pane and its {}?", a.label()),
+                    None => "Close this pane?".to_string(),
+                };
+                let mut d = Dialog::new(what, Purpose::ClosePane { pane });
+                d.message = vec![
+                    "Whatever runs in the pane ends, including an AI agent mid-run.".into(),
+                    "To see one pane alone without ending the others, use Zoom Pane.".into(),
+                ];
+                d.confirm = "Close".into();
+                d.destructive = true;
+                self.overlay = Some(Overlay::Dialog(d.ready()));
+            }
             Action::ResumeCard { card } => {
                 if host::is_safe_id(&card) {
                     self.cli_run(vec!["restore", "resume", &card], Request::RestoreResume);
@@ -560,6 +672,11 @@ impl App {
             Purpose::KillWindow { window } => {
                 if tmux::is_id(&window, '@') {
                     self.command(format!("kill-window -t {window}"));
+                }
+            }
+            Purpose::ClosePane { pane } => {
+                if tmux::is_id(&pane, '%') {
+                    self.command(format!("kill-pane -t {pane}"));
                 }
             }
             Purpose::NewTag { window } => {
@@ -839,6 +956,12 @@ impl App {
                     }
                 }
             }
+            Request::Split => {
+                if let Some(why) = host::refusal(&lines, "split") {
+                    fail(self, why);
+                }
+                self.h.refresh_wanted = true;
+            }
             Request::ProjectOpen { session } => match host::refusal(&lines, "opened") {
                 Some(why) => fail(self, why),
                 None => {
@@ -897,7 +1020,11 @@ impl App {
         if !tmux::is_id(pane, '%') {
             return;
         }
-        self.command(format!("select-pane -t {pane}"));
+        // In a zoomed window, -Z zooms the chosen pane instead of giving
+        // the window its panes back (measured on next-3.9: a plain
+        // select-pane unzooms, -Z keeps it zoomed on the new pane).
+        let zoom = if self.window_zoomed(window) { "-Z " } else { "" };
+        self.command(format!("select-pane {zoom}-t {pane}"));
         self.select(session, Some(window));
     }
 

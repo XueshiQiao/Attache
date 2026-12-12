@@ -152,6 +152,15 @@ pub enum Action {
     ResumeAll,
     /// A card no pane holds, opened again as a window in `session`.
     Reopen { card: String, session: String },
+    /// A new pane beside `pane` (below with `down`): its agent again as a
+    /// new conversation (`attache-cli split`), or with `shell` the shell
+    /// in its folder (docs/split-panes.md).
+    Split { pane: String, down: bool, shell: bool },
+    /// tmux's zoom of `pane` (`resize-pane -Z`): it alone fills the
+    /// window, or the window has all its panes back.
+    Zoom { pane: String },
+    /// Asks first, then ends the pane and what runs in it.
+    ClosePane { pane: String },
 }
 
 /// What a dialog's confirm button does.
@@ -168,6 +177,7 @@ pub enum Purpose {
     SaveProject { id: Option<String> },
     RemoveProject { project: String },
     KillWindow { window: String },
+    ClosePane { pane: String },
     /// Moving a session's only window into another, which ends the session.
     NewSession,
     AddHost,
@@ -1904,6 +1914,21 @@ impl App {
                 };
                 self.open_tools_menu(at);
             }
+            // Splitting from the pane in front: its agent again when its
+            // chat page is showing, else the shell (docs/split-panes.md).
+            KeyCode::Char('%') | KeyCode::Char('"') => {
+                if let Some(pane) = self.current_window().map(|w| w.pane.clone()) {
+                    let shell = self.split_makes_shell(&pane);
+                    self.run_action(Action::Split { pane, down: key.code == KeyCode::Char('"'), shell });
+                }
+            }
+            KeyCode::Char('z') | KeyCode::Char('X') => match self.current_window().map(|w| (w.id.clone(), w.pane.clone())) {
+                Some((w, pane)) if self.pane_count(&w) > 1 => {
+                    let action = if key.code == KeyCode::Char('z') { Action::Zoom { pane } } else { Action::ClosePane { pane } };
+                    self.run_action(action);
+                }
+                _ => self.status = Some(("This window has one pane".into(), false)),
+            },
             KeyCode::Char('t') => match self.current_window().map(|w| (w.id.clone(), w.pane.clone())) {
                 // Split into panes: the active pane alone turns between its
                 // page and its terminal.

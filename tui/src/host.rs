@@ -35,6 +35,8 @@ pub enum Request {
     ProjectSave,
     ProjectRemove,
     ProjectOpen { session: String },
+    /// `split`: a new pane running the same agent.
+    Split,
     /// A new tag; when made from a window's menu, it goes on that window too.
     TagSave { put_on: Option<String> },
     TagRemove,

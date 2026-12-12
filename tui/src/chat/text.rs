@@ -25,6 +25,8 @@ pub enum Target {
     OpenFile(String),
     Earlier,
     Terminal,
+    /// tmux's zoom of the page's pane, or the window's panes back.
+    Zoom,
     /// One of the window's agent panes, in the tabs over a window split
     /// into panes with an agent in more than one: a click makes it tmux's
     /// active pane, and the page follows.

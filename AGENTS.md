@@ -385,6 +385,23 @@ paused, not restarted. Run after touching `tui/src/sidebar.rs`:
 (cd tui && cargo build --release) && Tools/TuiToolsCheck/run.sh
 ```
 
+**The TUI's splitting has one.** `Tools/TuiSplitCheck/run.sh` runs the
+TUI against a `-L` server with a scratch HOME and a window running
+`sleep`, and holds that `Ctrl-] %` and `Ctrl-] "` make a shell beside
+and below the pane in front, in that pane's folder (the session starts
+elsewhere, so the session's folder would show), that the window's menu
+offers Split, Zoom Pane / Restore Panes and Close Pane…, that `Ctrl-] z`
+zooms and gives the panes back, and that `Ctrl-] X` asks first, Return
+alone keeps the pane and only Close ends it. Mutation, measured
+2026-12-12: dropping the split's `-c '#{pane_current_path}'` fails the
+folder case. Splitting into an agent is `attache-cli split`, covered by
+`cli/tests/step10_split.rs`. Run after touching the pane menu, the
+split/zoom/close keys or `Action::Split`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiSplitCheck/run.sh
+```
+
 **The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
 runs the TUI in a shell that stays when it has gone, as a terminal tab
 does, against a `-L` server with a scratch HOME, and sends it SIGTERM and

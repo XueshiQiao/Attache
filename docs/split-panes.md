@@ -71,6 +71,25 @@ border is tmux's: the mouse goes to tmux, the layout changes, the pages
 follow. The owner tried it on 2026-12-12 with two Claudes and a shell and
 was satisfied, dragging included.
 
+## Zoom is how one pane is seen alone
+
+tmux has no command that hides a pane (checked on next-3.9's command
+list). Its zoom (`resize-pane -Z`) is the way: the owner chose it on
+2026-12-12 over moving a pane out to a window of its own and back
+(`break-pane` / `join-pane`), which would put a window in the rail and
+need a record of where it came from.
+
+```
+zoom:     Ctrl-] z, the window's menu (Zoom Pane), a page's Zoom button
+zoomed:   the one pane fills the window; a chat page there has the tabs
+          of the window's agents, and a tab or a rail child line zooms the
+          pane it names — `select-pane -Z` (measured on next-3.9: a plain
+          select-pane unzooms, -Z keeps the window zoomed on the new pane)
+restore:  Ctrl-] z again, Restore Panes on the menu, the page's Restore
+```
+
+Zoom is tmux's, so `tmux attach` from anywhere shows the same zoom.
+
 ## The phone shows one conversation at a time
 
 On phones and tablets alike (the owner, 2026-12-12): never two chat pages
@@ -80,10 +99,14 @@ TUI's rail.
 
 ## Steps
 
-1. attache-cli `split %N --right|--down` (agent pages) — exact argv of the
+Done so far: the TUI's pages over the panes (d905ad3); 1 and 2 below,
+with zoom (2026-12-12).
+
+1. attache-cli `split <%pane> [--down] [--shell]` — exact argv of the
    agent process, conversation flags dropped.
-2. TUI: Split Right / Split Down / Close Pane… in the window menu and on
-   `Ctrl-]` keys; from a terminal, a shell.
+2. TUI: Split ▸ (right or down; a new agent like the pane's, or a shell),
+   Zoom Pane / Restore Panes and Close Pane… in the window menu, and
+   `Ctrl-] %`, `"`, `z`, `X`; from a terminal, a shell.
 3. Android: the terminal's split menu keeps the folder and gains Close
    Pane; the chat page gains a split button and switches between a
    window's agents; the list groups a window's agents.
