@@ -943,6 +943,14 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         }
     }
 
+    // The first `tmux attach` was sized from a guessed rail width (30),
+    // before the app's own (34, or the one a restart carried) was known.
+    // Left alone, tmux kept drawing that many columns wider than the
+    // content half until the terminal was resized: its right edge out of
+    // sight, and a split window's chat pages never lined up with tmux's
+    // panes, so they fell back to one page with tabs and Restore seemed to
+    // do nothing (the owner, 2026-12-12, after two restarts).
+    app.relayout();
     let result = app.event_loop(&mut screen, rx);
     let carry = app.restart.then(|| {
         let mut c = restart::Carried {

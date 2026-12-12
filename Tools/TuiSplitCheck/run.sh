@@ -21,8 +21,20 @@ RUN=$(mktemp -d /tmp/attache-tuisplit.XXXXXX)
 RUN=$(cd "$RUN" && pwd -P)
 LOCAL="attache-tuisplit-$$"
 DRIVER="attache-tuisplit-driver-$$"
-mkdir -p "$RUN/home/.config/attache" "$RUN/w"
-local_() { "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
+mkdir -p "$RUN/home/.config/attache" "$RUN/w" "$RUN/bin"
+# A bash named `claude` that writes a session file as Claude does: enough
+# for attache-cli to call it Claude and for the TUI to draw its chat page.
+cp /bin/bash "$RUN/bin/claude"
+[ "$(uname)" = Darwin ] && codesign -s - -f "$RUN/bin/claude" 2> /dev/null
+cat > "$RUN/agent.sh" <<'AGENT'
+mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","statusUpdatedAt":1}' "$$" "$1" "$(pwd -P)" > "$HOME/.claude/sessions/$$.json"
+trap 'rm -f "$HOME/.claude/sessions/$$.json"; exit 0' HUP TERM
+while :; do sleep 1; done
+AGENT
+# HOME is the scratch one for the server too: its panes inherit it, and
+# the stand-in agents below write Claude's session files under it.
+local_() { env HOME="$RUN/home" "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
 driver() { "$TMUX_BIN" -u -L "$DRIVER" -f /dev/null "$@"; }
 # The TUI under test by the pid it wrote itself — never by its command
 # line: the person's own attache-tui is the same binary.
@@ -98,6 +110,22 @@ check "Close ended the pane" '[ "$(panes)" = 2 ] && ! local_ list-panes -t "$W" 
 prefix X
 driver send-keys -t drv Tab; sleep 0.3; driver send-keys -t drv Enter; sleep 1
 check "with one pane left, Ctrl-] X says so and closes nothing" '[ "$(panes)" = 1 ] && { prefix X; sleep 0.5; [ "$(panes)" = 1 ]; } && screen | grep -q "one pane"'
+
+# A window with an agent in each of two panes, made the current one: a
+# chat page over each, side by side; zoomed, one page and the banner;
+# restored, both pages again. The TUI must also have sized tmux to its
+# content half, or the pages fall back to one with tabs (after a restart
+# they did, 2026-12-12).
+local_ new-window -t '=Dev:' -c "$RUN/w" "$RUN/bin/claude $RUN/agent.sh c-one"
+local_ split-window -h -c "$RUN/w" "$RUN/bin/claude $RUN/agent.sh c-two"
+A=$(local_ display -p '#{window_id}')
+sleep 4
+pages() { screen | grep -o "Terminal" | wc -l | tr -d ' '; }
+check "two agent panes show two chat pages side by side" '[ "$(pages)" = 2 ]'
+prefix z
+check "zoomed, one page says it is zoomed" '[ "$(place "$A" "#{window_zoomed_flag}")" = 1 ] && [ "$(pages)" = 1 ] && screen | grep -q "Zoomed · 1 of 2 panes"'
+prefix z
+check "restored, both pages are back" '[ "$(place "$A" "#{window_zoomed_flag}")" = 0 ] && [ "$(pages)" = 2 ]'
 
 PID=$(tui_pid)
 quit_tui

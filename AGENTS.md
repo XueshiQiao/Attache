@@ -391,10 +391,14 @@ TUI against a `-L` server with a scratch HOME and a window running
 and below the pane in front, in that pane's folder (the session starts
 elsewhere, so the session's folder would show), that the window's menu
 offers Split, Zoom Pane / Restore Panes and Close Pane…, that `Ctrl-] z`
-zooms and gives the panes back, and that `Ctrl-] X` asks first, Return
-alone keeps the pane and only Close ends it. Mutation, measured
+zooms and gives the panes back, that `Ctrl-] X` asks first, Return
+alone keeps the pane and only Close ends it, and — with two stand-in
+Claudes (a bash named `claude` writing a session file under the scratch
+HOME) — that their chat pages are side by side, one with the "Zoomed"
+banner when zoomed, and both again when restored. Mutation, measured
 2026-12-12: dropping the split's `-c '#{pane_current_path}'` fails the
-folder case. Splitting into an agent is `attache-cli split`, covered by
+folder case; dropping the `relayout` before the event loop fails the
+side-by-side cases (tmux stayed sized from a guessed rail width). Splitting into an agent is `attache-cli split`, covered by
 `cli/tests/step10_split.rs`. Run after touching the pane menu, the
 split/zoom/close keys or `Action::Split`:
 
