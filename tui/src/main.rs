@@ -1728,6 +1728,9 @@ impl App {
                     std::thread::spawn(summon::touch);
                     self.listen_for_desktop_calls();
                     self.ask_outer_colours();
+                    // Back at the desktop after the phone or another
+                    // terminal sized the window: it is this TUI's again.
+                    self.claim_size();
                 }
                 let events = self.events.clone();
                 self.refresher.focus(gained, &events);

@@ -1044,10 +1044,30 @@ impl App {
         if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
             self.command(format!("select-window -t {window}"));
         }
-        if self.current_session().as_deref() != Some(session) {
-            if let Some(name) = self.own_client().map(|c| c.name.clone()).filter(|n| tmux::is_client_name(n)) {
-                self.command(format!("switch-client -c {name} -t {session}"));
-            }
+        // Always, even within the session: it also makes this TUI's client
+        // the one tmux sizes the window by (`claim_size`).
+        if let Some(name) = self.own_client().map(|c| c.name.clone()).filter(|n| tmux::is_client_name(n)) {
+            self.command(format!("switch-client -c {name} -t {session}"));
+        }
+    }
+
+    /// Makes this TUI's own client the one tmux sizes the current window
+    /// by. Under `window-size latest` (tmux's default) a window takes the
+    /// size of the client most recently used on it, and nothing on a chat
+    /// page goes through this client — keys go through attache-cli,
+    /// choosing a window through the control client — so a window last
+    /// used from a bigger terminal or the phone stayed that size, bigger
+    /// than the content half: a split window's pages could not line up and
+    /// fell back to one page, where Zoom and Restore showed nothing (the
+    /// owner, 2026-12-12: the window was 288x77 in a 195x57 content half).
+    /// Measured on next-3.9 with two clients: `select-window` from another
+    /// client and `refresh-client` leave the size alone; `switch-client -c
+    /// <client> -t <its own session>` makes that client the latest, and
+    /// the window takes its size. No option is changed.
+    pub fn claim_size(&mut self) {
+        let Some(session) = self.current_session().filter(|s| tmux::is_id(s, '$')) else { return };
+        if let Some(name) = self.own_client().map(|c| c.name.clone()).filter(|n| tmux::is_client_name(n)) {
+            self.command(format!("switch-client -c {name} -t {session}"));
         }
     }
 

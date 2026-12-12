@@ -395,10 +395,15 @@ zooms and gives the panes back, that `Ctrl-] X` asks first, Return
 alone keeps the pane and only Close ends it, and — with two stand-in
 Claudes (a bash named `claude` writing a session file under the scratch
 HOME) — that their chat pages are side by side, one with the "Zoomed"
-banner when zoomed, and both again when restored. Mutation, measured
+banner when zoomed, and both again when restored; and that after a
+bigger terminal used last makes the window its size, the TUI takes the
+window back when its terminal gains the focus or the window is chosen in
+it. Mutation, measured
 2026-12-12: dropping the split's `-c '#{pane_current_path}'` fails the
 folder case; dropping the `relayout` before the event loop fails the
-side-by-side cases (tmux stayed sized from a guessed rail width). Splitting into an agent is `attache-cli split`, covered by
+side-by-side cases (tmux stayed sized from a guessed rail width);
+dropping `claim_size` (and the always-sent `switch-client` in `select`)
+fails the two take-back cases. Splitting into an agent is `attache-cli split`, covered by
 `cli/tests/step10_split.rs`. Run after touching the pane menu, the
 split/zoom/close keys or `Action::Split`:
 

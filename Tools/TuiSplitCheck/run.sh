@@ -127,6 +127,21 @@ check "zoomed, one page says it is zoomed" '[ "$(place "$A" "#{window_zoomed_fla
 prefix z
 check "restored, both pages are back" '[ "$(place "$A" "#{window_zoomed_flag}")" = 0 ] && [ "$(pages)" = 2 ]'
 
+# A bigger terminal attached to the same session and used last makes the
+# window its size (window-size latest), bigger than the content half; the
+# pages fall back to one. When the TUI's terminal gains the focus again it
+# claims the window (switch-client on its own client) and tmux sizes the
+# window to it: two pages again (the owner's 288x77 window, 2026-12-12).
+driver new-session -d -s big -x 220 -y 60 "env HOME=$RUN/home $TMUX_BIN -u -L $LOCAL -f /dev/null attach -t Dev"
+sleep 1; driver send-keys -t big x; sleep 1.5
+check "a bigger terminal used last made the window bigger" '[ "$(place "$A" "#{window_width}")" -gt 150 ]'
+driver send-keys -t drv -l $'\e[I'; sleep 2
+check "the TUI gaining the focus took the window back: two pages" '[ "$(place "$A" "#{window_width}")" -lt 150 ] && [ "$(pages)" = 2 ]'
+driver send-keys -t big x; sleep 1.5
+prefix n; prefix p
+check "choosing the window from the TUI also takes it back" '[ "$(place "$A" "#{window_width}")" -lt 150 ] && [ "$(pages)" = 2 ]'
+driver kill-session -t big 2> /dev/null
+
 PID=$(tui_pid)
 quit_tui
 check "the TUI quit" '[ -n "$PID" ] && ! kill -0 "$PID" 2>/dev/null'
