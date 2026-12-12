@@ -100,7 +100,10 @@ TUI's rail.
 ## Steps
 
 Done so far: the TUI's pages over the panes (d905ad3); 1 and 2 below,
-with zoom (2026-12-12).
+with zoom (2026-12-12); 3 on the phone (AttacheAndroid a6efe446, b145)
+except grouping the list, which waits for the owner: the phone's list is
+grouped by state (needs you, working, done, idle), and grouping it by
+window instead changes what it is for.
 
 1. attache-cli `split <%pane> [--down] [--shell]` — exact argv of the
    agent process, conversation flags dropped.
