@@ -201,6 +201,73 @@ impl Host for RealHost {
     }
 }
 
+/// The arguments `pid` was started with, one word each, as the kernel has
+/// them: `/proc/<pid>/cmdline` on Linux, `KERN_PROCARGS2` on macOS. Not
+/// `ps -o args=`, which joins them with spaces, so an argument with a
+/// space in it (`--append-system-prompt "be brief"`) cannot be told from
+/// two. None for a process of another user, one that is gone, or a system
+/// with neither.
+pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        let words: Vec<String> =
+            bytes.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        return Some(words).filter(|w| !w.is_empty());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        darwin_argv(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// `KERN_PROCARGS2`: the argument count as an int, the executable's path,
+/// NULs up to the next word, then that many arguments, each ending in a
+/// NUL, then the environment (xnu's `bsd/kern/kern_sysctl.c`, `sysctl_procargsx`).
+#[cfg(target_os = "macos")]
+fn darwin_argv(pid: u32) -> Option<Vec<String>> {
+    let mut argmax: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: the buffer is an int and `size` says so.
+    let r = unsafe {
+        libc::sysctl(mib.as_mut_ptr(), 2, &mut argmax as *mut _ as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0)
+    };
+    if r != 0 || argmax <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; argmax as usize];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    // SAFETY: `size` is the buffer's length; the kernel writes at most that.
+    let r = unsafe {
+        libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr() as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0)
+    };
+    if r != 0 {
+        return None;
+    }
+    parse_procargs2(&buf[..size.min(buf.len())])
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    if argc <= 0 {
+        return None;
+    }
+    let mut at = 4;
+    // The executable's path, then the NULs that pad it.
+    at += buf[at..].iter().position(|b| *b == 0)?;
+    at += buf[at..].iter().position(|b| *b != 0)?;
+    let mut words = Vec::new();
+    for _ in 0..argc {
+        let end = at + buf.get(at..)?.iter().position(|b| *b == 0)?;
+        words.push(String::from_utf8_lossy(&buf[at..end]).into_owned());
+        at = end + 1;
+    }
+    Some(words)
+}
+
 /// The process table from `ps`, for a Unix that is neither Linux nor macOS.
 #[cfg(not(target_os = "macos"))]
 fn ps_processes() -> Vec<Process> {
@@ -502,6 +569,31 @@ mod tests {
     use super::*;
     #[cfg(target_os = "macos")]
     use std::process::Command;
+
+    #[test]
+    fn procargs2_gives_each_argument_whole() {
+        let mut buf = 3i32.to_ne_bytes().to_vec();
+        buf.extend(b"/usr/local/bin/claude\0\0\0\0claude\0--append-system-prompt\0be brief\0HOME=/x\0");
+        assert_eq!(parse_procargs2(&buf).unwrap(), ["claude", "--append-system-prompt", "be brief"]);
+        assert!(parse_procargs2(&buf[..20]).is_none());
+    }
+
+    /// The real thing: a process started with an argument holding a space
+    /// gets it back as one word.
+    #[test]
+    fn a_live_process_argv_keeps_spaces() {
+        let mut child = std::process::Command::new("/bin/sleep").args(["30"]).spawn().unwrap();
+        let words = process_argv(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(words.unwrap(), ["/bin/sleep", "30"]);
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "sleep 30; true", "a b"]).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let words = process_argv(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(words.unwrap(), ["/bin/sh", "-c", "sleep 30; true", "a b"]);
+    }
 
     #[test]
     fn a_proc_stat_line_reads_even_with_brackets_in_the_name() {

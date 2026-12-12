@@ -33,6 +33,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `project open <id> --session <$N>` | clients | a new window in that session, in the folder, running the command in the person's own shell |
 | `project draft <@window>` | clients | what saving that window would start from: its name, its folder, how its agent was started |
 | `project commands [--set <base64>]` | clients | the person's often-used commands, offered when a project is saved; `--set` replaces the list (one command a line) |
+| `split <%pane> [--down] [--shell]` | clients | a new pane beside the pane (below with `--down`), in its folder, running the same agent as a new conversation, or the shell (0.3.52; "Splitting a pane" below) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
@@ -94,6 +95,36 @@ window's active pane:
    line, 0.3.36 — not from tmux);
 2. else, with an agent in the window, its `topic`, else its `label`;
 3. else the program running in the pane (`#{pane_current_command}`).
+
+A window with an agent in two or more of its panes is named after none of
+them (2026-12-12, `docs/split-panes.md`): its name is the repository its
+active pane's folder is in, else that folder's name, and each agent is
+listed under it by the rule above. No pane of a window is its "main" one.
+
+### Splitting a pane
+
+`split <%pane> [--down] [--shell]` (0.3.52) makes a new pane in the
+pane's window, beside it or below it, in its folder
+(`#{pane_current_path}`), and answers
+`{"split":true,"window":"@N","pane":"%N","command":…}` or
+`{"split":false,"why"}`. It copies the pane it is given; there is no main
+pane to copy instead.
+
+- With an agent in the pane and no `--shell`, the new pane runs that
+  agent the way it was started — the program by its name and every option
+  on its command line, read from the kernel argument by argument — minus
+  whatever continues, resumes or names a conversation (`--resume`,
+  `--continue`, `--session-id`, `--name`, `--fork-session`, a worktree;
+  agy's `--conversation`, `-i`; codex's `resume`) and minus a first prompt
+  given on the line: a new conversation, not a copy. `command` is that
+  line, run as `project open` runs a command (the person's shell, a shell
+  left when it ends).
+- With `--shell`, or no agent in the pane, the new pane is the shell
+  tmux starts, in the same folder; `command` is null.
+
+Which options take a value is a table per agent, read from its `--help`
+(`split.rs`); an option the table does not know keeps the word after it
+unless that word has a space in it.
 
 The tmux window name is not used, and neither is anything a client works
 out of a title itself: what a title means is decided here. Renaming a

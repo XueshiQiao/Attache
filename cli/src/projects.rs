@@ -761,7 +761,7 @@ pub(crate) fn new_id() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn fail(what: &str, why: &str) -> i32 {
+pub(crate) fn fail(what: &str, why: &str) -> i32 {
     println!("{}", json!({ what: false, "why": why }));
     1
 }
@@ -876,7 +876,7 @@ fn run_save(args: &[String]) -> Option<i32> {
 
 /// One argument of a shell command line, quoted so the shell reads it back
 /// as exactly this text.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -885,7 +885,7 @@ fn sh_quote(s: &str) -> String {
 /// backslash and `\'` as a quote (fish's documentation, "Quotes"; not run
 /// here, there was no fish on the machine this was written on), so a
 /// backslash is doubled and a quote escaped in place.
-fn quote_for(shell: &str, s: &str) -> String {
+pub(crate) fn quote_for(shell: &str, s: &str) -> String {
     if shell.rsplit('/').next() == Some("fish") {
         format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
     } else {
@@ -894,7 +894,7 @@ fn quote_for(shell: &str, s: &str) -> String {
 }
 
 /// The shell tmux starts in a new pane.
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     tmux::lines(&["show-options", "-gv", "default-shell"])
         .into_iter()
         .next()
@@ -996,31 +996,21 @@ fn run_draft(window: &str) -> i32 {
 /// --dangerously-skip-permissions`, not `node /usr/lib/…/cli.js`, which
 /// names a file and says nothing a person would type.
 fn started_as(pid: u32, kind: &str) -> Option<String> {
-    let argv: Vec<String> = match fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(bytes) => bytes
-            .split(|b| *b == 0)
-            .filter(|a| !a.is_empty())
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect(),
-        // macOS: `ps` joins the arguments with spaces and that is all there
-        // is to read; an argument with a space in it comes out unquoted.
-        Err(_) => {
-            let out = std::process::Command::new("ps")
-                .args(["-o", "args=", "-p", &pid.to_string()])
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
-            String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_owned).collect()
-        }
-    };
+    let argv = crate::host::process_argv(pid)?;
     let (program, rest) = argv.split_first()?;
     if program.rsplit('/').next() != Some(kind) {
         return None;
     }
-    let plain = |a: &str| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_=./:,@%+".contains(c));
     let mut words = vec![kind.to_owned()];
-    words.extend(rest.iter().map(|a| if plain(a) { a.clone() } else { sh_quote(a) }));
-    Some(words.join(" "))
+    words.extend(rest.iter().cloned());
+    Some(shell_words(&words))
+}
+
+/// Words as one command line for a POSIX shell: a plain word as it is,
+/// anything else quoted.
+pub(crate) fn shell_words(words: &[String]) -> String {
+    let plain = |a: &str| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_=./:,@%+".contains(c));
+    words.iter().map(|a| if plain(a) { a.clone() } else { sh_quote(a) }).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
