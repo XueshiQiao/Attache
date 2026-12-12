@@ -733,6 +733,8 @@ impl App {
         } else {
             self.place(window)
         };
+        // A zoomed window shows one pane of several (rail.rs's ZOOMED_NOTE).
+        let place = if self.window_zoomed(&window.id) { format!("{}{place}", crate::rail::ZOOMED_NOTE) } else { place };
         let room = state_x.saturating_sub(x + 1);
         put(buf, &mut x, y, state_x, &head_truncate(&place, room as usize), dim);
     }

@@ -1019,7 +1019,8 @@ impl App {
     pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, tiled: bool) -> Option<Position> {
         let paint = self.paint();
         let window_id = self.current_window().map(|w| w.id.clone()).unwrap_or_default();
-        let several = self.pane_count(&window_id) > 1;
+        let pane_count = self.pane_count(&window_id);
+        let several = pane_count > 1;
         let zoomed = self.window_zoomed(&window_id);
         // Zoomed, the page is the one pane on the screen and the tabs are
         // the way to the others; side by side, each agent has its page.
@@ -1170,8 +1171,19 @@ impl App {
         // The tabs of a window with an agent in more than one pane, one
         // per agent, over the conversation.
         let mut top = area.y;
-        if !tabs.is_empty() {
+        // Zoomed, the page says so first: the other panes are only out of
+        // sight, and Restore brings them back.
+        let banner = (zoomed && several).then(|| format!("⤢ Zoomed · 1 of {pane_count} panes"));
+        if !tabs.is_empty() || banner.is_some() {
             let mut runs = Vec::new();
+            if let Some(b) = &banner {
+                runs.push(Run::decor(b.clone(), Style::new().fg(paint.amber())));
+                runs.push(Run::decor("  ", dim));
+                runs.push(Run::decor("Restore", Style::new().fg(paint.accent()).add_modifier(Modifier::UNDERLINED)).on(Target::Zoom));
+                if !tabs.is_empty() {
+                    runs.push(Run::decor("   ", dim));
+                }
+            }
             for (i, (tab_pane, mark, heading, phase, shown)) in tabs.iter().enumerate() {
                 if i > 0 {
                     runs.push(Run::decor(" │ ", Style::new().fg(paint.faint())));

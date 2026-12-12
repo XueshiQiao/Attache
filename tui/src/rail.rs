@@ -1778,6 +1778,12 @@ impl App {
                 let tmux = agent.filter(|_| children < 2).and_then(tmux_word);
                 let tmux_w = tmux.as_ref().map_or(0, |(w, _)| w.width() as u16 + 1);
                 let state_w = state.map(|(w, _)| w.width() as u16 + 1).unwrap_or(0) + tmux_w;
+                // A zoomed window shows one pane of several; said first, so
+                // the window does not pass for one with a single pane.
+                let zoomed = self.window_zoomed(&window.id);
+                if zoomed {
+                    put(buf, &mut x, y, edge, ZOOMED_NOTE, hl.mark(style, Color::Indexed(179)));
+                }
                 if children > 1 {
                     // The heading is already the repository; here its
                     // branch, when it is not the main line, and the count.
@@ -2061,6 +2067,9 @@ fn badge_key(kind: &str) -> Option<String> {
 
 /// The badge of a window with several agents: the panes glyph, white on
 /// slate, two cells by one.
+/// Before the second line of a zoomed window's entry.
+pub const ZOOMED_NOTE: &str = "⤢ zoomed · ";
+
 const PANES_BADGE: &str = "glyph:panes:ffffff:5a6478:2:1";
 
 /// Between a badge's key and the colour its copy is laid on

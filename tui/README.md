@@ -100,8 +100,9 @@ page is drawn the old way: one at a time, with a row of tabs at its top,
 one per agent. Which conversation that page shows is tmux's active pane,
 so a click on a child line or a tab is a `select-pane`, and choosing a
 pane with tmux's own keys moves the page the same way. A zoomed window
-(`Ctrl-] z`, the page's Zoom button, or tmux's own) shows its one pane
-with those tabs, and a tab or a child line zooms the pane it names
+(`Ctrl-] z`, the page's Zoom button, or tmux's own) says so — "⤢ zoomed"
+at the front of its entry's second line, and "⤢ Zoomed · 1 of N panes ·
+Restore" over its page — and shows its one pane with those tabs, and a tab or a child line zooms the pane it names
 (`select-pane -Z`) instead of giving the window its panes back — Restore
 (or `Ctrl-] z` again) does that; double-clicking a child line renames that agent, and its
 right-click menu's Rename and Restore Title are that agent's. When all but

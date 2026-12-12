@@ -79,11 +79,13 @@ driver send-keys -t drv Escape; sleep 0.5
 
 prefix z
 check "Ctrl-] z zoomed the pane" '[ "$(place "$W" "#{window_zoomed_flag}")" = 1 ]'
+check "the rail says the window is zoomed" 'screen | grep -q "⤢ zoomed"'
 prefix m
 check "zoomed, the menu says Restore Panes" 'screen | grep -q "Restore Panes"'
 driver send-keys -t drv Escape; sleep 0.5
 prefix z
 check "Ctrl-] z again gave the panes back" '[ "$(place "$W" "#{window_zoomed_flag}")" = 0 ]'
+check "the rail no longer says zoomed" '! screen | grep -q "⤢ zoomed"'
 
 prefix X
 check "Ctrl-] X asks first" 'screen | grep -q "Close this pane?"'
