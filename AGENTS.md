@@ -666,7 +666,7 @@ one of them presents as "the code is obviously correct and yet".
   600 ms before the rest — arrives in the client's active pane as keys.
   The phone's terminal held its answer for an "inline images?" prompt, so
   confirming it cleared an agent's prompt and left `Gi=31;OK` in it
-  (2026-12-12; fixed in its termlib, which now answers a query at once).
+  (2026-12-12; fixed in the app, which answers a query at once and asks nobody; termlib is left as it was).
   The TUI asks the same question itself at start (`outer::probe`, also
   i=31), and an answer read as keys after that put `Gi=31;OK` in a chat
   page's composer: `outer::Replies` drops a Kitty reply whenever it comes.
