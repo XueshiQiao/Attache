@@ -52,14 +52,19 @@ pub struct Pane {
     /// What the program in the pane last reported about itself with OSC
     /// 7501 (the Program Status Protocol), as tmux keeps it:
     /// `#{pane_program_state}` (`idle`, `working`, `blocked`, `done`,
-    /// `error`), `#{pane_program_name}` (the report's `app`) and
+    /// `error`), `#{pane_program_name}` (the report's `app`),
+    /// `#{pane_program_kind}` (what a `blocked` one waits for:
+    /// `permission`, `question`, `auth`, or any word a later revision of
+    /// the protocol adds, since tmux passes on whatever it is sent) and
     /// `#{pane_program_message}` (its `msg`, decoded). Empty on a tmux
     /// without the formats (3.8 and earlier expand an unknown one to
-    /// nothing) and while nothing has reported. Passed on beside the state
+    /// nothing; `pane_program_kind` came after the others, in tmux's
+    /// b5fa845f of 2026-12-14) and while nothing has reported. Passed on beside the state
     /// read from the screen, not used for it yet (issue #46): the owner
     /// wants to see both side by side first.
     pub program_state: String,
     pub program_name: String,
+    pub program_kind: String,
     pub program_message: String,
 }
 
@@ -106,6 +111,8 @@ impl Host for RealHost {
             "#{socket_path}",
             "#{pane_program_state}",
             "#{pane_program_name}",
+            // tmux turns a tab in it into the two characters `\t`.
+            "#{pane_program_kind}",
             // The protocol refuses a message with a control character in
             // it, a tab included, so it cannot carry the separator.
             "#{pane_program_message}",
@@ -117,8 +124,8 @@ impl Host for RealHost {
         let mut panes: Vec<Pane> = lines
             .iter()
             .filter_map(|line| {
-                let f: Vec<&str> = line.splitn(16, SEP).collect();
-                if f.len() != 16 || !f[0].starts_with('%') {
+                let f: Vec<&str> = line.splitn(17, SEP).collect();
+                if f.len() != 17 || !f[0].starts_with('%') {
                     return None;
                 }
                 Some(Pane {
@@ -138,8 +145,9 @@ impl Host for RealHost {
                     tags: String::new(),
                     program_state: f[12].into(),
                     program_name: f[13].into(),
-                    program_message: f[14].into(),
-                    title: f[15].into(),
+                    program_kind: f[14].into(),
+                    program_message: f[15].into(),
+                    title: f[16].into(),
                 })
             })
             .collect();

@@ -80,9 +80,13 @@ on a renamed pane, what a reset would put back), `label` (0.3.31: the
 agent's name for people, `Claude`, `Antigravity`, …), `program` (0.3.49:
 what the program in the pane last reported about itself with OSC 7501, the
 Program Status Protocol, as tmux keeps it — `state` (`idle`, `working`,
-`blocked`, `done`, `error`), `app` (`claude-code`, `antigravity`, …) and
-`message`, the last two null when not reported; null when the pane has no
-report or tmux keeps none, which is every tmux up to 3.8). `program` is
+`blocked`, `done`, `error`), `app` (`claude-code`, `antigravity`, …),
+`kind` (0.3.53: what a `blocked` program waits for — `permission`,
+`question`, `auth`, or any other word, since tmux passes on whatever it is
+sent; a client that does not know the word shows plain `blocked`) and
+`message`, the last three null when not reported; null when the pane has no
+report or tmux keeps none, which is every tmux up to 3.8; `kind` needs a
+tmux from 2026-12-14 or later, b5fa845f). `program` is
 passed on beside `state` and is not used for it yet (issue #46).
 
 ### A window's name

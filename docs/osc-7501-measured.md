@@ -8,12 +8,13 @@ plan this belongs to.
 
 Both agents report their state with OSC 7501, the Program Status Protocol
 (Mitchell Hashimoto, revision 0.4, 2026-10-10). The report carries more
-than tmux keeps: tmux keeps `state`, `app` and `msg` for one record per
-pane, and drops `kind`, which is the field that tells "waiting for your
+than tmux kept: tmux kept `state`, `app` and `msg` for one record per
+pane, and dropped `kind`, which is the field that tells "waiting for your
 approval" (`permission`) from "waiting for your answer" (`question`).
 Both agents send `kind`, every time they block. Neither sends `progress`,
-`title` or `id`. attache-cli 0.3.49 passes on what tmux keeps (`program`
-on each agent); `kind` is only to be had from tmux if tmux keeps it.
+`title` or `id`. tmux keeps `kind` too since 2026-12-14 (b5fa845f, from
+our tmux/tmux#6000), as `#{pane_program_kind}`; attache-cli 0.3.49 passes
+on what tmux keeps (`program` on each agent), and 0.3.53 adds `kind`.
 
 ## The protocol, briefly
 
@@ -49,8 +50,10 @@ one root record per pane in three formats:
 | `#{pane_program_state}` | `state` |
 | `#{pane_program_name}` | `app` |
 | `#{pane_program_message}` | `msg`, decoded |
+| `#{pane_program_kind}` | `kind`, since 2026-12-14 (see below) |
 
-Dropped: `kind`, `progress`, `title`, every record with an `id`. The
+Dropped: `progress`, `title`, every record with an `id` (and `kind`, until
+2026-12-14). The
 record is cleared on OSC 133 A, not on process exit.
 
 Why, in nicm's words on tmux issue 5713: he finds the protocol "far too
@@ -70,6 +73,23 @@ value on the root record — a `#{pane_program_kind}` — which does not
 conflict with the narrow design, and the case argued in that issue for
 reopening it ("seeing which of several agents is waiting for me") is the
 one `kind` answers.
+
+**Kept since 2026-12-14.** nicm applied tmux/tmux#6000 to OpenBSD
+(OpenBSD eb139b89, tmux b5fa845f "Keep the OSC 7501 kind of a blocked
+program status"). On the PR he first suggested folding it into the state
+(`blocked-permission`, `blocked-question`, `blocked-auth`), and kept it a
+separate field after the reply that plain `blocked` stays either way —
+`kind` is optional — so one equality test on the state still says
+"waiting". He changed two things when applying it:
+
+- `kind` is not checked against the protocol's three words. Any non-empty
+  value up to 32 bytes is kept, cleaned (control characters made visible,
+  `#(` defused): tmux does not use it, and a list would turn a new word
+  in a later revision into an incompatibility. So a reader must expect
+  any word, and treat one it does not know as plain `blocked`.
+- The formats tmux draws (tree and switch mode) show the kind and the app
+  through `q/e`, which doubles each `#` so a program cannot send a style
+  (`#[fg=red]`) into tmux's own display.
 
 ## How it was measured
 
@@ -173,21 +193,22 @@ query. No OSC 0/2 title, no progress, no notifications, no OSC 133.
 ## What this means for Attaché
 
 ```
-what we read today from tmux (attache-cli 0.3.49, `program`):
+what we read from tmux (attache-cli 0.3.49, `program`):
     state   idle / working / blocked / done / error   — both agents
     app     claude-code / antigravity
     msg     Claude: the step while working, what it waits on while blocked
             Antigravity: what it waits on while blocked, the reply when done
-what both agents send and tmux drops:
     kind    permission / question — tells "approve" from "answer"
-            → today still read from the screen
+            (attache-cli 0.3.53, on a tmux from 2026-12-14 or later)
 what neither agent sends:
     progress, title, id
 ```
 
-- `blocked` alone already says "needs you" without reading the screen;
-  telling approval from question still needs the screen, unless tmux
-  keeps `kind`.
+- `blocked` alone already says "needs you" without reading the screen,
+  and on a new enough tmux `kind` tells approval from question too.
+  Pressing a key still needs the screen: `input --if` checks the screen
+  it answers is still there, and the report says nothing about which
+  options a question offers.
 - `msg` is worth showing: it is the most direct "what is it doing / what
   does it want" there is.
 - `done` and `error` are meant to stay until seen — the same idea as the
@@ -198,7 +219,7 @@ what neither agent sends:
   `blocked`, shown in tree and switch mode, forwarded to the outer
   terminal; tested with a regress group and with Claude Code in a pane
   (`permission` at the approval, `question` at the question, both
-  forwarded).
+  forwarded). Applied 2026-12-14, with the two changes above.
 
 ## Reproducing
 

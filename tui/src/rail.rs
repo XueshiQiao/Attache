@@ -2228,9 +2228,15 @@ fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
 /// What the program in the pane reported about itself with OSC 7501, as
 /// tmux keeps it and attache-cli passed it on, in tmux's own words and
 /// marked as tmux's: `tmux:blocked`. Drawn beside attache-cli's word so the
-/// two can be compared (issue #46); None when tmux keeps no report.
+/// two can be compared (issue #46); None when tmux keeps no report. A
+/// blocked report that says what it waits for shows that instead
+/// (`tmux:question`), but only for the protocol's three words: tmux passes
+/// on any word up to 32 bytes, and the rail has no room for a long one.
 fn tmux_word(agent: &crate::agents::AgentRow) -> Option<(String, Color)> {
     let state = agent.program_state.as_deref()?;
+    if let ("blocked", Some(kind @ ("permission" | "question" | "auth"))) = (state, agent.program_kind.as_deref()) {
+        return Some((format!("tmux:{kind}"), Color::Indexed(214)));
+    }
     let colour = match state {
         "blocked" => Color::Indexed(214),
         "working" => Color::Indexed(74),
@@ -2288,6 +2294,24 @@ mod tests {
         assert_eq!(initials("视频下载"), "视");
         assert_eq!(initials("x"), "X");
         assert_eq!(initials("---"), "?");
+    }
+
+    #[test]
+    fn tmux_word_names_what_a_blocked_report_waits_for() {
+        let row = |program: &str| {
+            let o = crate::agents::object(&format!(
+                r#"{{"t":"agents","agents":[{{"pane":"%1","window":"@1","kind":"claude","state":"needs_you","program":{program}}}]}}"#
+            ))
+            .unwrap();
+            crate::agents::parse_agents(&o).remove(0)
+        };
+        let word = |program: &str| tmux_word(&row(program)).map(|(w, _)| w);
+        assert_eq!(word(r#"{"state":"blocked","kind":"question"}"#).as_deref(), Some("tmux:question"));
+        assert_eq!(word(r#"{"state":"blocked","kind":"auth"}"#).as_deref(), Some("tmux:auth"));
+        assert_eq!(word(r#"{"state":"blocked"}"#).as_deref(), Some("tmux:blocked"));
+        assert_eq!(word(r#"{"state":"blocked","kind":"something-new"}"#).as_deref(), Some("tmux:blocked"));
+        assert_eq!(word(r#"{"state":"working","kind":"question"}"#).as_deref(), Some("tmux:working"));
+        assert_eq!(word("null"), None);
     }
 
     #[test]

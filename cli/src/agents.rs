@@ -109,7 +109,7 @@ impl Agent {
     }
 
     /// The pane's OSC 7501 report as tmux keeps it, or null when there is
-    /// none: `{"state","app","message"}`. Beside `state`, not folded into
+    /// none: `{"state","app","kind","message"}`. Beside `state`, not folded into
     /// it (issue #46).
     fn program(&self) -> Value {
         let p = &self.pane;
@@ -119,6 +119,7 @@ impl Agent {
         json!({
             "state": p.program_state,
             "app": (!p.program_name.is_empty()).then_some(&p.program_name),
+            "kind": (!p.program_kind.is_empty()).then_some(&p.program_kind),
             "message": (!p.program_message.is_empty()).then_some(&p.program_message),
         })
     }

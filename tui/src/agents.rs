@@ -91,6 +91,10 @@ pub struct AgentRow {
     /// `blocked`, `done`, `error`); None on a tmux that keeps none. Drawn
     /// beside `phase` for comparison, never mixed into it (issue #46).
     pub program_state: Option<String>,
+    /// What a `blocked` report waits for (attache-cli 0.3.53,
+    /// `program.kind`): `permission`, `question`, `auth`, or a word a later
+    /// protocol adds; None when the report has none or tmux keeps none.
+    pub program_kind: Option<String>,
     /// The report's one-line message, when it has one.
     pub program_message: Option<String>,
 }
@@ -118,6 +122,7 @@ impl AgentRow {
             topic: opt_text(o, "topic"),
             cli_label: opt_text(o, "label"),
             program_state: o.get("program").and_then(Value::as_object).map(|p| text(p, "state")).filter(|s| !s.is_empty()),
+            program_kind: o.get("program").and_then(Value::as_object).and_then(|p| opt_text(p, "kind")),
             program_message: o.get("program").and_then(Value::as_object).and_then(|p| opt_text(p, "message")),
         })
     }
