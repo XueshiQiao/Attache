@@ -198,6 +198,7 @@ sidebar_shows_agent_text = true   # what the agent is doing, at its right
 git_tool_command = "lazygit"      # the Git tool
 tmux_socket = ""                  # this machine's server: a -L name, or a path for -S
 local_label = ""                  # the rail's heading for this machine, instead of "This machine"
+resume_after_tmux_restart = true  # after tmux restarts, put each agent back on its conversation without a click
 
 [[tool]]                          # a program of your own on the right (Add Tool… writes these)
 name = "htop"

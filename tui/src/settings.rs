@@ -100,6 +100,10 @@ pub const BUILT_IN_TOOLS: [&str; 3] = ["Git", "PRs", "Issues"];
 pub struct Settings {
     pub rail_git: bool,
     pub rail_agent_text: bool,
+    /// `resume_after_tmux_restart`: after tmux restarts, resume every
+    /// conversation the cards hold without waiting for the menu (the
+    /// owner's choice, 2026-12-14). On unless set to false.
+    pub resume_after_restart: bool,
     pub git_tool_command: Option<String>,
     /// This machine's tmux server: `-L name` or `-S path` from the top-level
     /// `tmux_socket` (the Mac app's key of the same name), empty for the
@@ -121,6 +125,7 @@ impl Default for Settings {
         Settings {
             rail_git: true,
             rail_agent_text: true,
+            resume_after_restart: true,
             git_tool_command: None,
             local_server: Vec::new(),
             hosts: Vec::new(),
@@ -299,6 +304,7 @@ pub fn parse(text: &str) -> Settings {
     };
     out.rail_git = flag("sidebar_shows_git", &mut out.problems);
     out.rail_agent_text = flag("sidebar_shows_agent_text", &mut out.problems);
+    out.resume_after_restart = flag("resume_after_tmux_restart", &mut out.problems);
     out.git_tool_command = table
         .get("git_tool_command")
         .and_then(|v| v.as_str())
@@ -739,8 +745,15 @@ mod tests {
     #[test]
     fn an_empty_file_is_every_default() {
         let s = parse("");
-        assert!(s.rail_git && s.rail_agent_text);
+        assert!(s.rail_git && s.rail_agent_text && s.resume_after_restart);
         assert!(s.hosts.is_empty() && s.problems.is_empty());
+    }
+
+    #[test]
+    fn resuming_after_a_restart_can_be_turned_off() {
+        assert!(!parse("resume_after_tmux_restart = false\n").resume_after_restart);
+        let s = parse("resume_after_tmux_restart = \"no\"\n");
+        assert!(s.resume_after_restart && s.problems.len() == 1);
     }
 
     #[test]

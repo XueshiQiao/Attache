@@ -155,8 +155,13 @@ which card. After a restart it takes the last save written before the
 server's `#{start_time}`, pairs line k with the k-th pane the new server
 made (resurrect rebuilds in the save's order; measured: 23 lines,
 `%1`…`%23`), checks folder and program, and only then moves the card to
-its new pane, its tags and name with it. Conversations are resumed only when asked (`restore resume`), into a
-pane whose agent has not had a turn; a card no pane holds any more (closed
+its new pane, its tags and name with it. Conversations are resumed by
+`restore resume`, into a pane whose agent has not had a turn; the TUI asks
+for every waiting card on its own as soon as the cards are matched
+(`resume_after_tmux_restart`, on unless set to false — the owner's choice,
+2026-12-14, after the menu below went unnoticed; resuming only starts the
+agent on its saved conversation, nothing reaches a model until someone
+writes in it). A card no pane holds any more (closed
 before the restart, or not brought back) can be opened again as a new
 window, its tags, title and conversation with it (`restore reopen`). The
 TUI offers both: "Resume Previous Conversation" on a window's menu, and on
@@ -354,8 +359,12 @@ the TUI quits outright; that the rail's menu offers to resume and to
 reopen once a card waits for either, and reopening makes the window with
 its tag, title and folder; and that a window's menu offers its waiting
 conversation — checked on the menu and never clicked, since a real
-`claude` on PATH would start. Mutation, measured 2026-12-08: not reading
-the order back from the cards fails the "came back" case. Build the TUI
+`claude` on PATH would start, which is also why `resume_after_tmux_restart`
+is off for all of that. Last, with it on, a waiting card is resumed without
+a click: the card names an agent attache-cli cannot resume, so the "Resumed
+0 of 1" its refusal leaves shows the TUI asked, and nothing starts.
+Mutation, measured 2026-12-08: not reading the order back from the cards
+fails the "came back" case. Build the TUI
 and run `cli/build-all.sh` first; run it after touching the rail's rows,
 `tag_filter.rs`, the drag, or the restore menus:
 

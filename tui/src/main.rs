@@ -347,6 +347,13 @@ pub struct HostState {
     /// The last `attache-cli restore`: conversations to resume and windows
     /// to open again after a restart of tmux.
     pub restore: Option<host::Restore>,
+    /// Cards this program has already asked attache-cli to resume on its
+    /// own, so a refusal is not asked again on every cards line.
+    pub resume_tried: std::collections::HashSet<String>,
+    /// Those resumes so far: asked, answered, resumed. The status line
+    /// says the count when the last answer is in; it is the rail's width,
+    /// so the words are few and a reason is left to the rail's menu.
+    pub resume_count: (usize, usize, usize),
     /// A window hidden while it was the active one, until tmux reports the
     /// selection has moved off it — otherwise "tmux made a hidden window
     /// active, so show it again" would undo the hide at once (AGENTS.md).
@@ -407,6 +414,8 @@ impl HostState {
             order: Vec::new(),
             order_loaded: false,
             restore: None,
+            resume_tried: std::collections::HashSet::new(),
+            resume_count: (0, 0, 0),
             hiding_active: None,
             chat: chat::HostChat::default(),
             link: hosts::Link::Up,
@@ -506,6 +515,8 @@ pub struct App {
     /// startup.
     rail_git: bool,
     rail_agent_text: bool,
+    /// `resume_after_tmux_restart` from the settings, read at startup.
+    resume_after_restart: bool,
     /// A wake is on its way to move the rail's "2m" on (`AppEvent::RailTick`).
     rail_tick_armed: bool,
 
@@ -855,6 +866,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         rail_scroll: 0,
         rail_git: settings.rail_git,
         rail_agent_text: settings.rail_agent_text,
+        resume_after_restart: settings.resume_after_restart,
         rail_tick_armed: false,
         overlay: None,
         drag: Drag::None,

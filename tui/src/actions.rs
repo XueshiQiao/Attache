@@ -791,12 +791,47 @@ impl App {
                 self.save_order();
             }
             let pending = r.cards.iter().filter(|c| c.here && c.resume_pending).count();
-            if pending > 0 && self.status.is_none() {
-                let what = if pending == 1 { "1 conversation".to_string() } else { format!("{pending} conversations") };
-                self.status = Some((format!("{what} from before tmux restarted can be resumed: right-click the rail"), false));
+            if pending > 0 && self.status.is_none() && !self.resume_after_restart {
+                // Short: the status line is the rail's width.
+                self.status = Some((format!("{} to resume: right-click", conversations(pending)), false));
             }
         }
+        if self.resume_after_restart && !r.waiting {
+            self.resume_on_its_own(&r);
+        }
         self.h.restore = Some(r);
+    }
+
+    /// After tmux restarted, every conversation the cards hold goes back
+    /// into its pane without a click (`resume_after_tmux_restart`, the
+    /// owner's choice, 2026-12-14: the menu was easy to miss). Resuming
+    /// only starts the agent on its saved conversation; nothing is sent to
+    /// a model until someone writes in it. attache-cli refuses a pane whose
+    /// agent has had a turn since, and answers "already" for one on its
+    /// conversation, so a second TUI or a later cards line does no harm;
+    /// each card is asked once per run all the same, so a refusal is not
+    /// asked again on every cards line.
+    fn resume_on_its_own(&mut self, r: &host::Restore) {
+        let cards: Vec<String> = r
+            .cards
+            .iter()
+            .filter(|c| c.here && c.resume_pending && host::is_safe_id(&c.id))
+            .map(|c| c.id.clone())
+            .filter(|id| !self.h.resume_tried.contains(id))
+            .collect();
+        if cards.is_empty() {
+            return;
+        }
+        let (asked, answered, _) = &mut self.h.resume_count;
+        if *asked == *answered {
+            self.h.resume_count = (0, 0, 0);
+        }
+        self.h.resume_count.0 += cards.len();
+        self.status = Some((format!("Resuming {}…", conversations(self.h.resume_count.0)), false));
+        for card in cards {
+            self.h.resume_tried.insert(card.clone());
+            self.cli_run(vec!["restore", "resume", &card], Request::RestoreResumeAuto);
+        }
     }
 
     /// The rail's order, onto attache-cli's cards, so it comes back after
@@ -896,6 +931,21 @@ impl App {
                     self.reload_restore();
                 }
             },
+            Request::RestoreResumeAuto => {
+                let resumed = host::refusal(&lines, "resumed").is_none();
+                let (asked, answered, ok) = &mut self.h.resume_count;
+                *answered += 1;
+                *ok += usize::from(resumed);
+                if *answered >= *asked {
+                    let words = if *ok == *asked {
+                        format!("Resumed {}", conversations(*asked))
+                    } else {
+                        format!("Resumed {ok} of {}", conversations(*asked))
+                    };
+                    self.status = Some((words, false));
+                }
+                self.reload_restore();
+            }
             Request::RestoreReopen { session } => match host::refusal(&lines, "reopened") {
                 Some(why) => fail(self, why),
                 None => {
@@ -1152,4 +1202,9 @@ fn short_path(path: &str) -> String {
     let path = if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_string() };
     let chars: Vec<char> = path.chars().collect();
     if chars.len() <= 36 { path } else { format!("…{}", chars[chars.len() - 35..].iter().collect::<String>()) }
+}
+
+/// "1 conversation", "19 conversations".
+fn conversations(n: usize) -> String {
+    if n == 1 { "1 conversation".into() } else { format!("{n} conversations") }
 }

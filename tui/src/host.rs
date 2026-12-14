@@ -58,6 +58,10 @@ pub enum Request {
     RestoreOrder,
     /// `restore resume`: a card's conversation, in its pane.
     RestoreResume,
+    /// `restore resume` started by the TUI itself after tmux restarted
+    /// (`resume_after_tmux_restart`), not by a click: a refusal is said
+    /// without the error colour, since nobody asked.
+    RestoreResumeAuto,
     /// `restore reopen`: a card no pane holds, as a new window there.
     RestoreReopen { session: String },
 }

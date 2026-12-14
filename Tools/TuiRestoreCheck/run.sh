@@ -50,7 +50,11 @@ bad() { echo "FAIL $1"; FAILED=$((FAILED + 1)); }
 # The TUI's settings in the file it used until 2026-12-09, which it moves
 # into config.toml when it starts (issue #51).
 printf 'tmux_socket = "%s"\n' "$LOCAL" > "$RUN/home/.config/attache-tui.toml"
+# Off until the last case: the waiting card below is a Claude's, and
+# resuming it on its own would start a real claude from PATH.
 cat > "$RUN/home/.config/attache/config.toml" <<'CFG'
+resume_after_tmux_restart = false
+
 [[tag]]
 id = "aa11"
 name = "Daily"
@@ -87,7 +91,10 @@ screen() { driver capture-pane -p -t drv; }
 row_of() { screen | grep -n -m1 -- "$1" | cut -d: -f1; }
 col_of() { screen | grep -m1 -- "$1" | python3 -c "import sys,unicodedata;l=sys.stdin.read();i=l.index(sys.argv[1]);print(sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in l[:i])+1)" "$1"; }
 click() { driver send-keys -t drv -l $'\e[<'"${3:-0}"';'"$1;$2"'M'; sleep 0.1; driver send-keys -t drv -l $'\e[<'"${3:-0}"';'"$1;$2"'m'; sleep 1; }
-titles() { screen | grep -E '^. *(At|┌┐)  ' | sed -E 's/^. *(At|┌┐)  //; s/│.*//; s/[ ●]*$//' | tr '\n' ';'; }
+# The rail's entries, top to bottom: each is its title, a second line and
+# a blank one, below the chips (the entries once began with the project's
+# initials, which the rail no longer draws here).
+titles() { screen | sed -n '/Untagged/,/Usage/p' | sed -E 's/│.*//' | awk 'NR > 1 && !/Usage/ { t = $0; gsub(/^[· ]+|[ ●]+$/, "", t); if (t == "") { fresh = 1; next } if (fresh) { print t; fresh = 0 } }' | tr '\n' ';'; }
 CARDS="$RUN/home/.local/state/attache/restore/cards.json"
 
 start_tui
@@ -174,5 +181,28 @@ driver send-keys -t drv Escape; sleep 0.5
 click 10 "$(row_of menupeek)" 2
 screen | grep -q "Resume Previous Conversation" && ok "menupeek's menu offers its conversation" || bad "menupeek's menu offers its conversation"
 driver send-keys -t drv Escape
+
+# With resume_after_tmux_restart on, the TUI resumes a waiting card
+# without a click. The card names an agent attache-cli cannot resume, so
+# its refusal is what shows that the TUI asked, and nothing is started.
+quit_tui
+python3 - "$CARDS" "$menupeek_pane" <<'PY'
+import json,sys,fcntl,os
+path,pane=sys.argv[1:3]
+with open(os.path.join(os.path.dirname(path),'cards.lock'),'a') as lk:
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    d=json.load(open(path))
+    for c in d['cards']:
+        if c.get('pane')==pane:
+            c['resume_pending']=True
+            c['agent']={'kind':'nothing-resumable','pid':None,'conversation':'c-test'}
+    tmp=path+'.t'; open(tmp,'w').write(json.dumps(d)); os.rename(tmp,path)
+PY
+sed -i '' 's/^resume_after_tmux_restart = false$/resume_after_tmux_restart = true/' "$RUN/home/.config/attache/config.toml"
+start_tui
+for _ in 1 2 3 4 5 6 7 8 9 10; do screen | grep -q "Resumed 0 of 1" && break; sleep 0.5; done
+screen | grep -q "Resumed 0 of 1 conversation" \
+    && ok "with the setting on, a waiting card is resumed without a click" \
+    || bad "with the setting on, a waiting card is resumed without a click: $(screen | grep -i resum | head -2)"
 
 [ $FAILED = 0 ] && echo "all pass" || { echo "$FAILED failed"; exit 1; }
