@@ -94,16 +94,33 @@ Zoom is tmux's, so `tmux attach` from anywhere shows the same zoom.
 
 On phones and tablets alike (the owner, 2026-12-12): never two chat pages
 side by side. The phone's chat page switches between the agents of one
-window; its list groups a window's agents under the window, like the
-TUI's rail.
+window.
+
+Its agent list (the host's page and the chat page's drawer, one
+component) keeps its state groups, and a window with agents in two or
+more panes is one entry in it (the owner, 2026-12-15, picked from
+`docs/android-drawer-window-card-designs.html`):
+
+```
+which group does the window go in?
+    its most urgent agent's: Needs you, else Working, else Done, else Idle
+    e.g. one agent waiting for you, one working → Needs you
+folded:   the most urgent agent's row, the edge of the next card under it,
+          the folder's name and "+N" above
+unfolded: every agent's row, in pane order, on a panel under the name
+          (a tap on the name or the edge; the window of the page being
+          read is always unfolded)
+```
+
+Each row has an avatar for the agent's kind, ringed in its state's
+colour. Nothing on it moves: the owner ruled out a spinning ring, which
+costs power and says nothing a still one does not.
 
 ## Steps
 
 Done so far: the TUI's pages over the panes (d905ad3); 1 and 2 below,
-with zoom (2026-12-12); 3 on the phone (AttacheAndroid a6efe446, b145)
-except grouping the list, which waits for the owner: the phone's list is
-grouped by state (needs you, working, done, idle), and grouping it by
-window instead changes what it is for.
+with zoom (2026-12-12); 3 on the phone (AttacheAndroid a6efe446, b145;
+the list's stacks in 8bb55fb0, b148).
 
 1. attache-cli `split <%pane> [--down] [--shell]` — exact argv of the
    agent process, conversation flags dropped.
