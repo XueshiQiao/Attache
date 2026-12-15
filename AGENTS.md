@@ -421,6 +421,21 @@ split/zoom/close keys or `Action::Split`:
 (cd tui && cargo build --release) && Tools/TuiSplitCheck/run.sh
 ```
 
+**The TUI's chat draft has one.** `Tools/TuiComposerCheck/run.sh` runs
+the TUI against a `-L` server with a scratch HOME and a stand-in Claude,
+and drives it with SGR mouse reports and the kitty protocol's Cmd+A
+(`ESC[97;9u`, Ghostty's encoding once its own binding is unbound). It holds
+that a click puts the draft's cursor where it lands, a double click takes
+the word, Cmd+A and Backspace empty the draft, Shift+Left selects, and
+Cmd+A in the window's terminal types nothing into the agent. Mutation,
+measured 2026-12-15: dropping the Cmd guard in `input::key` fails the last
+case. Run after touching `chat/composer.rs` or the draft's clicks in
+`chat/view.rs`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiComposerCheck/run.sh
+```
+
 **The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
 runs the TUI in a shell that stays when it has gone, as a terminal tab
 does, against a `-L` server with a scratch HOME, and sends it SIGTERM and

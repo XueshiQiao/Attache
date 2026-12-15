@@ -319,7 +319,7 @@ reads the screen again before pressing anything — never `send-keys`.
 | the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines with Copy over them (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
 | the docks | a permission menu (digits or clicks; an answer with a risk takes a second press), a question (digits, Enter submits a multiple choice), a panel (arrows, Tab, Enter, Esc), the working line (Esc stops the turn) |
 | pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
-| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll |
+| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll. It edits like a Mac text field: a click puts the cursor where it lands, a drag selects, a double click takes the word and a triple click the line, Shift+click and Shift with an arrow, Home or End select, Cmd+A selects the whole draft (see "Cmd keys" below); typing, pasting, Backspace or Delete replaces the selection, Ctrl+C or Cmd+C copies it, Cmd+X cuts it, Esc lets it go |
 
 Your messages are framed like the composer (with no background fill and a
 border one step brighter than the composer at rest), aligned on the right. The
@@ -465,3 +465,23 @@ Without the request, Shift+Enter can arrive in legacy `ESC[27;2;13~` form
 (which crossterm drops) or as a plain CR (which would send the message instead
 of inserting a newline). A terminal without the protocol (Terminal.app) ignores
 the request and treats Shift+Enter as Enter.
+
+## Cmd keys
+
+A Mac terminal keeps most Cmd keys for itself, and the TUI only hears one
+that the terminal has no binding for — and then only under the kitty
+protocol: Ghostty 1.4.0 sends an unbound Cmd+A as `ESC[97;9u` to a program
+that asked for the protocol, and nothing at all to one that did not (read in
+its `src/input/key_encode.zig`). Ghostty binds Cmd+A to its own
+`select_all`, which selects the screen's text and tells the program nothing,
+so for the chat page's Cmd+A add this to Ghostty's config:
+
+```
+keybind = super+a=unbind
+```
+
+A shell then gets nothing for Cmd+A, as Terminal.app gives it. Cmd+Left and
+Cmd+Right already work without it: Ghostty sends them as Ctrl+A and Ctrl+E,
+and Cmd+Backspace as Ctrl+U. Cmd+C and Cmd+V stay Ghostty's; Ctrl+C copies a
+selection in the draft. In a terminal view the TUI passes no Cmd key on to
+tmux: encoded without the modifier, Cmd+A would type an `a`.

@@ -11,6 +11,14 @@ pub fn key(event: &KeyEvent, mode: TermMode) -> Option<Vec<u8>> {
         return None;
     }
     let m = event.modifiers;
+    // Cmd with a key the terminal kept no binding for (Cmd+A, once
+    // Ghostty's select_all is unbound so the chat page's draft can have
+    // it): nothing, as Ghostty itself sends for Cmd keys to a program that
+    // has not asked for the kitty protocol. Encoded without the modifier,
+    // Cmd+A would type an `a` into the agent.
+    if m.intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META) {
+        return None;
+    }
     let alt = m.contains(KeyModifiers::ALT);
     let ctrl = m.contains(KeyModifiers::CONTROL);
     let shift = m.contains(KeyModifiers::SHIFT);

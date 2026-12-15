@@ -138,6 +138,15 @@ pub struct Page {
     /// The last press: when, where, and how many in a row (double and
     /// triple clicks).
     pub last_press: Option<(std::time::Instant, (usize, u16), u8)>,
+    /// Where the last frame drew the draft's text — the box inside its
+    /// border — and which of the draft's rows is the box's first, so a
+    /// click there can put the cursor where it landed.
+    pub composer_area: Option<(ratatui::layout::Rect, usize)>,
+    /// A press in the draft is being dragged to select.
+    pub composer_selecting: bool,
+    /// The last press in the draft: when, at which character, and how many
+    /// in a row (a double click takes the word, a triple the line).
+    pub composer_press: Option<(std::time::Instant, usize, u8)>,
 }
 
 impl Page {
@@ -183,6 +192,9 @@ impl Page {
             selection: None,
             selecting: false,
             last_press: None,
+            composer_area: None,
+            composer_selecting: false,
+            composer_press: None,
         }
     }
 

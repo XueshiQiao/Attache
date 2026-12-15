@@ -676,6 +676,27 @@ fn page_position(page: &Page, at: Position, clamp: bool) -> Option<(usize, u16)>
     Some((line, col))
 }
 
+/// The character of the draft under `at`, when `at` is on the draft's
+/// text; with `clamp` (a drag), a point above the box is the draft's start
+/// and one below it the draft's end.
+fn composer_place(page: &Page, at: Position, clamp: bool) -> Option<usize> {
+    let (area, first) = page.composer_area?;
+    // The border and the padding beside the text count as its edge: the
+    // text starts two cells in, and a click there is meant for it.
+    let inside = at.y >= area.y && at.y < area.bottom() && at.x + 2 >= area.x && at.x < area.right() + 2;
+    if !inside && !clamp {
+        return None;
+    }
+    if at.y < area.y {
+        return Some(0);
+    }
+    if at.y >= area.bottom() {
+        return Some(page.composer.place_at(usize::MAX, 0));
+    }
+    let row = first + (at.y - area.y) as usize;
+    Some(page.composer.place_at(row, at.x.saturating_sub(area.x) as usize))
+}
+
 /// What Copy Message copies for a row: what was said, as it was written.
 fn source_text(row: &Row) -> Option<String> {
     match row {
@@ -1145,6 +1166,19 @@ impl App {
                 crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), text, Style::new());
             }
         }
+        let text_area = Rect { x: x + 2, y: box_top + 1, width: right.saturating_sub(2).saturating_sub(x + 2), height: shown_rows as u16 };
+        page.composer_area = Some((text_area, first));
+        let sel_bg = paint.selection();
+        for (row, from, to) in page.composer.selected_cells() {
+            let Some(r) = row.checked_sub(first).filter(|r| *r < shown_rows) else { continue };
+            for c in from..to {
+                if (c as u16) < text_area.width {
+                    if let Some(cell) = buf.cell_mut((text_area.x + c as u16, text_area.y + r as u16)) {
+                        cell.set_bg(sel_bg);
+                    }
+                }
+            }
+        }
         let bottom = box_top + box_h - 1;
         let mut bxx = x;
         crate::overlay::put(buf, &mut bxx, bottom, right, &format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border);
@@ -1541,6 +1575,23 @@ impl App {
                     return self.act(pane, target);
                 }
                 let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
+                // In the draft: the cursor goes where the click landed, as
+                // in an editor, and a drag from there selects.
+                if let Some(place) = composer_place(page, at, false) {
+                    page.selection = None;
+                    page.esc_armed = false;
+                    let count = match page.composer_press {
+                        Some((when, was, n)) if was == place && when.elapsed() < std::time::Duration::from_millis(400) => n % 3 + 1,
+                        _ => 1,
+                    };
+                    page.composer_press = Some((std::time::Instant::now(), place, count));
+                    page.composer_selecting = count == 1;
+                    match count {
+                        1 => page.composer.press(place, mouse.modifiers.contains(ratatui::crossterm::event::KeyModifiers::SHIFT)),
+                        n => page.composer.select_around(place, n == 3),
+                    }
+                    return;
+                }
                 let Some(pos) = page_position(page, at, false) else {
                     page.selection = None;
                     return;
@@ -1580,6 +1631,12 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
+                if page.composer_selecting {
+                    if let Some(place) = composer_place(page, at, true) {
+                        page.composer.drag_to(place);
+                    }
+                    return;
+                }
                 if !page.selecting {
                     return;
                 }
@@ -1598,6 +1655,7 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
+                page.composer_selecting = false;
                 if !page.selecting {
                     return;
                 }
@@ -1644,6 +1702,14 @@ impl App {
     /// A key while the page has the keyboard. Every key that could reach
     /// the agent names the screen it is for; the rest edit the draft.
     pub fn chat_key(&mut self, pane: &str, key: &KeyEvent) {
+        // A Cmd key reaches here only when the terminal has no binding of
+        // its own for it. The draft takes Cmd+A, C, X and the arrows; no
+        // other one may answer a dock or choose in a picker as if Cmd were
+        // not held.
+        let cmd = key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::SUPER);
+        if cmd && !matches!(key.code, KeyCode::Char('a' | 'c' | 'x') | KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down) {
+            return;
+        }
         let Some(page) = self.h.chat.pages.get_mut(pane) else { return };
         page.notice = None;
         if key.code != KeyCode::Esc {
@@ -1657,6 +1723,28 @@ impl App {
                 return self.copy_selection(pane);
             }
             page.selection = None;
+        }
+        // Text selected in the draft: Ctrl+C copies it instead of clearing
+        // the draft, and so does Cmd+C when the terminal passes it on; Cmd+X
+        // copies it and takes it out.
+        if let Some(text) = page.composer.selected_text() {
+            use ratatui::crossterm::event::KeyModifiers as M;
+            let ctrl = key.modifiers.contains(M::CONTROL);
+            let cmd = key.modifiers.contains(M::SUPER);
+            match key.code {
+                KeyCode::Char('c') if ctrl || cmd => {
+                    self.copy_to_clipboard(&text);
+                    self.status = Some(("Copied".into(), false));
+                    return;
+                }
+                KeyCode::Char('x') if cmd => {
+                    page.composer.delete_selection();
+                    self.copy_to_clipboard(&text);
+                    self.status = Some(("Cut".into(), false));
+                    return;
+                }
+                _ => {}
+            }
         }
         let page_h = 10;
         let alt = key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::ALT);
@@ -1713,6 +1801,11 @@ impl App {
             if page.can_stop() {
                 page.esc_armed = false;
                 return self.interrupt(pane);
+            }
+            // Esc with part of the draft selected only lets the selection go.
+            if page.composer.selection().is_some() {
+                page.composer.drop_selection();
+                return;
             }
             if page.composer.text.is_empty() {
                 page.esc_armed = false;
