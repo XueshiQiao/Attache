@@ -691,6 +691,10 @@ one of them presents as "the code is obviously correct and yet".
   The phone's terminal held its answer for an "inline images?" prompt, so
   confirming it cleared an agent's prompt and left `Gi=31;OK` in it
   (2026-12-12; fixed in the app, which answers a query at once and asks nobody; termlib is left as it was).
+  That answer still went through termlib's main-thread callback and was
+  late again while a chat page opened on a fresh connection (2026-12-15),
+  so the app now answers from the bytes as they arrive, on the relay's
+  thread, and drops termlib's own answer (`KittyQueryReplies`, b149).
   The TUI asks the same question itself at start (`outer::probe`, also
   i=31), and an answer read as keys after that put `Gi=31;OK` in a chat
   page's composer: `outer::Replies` drops a Kitty reply whenever it comes.
