@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安卓左侧菜单：几个 agent 的窗口长什么样（第二轮，四版）</title>
+<style>
+  :root {
+    --bg: #fcf8f1; --ink: #1f1d1a; --dim: #7a7468; --faint: #a8a194; --rule: #e7ddcc;
+    --row: #f3ecdf; --row2: #ece3d3; --sel: #dde6f6; --selink: #1d4fa3;
+    --needbg: #fde3d8; --needink: #a33710; --need: #e0571f;
+    --work: #2f6fd6; --done: #2e8b57; --idle: #a39d91;
+    --claude: #d97757; --codex: #1d1d1f; --agy: #4a7cf0;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e9e3d6; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Roboto, sans-serif; color: var(--ink); }
+  header.page, section.option { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+  header.page { padding-top: 20px; }
+  h1 { margin: 0 0 8px; font-size: 21px; }
+  header.page p { margin: 4px 0; color: #5d584e; font-size: 14px; line-height: 1.65; max-width: 1000px; }
+  pre { background: #f5efe2; border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; overflow-x: auto; max-width: 1000px; }
+  section.option { margin-top: 30px; margin-bottom: 30px; }
+  section.option h2 { font-size: 18px; margin: 0 0 6px; }
+  .why { font-size: 14px; color: #4d483f; line-height: 1.65; margin: 0 0 10px; max-width: 1000px; }
+  .pros { display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+  .pros div { max-width: 480px; }
+  .pros .good::before { content: "好处　"; color: var(--done); font-weight: 700; }
+  .pros .bad::before { content: "代价　"; color: var(--need); font-weight: 700; }
+  .pros .data::before { content: "数据　"; color: var(--work); font-weight: 700; }
+  .rowwrap { display: flex; gap: 30px; flex-wrap: wrap; align-items: flex-start; }
+  .cap { font-size: 12.5px; color: #6b665b; margin: 6px 4px 0; max-width: 350px; line-height: 1.5; }
+
+  /* device */
+  .phone { width: 352px; height: 740px; border-radius: 30px; border: 9px solid #1d1c1a; overflow: hidden; position: relative; background: #cfc8bb; }
+  .drawer { position: absolute; left: 0; top: 0; bottom: 0; width: 306px; background: var(--bg); border-radius: 0 20px 20px 0; padding: 12px 10px 0; overflow: hidden; display: flex; flex-direction: column; box-shadow: 4px 0 20px rgba(0,0,0,.2); }
+  .behind { position: absolute; left: 306px; right: 0; top: 0; bottom: 0; background: rgba(0,0,0,.3); }
+  .dh { display: flex; align-items: center; padding: 2px 6px 4px; font-size: 17px; font-weight: 650; }
+  .dh .plus { margin-left: auto; color: var(--work); font-size: 22px; font-weight: 400; }
+  .list { flex: 1; overflow: hidden; }
+  .gh { font-size: 11.5px; letter-spacing: .4px; color: var(--dim); font-weight: 650; margin: 12px 6px 6px; text-transform: uppercase; display: flex; align-items: center; gap: 6px; }
+  .gh .n { background: var(--row2); border-radius: 8px; padding: 0 6px; font-size: 10.5px; }
+  .gh.needs { color: var(--needink); }
+  .usage { flex: none; border-top: 1px solid var(--rule); margin: 0 -10px; padding: 9px 16px 13px; font-size: 11.5px; color: var(--dim); background: #f6efe2; }
+
+  /* agent avatar: the kind's mark on its colour, ringed by the state */
+  .av { width: 30px; height: 30px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 14px; font-weight: 700; position: relative; }
+  .av.sm { width: 22px; height: 22px; font-size: 11px; }
+  .av.xs { width: 18px; height: 18px; font-size: 9.5px; }
+  .k-claude { background: var(--claude); } .k-codex { background: var(--codex); } .k-agy { background: var(--agy); }
+  .av.s-need { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--need); animation: pulse 1.6s ease-in-out infinite; }
+  .av.s-done { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--done); }
+  .av.s-idle { opacity: .55; }
+  .av.s-work::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--work); border-right-color: var(--work); animation: spin 1.1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 2px var(--bg), 0 0 0 6px rgba(224,87,31,.35); } }
+
+  .pill { font-size: 10px; font-weight: 650; border-radius: 9px; padding: 1px 7px; flex: none; white-space: nowrap; }
+  .p-need { background: var(--need); color: #fff; }
+  .p-work { background: #e1eafa; color: var(--work); }
+  .p-done { background: #e1f1e7; color: var(--done); }
+  .p-idle { background: var(--row2); color: var(--dim); }
+  .tag { font-size: 9.5px; border-radius: 8px; padding: 0 6px; border: 1px solid; white-space: nowrap; }
+  .tg1 { color: #a0521a; border-color: #e3b48e; background: #fbeee2; }
+  .tg2 { color: #2f6b45; border-color: #a9d1b6; background: #e8f4ec; }
+  .age { font-size: 11px; color: var(--dim); flex: none; }
+  .proj { width: 26px; height: 26px; border-radius: 8px; flex: none; display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 750; color: #fff; }
+  .pj1 { background: #5b6fa8; } .pj2 { background: #3f8f7d; } .pj3 { background: #8d6bb8; }
+
+  /* a single agent's row, the same in every version */
+  .one { display: flex; align-items: center; gap: 10px; background: var(--row); border-radius: 16px; padding: 9px 11px; margin-bottom: 6px; }
+  .one .m { flex: 1; min-width: 0; }
+  .one .t { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .one .s { font-size: 11.5px; color: var(--dim); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ---------- version 1: stacked cards ---------- */
+  .stack { position: relative; margin-bottom: 18px; }
+  .stack .label { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--dim); margin: 0 4px 4px; }
+  .stack .label b { color: #4f4a41; font-weight: 650; }
+  .stack .label .more { margin-left: auto; color: var(--work); font-weight: 600; }
+  .stack .top { position: relative; z-index: 3; display: flex; align-items: center; gap: 10px; border-radius: 16px; padding: 10px 11px; background: var(--row); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .stack .top.need { background: var(--needbg); }
+  .stack .top .m { flex: 1; min-width: 0; }
+  .stack .top .t { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stack .top.need .t { color: var(--needink); }
+  .stack .top .s { font-size: 11.5px; color: var(--dim); margin-top: 1px; }
+  .stack .peek { position: absolute; left: 10px; right: 10px; height: 16px; border-radius: 0 0 14px 14px; background: var(--row2); bottom: -8px; z-index: 2; box-shadow: 0 1px 2px rgba(0,0,0,.06); display: flex; align-items: flex-end; justify-content: center; padding-bottom: 1px; }
+  .stack .peek2 { left: 22px; right: 22px; bottom: -14px; z-index: 1; background: #e3d9c7; }
+  .group { background: var(--row2); border-radius: 18px; padding: 6px; margin-bottom: 8px; }
+  .group .gl { display: flex; align-items: center; gap: 7px; padding: 4px 6px 7px; font-size: 13px; font-weight: 650; }
+  .group .gl .fold { margin-left: auto; font-size: 11.5px; color: var(--work); font-weight: 600; }
+  .group .one { background: var(--bg); margin-bottom: 5px; }
+  .group .one:last-child { margin-bottom: 0; }
+  .group .one.need { background: var(--needbg); }
+  .group .one.need .t { color: var(--needink); font-weight: 600; }
+  .group .one.cur { background: var(--sel); box-shadow: inset 0 0 0 1.5px #9db7e6; }
+  .group .one.cur .t { color: var(--selink); font-weight: 600; }
+
+  /* ---------- version 2: the window's layout ---------- */
+  .wl { background: var(--row); border-radius: 18px; padding: 9px 9px 9px; margin-bottom: 8px; }
+  .wl.hot { box-shadow: inset 0 0 0 1.5px #f0b49b; }
+  .wl .hd { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; }
+  .wl .hd .t { font-size: 14px; font-weight: 650; }
+  .wl .hd .s { font-size: 11px; color: var(--dim); }
+  .wl .hd .r { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+  .lay { display: grid; gap: 4px; height: 128px; }
+  .lay.short { height: 84px; }
+  .blk { border-radius: 11px; background: var(--bg); padding: 7px 8px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0; overflow: hidden; border: 1px solid var(--rule); }
+  .blk .bt { font-size: 12.5px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .blk .bb { display: flex; align-items: center; gap: 5px; }
+  .blk.need { background: var(--needbg); border-color: #f0b49b; }
+  .blk.need .bt { color: var(--needink); }
+  .blk.cur { border: 2px solid var(--work); background: #eef3fc; }
+  .blk.sh { background: #262522; border-color: #262522; color: #d6d1c4; font: 10.5px/1.4 Menlo, monospace; justify-content: flex-start; }
+  .blk.sh .r2 { color: #e5806e; }
+
+  /* ---------- version 3: avatar group, like a group chat ---------- */
+  .gc { border-radius: 16px; background: var(--row); margin-bottom: 7px; overflow: hidden; }
+  .gc.hot { background: var(--needbg); }
+  .gc .main { display: flex; align-items: center; gap: 10px; padding: 9px 11px; }
+  .cluster { position: relative; width: 38px; height: 34px; flex: none; }
+  .cluster .av { position: absolute; }
+  .cluster .av:nth-child(1) { left: 0; top: 0; z-index: 2; }
+  .cluster .av:nth-child(2) { left: 15px; top: 12px; z-index: 1; }
+  .gc .m { flex: 1; min-width: 0; }
+  .gc .t { font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 6px; }
+  .gc .s { font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  .gc.hot .s { color: var(--needink); font-weight: 600; }
+  .gc .side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .cnt { font-size: 10.5px; font-weight: 700; background: var(--ink); color: #fff; border-radius: 9px; min-width: 18px; text-align: center; padding: 0 5px; }
+  .gc.hot .cnt { background: var(--need); }
+  .gc .kids { background: rgba(255,255,255,.45); padding: 3px 6px 6px 26px; }
+  .gc .kid { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 11px; font-size: 13px; }
+  .gc .kid .kt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gc .kid.cur { background: var(--sel); }
+  .gc .kid.cur .kt { color: var(--selink); font-weight: 600; }
+  .gc .kid.need .kt { color: var(--needink); font-weight: 600; }
+  .chev { color: var(--faint); font-size: 12px; }
+
+  /* ---------- version 4: side-by-side mini cards ---------- */
+  .mc { background: var(--row); border-radius: 18px; padding: 9px; margin-bottom: 8px; }
+  .mc .hd { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; }
+  .mc .hd .t { font-size: 14px; font-weight: 650; }
+  .mc .hd .r { margin-left: auto; display: flex; gap: 5px; align-items: center; }
+  .mini { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .mi { background: var(--bg); border-radius: 13px; padding: 8px 8px 7px; min-width: 0; border: 1px solid var(--rule); display: flex; flex-direction: column; gap: 6px; }
+  .mi .tp { display: flex; align-items: center; justify-content: space-between; }
+  .mi .bt { font-size: 12.5px; font-weight: 600; line-height: 1.3; height: 33px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .mi .ft { font-size: 10.5px; color: var(--dim); display: flex; justify-content: space-between; }
+  .mi.need { background: var(--needbg); border-color: #f0b49b; }
+  .mi.need .bt { color: var(--needink); }
+  .mi.cur { border: 2px solid var(--work); background: #eef3fc; padding: 7px 7px 6px; }
+  .mc .shells { margin: 7px 2px 0; display: flex; gap: 6px; }
+  .mc .shells span { font: 10.5px Menlo, monospace; background: #262522; color: #d6d1c4; border-radius: 7px; padding: 2px 7px; }
+</style>
+</head>
+<body>
+
+<header class="page">
+  <h1>安卓左侧菜单：几个 agent 在同一个窗口时，这个窗口长什么样（第二轮）</h1>
+  <p>结构按你选的定下来：菜单还按 Needs you / Working / Done / Idle 分组；一个窗口里有两个以上 agent 时，合成一个条目，放进其中最急的那个 agent 所在的组。这一轮只设计这个条目本身的样子，不照搬 TUI。</p>
+  <p>四版用同一份例子：Attache 窗口里两个 Claude，「登录超时」在等你批准、「写测试」在干活（现在打开的聊天页就是「写测试」），外加一个 shell；AttacheAndroid 窗口里一个 Claude 和一个 Codex 都在干活；另外三个窗口各一个 agent。</p>
+  <p>四版共用的新元素：每个 agent 用一个圆形头像表示种类（Claude 橙色、Codex 黑色、Antigravity 蓝色），头像外面一圈表示状态：在等你是橙色的圈、慢慢地一闪一闪；在干活是一段蓝色的弧在转；做完了是绿色的圈；空闲的头像变淡。只有一个 agent 的窗口也换成这种头像行，四版都一样。</p>
+<pre>点一个 agent（子行、小卡、格子、头像行）：
+    打开那个 agent 的聊天页
+点窗口的标题：
+    打开 tmux 当前所在的那个 pane 里的 agent
+长按窗口的标题：标签、关闭窗口……　　长按一个 agent：重命名这个 pane、关闭这个 pane……
+现在打开的聊天页是哪个 agent：
+    那个 agent 蓝底、蓝框；它所在的窗口如果能收起，总是展开的</pre>
+</header>
+
+<!-- ============================================================ 1 -->
+<section class="option">
+  <h2>第一版：叠起来的卡片，像安卓通知栏里一组通知</h2>
+  <p class="why">收起时，窗口里最急的那个 agent 的卡片放在最上面，后面露出一两张卡片的边，表示底下还有；卡片上方一行小字写窗口名和「+1」。点叠在下面的边或者「+1」，这一叠就展开成一组：浅色的底板上，窗口名做标题，每个 agent 一张完整的卡片。</p>
+  <div class="pros">
+    <div class="good">收起时和单个 agent 的行几乎一样高，菜单不会变长；展开以后每个 agent 都是完整的一行，点起来不会点错。安卓用户熟悉这种「一叠通知」的手势。</div>
+    <div class="bad">收起时只看得到最急的那一个，下面那张写的是什么要展开才知道。展开 / 收起是手机自己记的状态（和 TUI 里折起一个 session 一样，不放进 tmux）。</div>
+    <div class="data">现有数据就够。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh needs">Needs you <span class="n">1</span></div>
+          <div class="stack">
+            <div class="label"><span class="proj pj1" style="width:16px;height:16px;border-radius:5px;font-size:7.5px">At</span><b>Attache</b><span class="tag tg1">Follow up</span><span class="more">+1 ▾</span></div>
+            <div class="top need"><span class="av k-claude s-need">✳</span><div class="m"><div class="t">登录超时</div><div class="s">Opus · waiting for you</div></div><span class="age">2m</span></div>
+            <div class="peek"></div>
+          </div>
+          <div class="gh">Working <span class="n">2</span></div>
+          <div class="stack">
+            <div class="label"><span class="proj pj2" style="width:16px;height:16px;border-radius:5px;font-size:7.5px">AA</span><b>AttacheAndroid</b><span class="more">+1 ▾</span></div>
+            <div class="top"><span class="av k-claude s-work">✳</span><div class="m"><div class="t" style="font-weight:500">侧栏卡片设计</div><div class="s">Opus · working</div></div><span class="age">4m</span></div>
+            <div class="peek"></div>
+          </div>
+          <div class="one"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">迁移脚本</div><div class="s">Sonnet · infra</div></div><span class="age">9m</span></div>
+          <div class="gh">Done <span class="n">1</span></div>
+          <div class="one"><span class="av k-codex s-done">◎</span><div class="m"><div class="t" style="font-weight:600">更新 zsh 配置</div><div class="s">GPT-5 · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="gh">Idle <span class="n">1</span></div>
+          <div class="one"><span class="av k-claude s-idle">✳</span><div class="m"><div class="t">写周报</div><div class="s">Opus · blog</div></div><span class="age">3h</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">收起的样子（为了看清楚，这里假设现在打开的不是这两个窗口里的 agent）。</p>
+    </div>
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh needs">Needs you <span class="n">1</span></div>
+          <div class="group">
+            <div class="gl"><span class="proj pj1">At</span>Attache<span class="tag tg1">Follow up</span><span class="fold">▴</span></div>
+            <div class="one need"><span class="av k-claude s-need">✳</span><div class="m"><div class="t">登录超时</div><div class="s">Opus · waiting for you</div></div><span class="age">2m</span></div>
+            <div class="one cur"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">写测试</div><div class="s">Sonnet · working · on screen</div></div><span class="age">1m</span></div>
+          </div>
+          <div class="gh">Working <span class="n">2</span></div>
+          <div class="stack">
+            <div class="label"><span class="proj pj2" style="width:16px;height:16px;border-radius:5px;font-size:7.5px">AA</span><b>AttacheAndroid</b><span class="more">+1 ▾</span></div>
+            <div class="top"><span class="av k-claude s-work">✳</span><div class="m"><div class="t" style="font-weight:500">侧栏卡片设计</div><div class="s">Opus · working</div></div><span class="age">4m</span></div>
+            <div class="peek"></div>
+          </div>
+          <div class="one"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">迁移脚本</div><div class="s">Sonnet · infra</div></div><span class="age">9m</span></div>
+          <div class="gh">Done <span class="n">1</span></div>
+          <div class="one"><span class="av k-codex s-done">◎</span><div class="m"><div class="t" style="font-weight:600">更新 zsh 配置</div><div class="s">GPT-5 · dotfiles</div></div><span class="age">12m</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">Attache 展开以后：底板上两张完整的卡片，「写测试」是现在打开的那一页。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section class="option">
+  <h2>第二版：画出窗口的分屏样子，每个 pane 一格</h2>
+  <p class="why">窗口条目里画一张小图，按 tmux 里的真实比例分格：左右分就左右两格，再上下分就再切开。每个 agent 的格子里是头像、名字和状态；shell 的格子是深色，显示最后一两行。直接点哪一格就打开哪个 agent。</p>
+  <div class="pros">
+    <div class="good">一眼就看出「这是一个分了屏的窗口」，而且和电脑上的样子对得上：谁在左、谁在右、shell 在哪。几个 agent 的状态同时看得见，不用展开。</div>
+    <div class="bad">每个窗口条目比较高（这里大约 170 像素），多分屏的窗口多了，菜单要滚动；一个窗口切成四五块时格子会很小，名字只剩几个字。</div>
+    <div class="data">需要新数据：每个窗口每个 pane 的位置和大小。现在手机只读当前那个窗口的 pane 布局；要改成 attache-cli 在 agent 列表里一起带上（pane_left / pane_top / pane_width / pane_height），或者手机自己多读一次 list-panes -a。shell 最后几行也需要 attache-cli 给。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh needs">Needs you <span class="n">1</span></div>
+          <div class="wl hot">
+            <div class="hd"><span class="proj pj1">At</span><div><div class="t">Attache</div><div class="s">main · 3 panes</div></div><div class="r"><span class="tag tg1">Follow up</span></div></div>
+            <div class="lay" style="grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;">
+              <div class="blk need" style="grid-row: 1 / 3;"><div><span class="av sm k-claude s-need">✳</span></div><div class="bt">登录超时</div><div class="bb"><span class="pill p-need">Needs you</span><span class="age">2m</span></div></div>
+              <div class="blk cur"><div class="bb" style="justify-content:space-between"><span class="av xs k-claude s-work">✳</span><span class="age">1m</span></div><div class="bt">写测试</div></div>
+              <div class="blk sh"><div>zsh</div><div class="r2">1 failed</div></div>
+            </div>
+          </div>
+          <div class="gh">Working <span class="n">2</span></div>
+          <div class="wl">
+            <div class="hd"><span class="proj pj2">AA</span><div><div class="t">AttacheAndroid</div><div class="s">main · 2 panes</div></div></div>
+            <div class="lay short" style="grid-template-columns: 1.3fr 1fr;">
+              <div class="blk"><div class="bb" style="justify-content:space-between"><span class="av xs k-claude s-work">✳</span><span class="age">4m</span></div><div class="bt">侧栏卡片设计</div></div>
+              <div class="blk"><div class="bb" style="justify-content:space-between"><span class="av xs k-codex s-work">◎</span><span class="age">6m</span></div><div class="bt">跑单元测试</div></div>
+            </div>
+          </div>
+          <div class="one"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">迁移脚本</div><div class="s">Sonnet · infra</div></div><span class="age">9m</span></div>
+          <div class="gh">Done <span class="n">1</span></div>
+          <div class="one"><span class="av k-codex s-done">◎</span><div class="m"><div class="t" style="font-weight:600">更新 zsh 配置</div><div class="s">GPT-5 · dotfiles</div></div><span class="age">12m</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">Attache：左边一整列是「登录超时」，右边上下两格。AttacheAndroid 是左右两格，比例照 tmux。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 3 -->
+<section class="option">
+  <h2>第三版：像聊天软件里的群聊那一行</h2>
+  <p class="why">窗口这一行左边是几个 agent 的头像叠在一起（像群聊的头像），标题是窗口名，第二行直接写最急的那个 agent 在干什么（「登录超时 在等你」），右边是时间和一个数字角标表示有几个 agent。点右边的小箭头，下面展开每个 agent 一行。</p>
+  <div class="pros">
+    <div class="good">最紧凑：收起时和单个 agent 一样一行高，又能从头像和第二行看出里面有谁、哪个要处理。和微信、Telegram 的列表一样，几乎不用学。</div>
+    <div class="bad">叠起来的头像比较小，两个 Claude 叠在一起时只能靠状态圈分辨；第二行只说最急的那一个。</div>
+    <div class="data">现有数据就够。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh needs">Needs you <span class="n">1</span></div>
+          <div class="gc hot">
+            <div class="main">
+              <div class="cluster"><span class="av sm k-claude s-need">✳</span><span class="av sm k-claude s-work">✳</span></div>
+              <div class="m"><div class="t">Attache <span class="tag tg1">Follow up</span></div><div class="s">登录超时 is waiting for you</div></div>
+              <div class="side"><span class="age">2m</span><span class="cnt">2</span></div>
+              <span class="chev">▴</span>
+            </div>
+            <div class="kids">
+              <div class="kid need"><span class="av xs k-claude s-need">✳</span><span class="kt">登录超时</span><span class="pill p-need">Needs you</span></div>
+              <div class="kid cur"><span class="av xs k-claude s-work">✳</span><span class="kt">写测试</span><span class="pill p-work">1m</span></div>
+            </div>
+          </div>
+          <div class="gh">Working <span class="n">2</span></div>
+          <div class="gc">
+            <div class="main">
+              <div class="cluster"><span class="av sm k-claude s-work">✳</span><span class="av sm k-codex s-work">◎</span></div>
+              <div class="m"><div class="t">AttacheAndroid</div><div class="s">侧栏卡片设计 · 跑单元测试</div></div>
+              <div class="side"><span class="age">4m</span><span class="cnt">2</span></div>
+              <span class="chev">▾</span>
+            </div>
+          </div>
+          <div class="one"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">迁移脚本</div><div class="s">Sonnet · infra</div></div><span class="age">9m</span></div>
+          <div class="gh">Done <span class="n">1</span></div>
+          <div class="one"><span class="av k-codex s-done">◎</span><div class="m"><div class="t" style="font-weight:600">更新 zsh 配置</div><div class="s">GPT-5 · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="gh">Idle <span class="n">1</span></div>
+          <div class="one"><span class="av k-claude s-idle">✳</span><div class="m"><div class="t">写周报</div><div class="s">Opus · blog</div></div><span class="age">3h</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">Attache 是展开的（现在打开的「写测试」在里面），AttacheAndroid 收起成一行，第二行列出两个 agent 的名字。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section class="option">
+  <h2>第四版：窗口卡片里，agent 并排成小卡</h2>
+  <p class="why">窗口是一张大卡：上面一行是窗口名和标签，下面每个 agent 一张小卡，两张一排并排放（三个就换行）。小卡上是头像、状态标签、名字（最多两行）、模型和时间。在等你的小卡是橙红色底，现在打开的那张是蓝框。shell 只在底下用一个深色小标签提一下。</p>
+  <div class="pros">
+    <div class="good">「并排」本身就让人想到分屏，又不需要 pane 的真实位置；每张小卡信息完整、好点；比第二版矮一些，也不会因为窗口切得多就挤得看不清。</div>
+    <div class="bad">并排的顺序是 tmux 的 pane 顺序，不一定和电脑上的左右上下完全对应；两个 agent 以上的窗口比单行高不少，总是展开的。</div>
+    <div class="data">现有数据就够（shell 的小标签要从 tmux 读一下这个窗口有哪些不是 agent 的 pane，手机已经在读 tmux）。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh needs">Needs you <span class="n">1</span></div>
+          <div class="mc">
+            <div class="hd"><span class="proj pj1">At</span><div class="t">Attache</div><div class="r"><span class="tag tg1">Follow up</span></div></div>
+            <div class="mini">
+              <div class="mi need"><div class="tp"><span class="av sm k-claude s-need">✳</span><span class="pill p-need">Needs you</span></div><div class="bt">登录超时</div><div class="ft"><span>Opus</span><span>2m</span></div></div>
+              <div class="mi cur"><div class="tp"><span class="av sm k-claude s-work">✳</span><span class="pill p-work">Working</span></div><div class="bt">写测试</div><div class="ft"><span>Sonnet</span><span>1m</span></div></div>
+            </div>
+            <div class="shells"><span>▪ zsh</span></div>
+          </div>
+          <div class="gh">Working <span class="n">2</span></div>
+          <div class="mc">
+            <div class="hd"><span class="proj pj2">AA</span><div class="t">AttacheAndroid</div></div>
+            <div class="mini">
+              <div class="mi"><div class="tp"><span class="av sm k-claude s-work">✳</span><span class="pill p-work">Working</span></div><div class="bt">侧栏卡片设计</div><div class="ft"><span>Opus</span><span>4m</span></div></div>
+              <div class="mi"><div class="tp"><span class="av sm k-codex s-work">◎</span><span class="pill p-work">Working</span></div><div class="bt">跑单元测试，修掉失败的两个</div><div class="ft"><span>GPT-5</span><span>6m</span></div></div>
+            </div>
+          </div>
+          <div class="one"><span class="av k-claude s-work">✳</span><div class="m"><div class="t">迁移脚本</div><div class="s">Sonnet · infra</div></div><span class="age">9m</span></div>
+          <div class="gh">Done <span class="n">1</span></div>
+          <div class="one"><span class="av k-codex s-done">◎</span><div class="m"><div class="t" style="font-weight:600">更新 zsh 配置</div><div class="s">GPT-5 · dotfiles</div></div><span class="age">12m</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">两个窗口都是两张小卡并排；Attache 底下的深色小标签表示还有一个 shell。</p>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
