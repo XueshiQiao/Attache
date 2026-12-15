@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安卓左侧菜单：一个窗口里的几个 agent 放在一起（三版）</title>
+<style>
+  :root {
+    --bg: #fdf8f0; --ink: #1f1d1a; --dim: #7d776c; --rule: #e6dccb;
+    --row: #f1e9da; --sel: #dfe6f3; --needbg: #fbdcd5; --needink: #8c2a14;
+    --need: #d9531e; --work: #2864be; --done: #2e8b57; --idle: #9a9488; --accent: #2864be;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ece6da; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Roboto, sans-serif; color: var(--ink); }
+  header.page, section.option { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+  header.page { padding-top: 20px; }
+  h1 { margin: 0 0 8px; font-size: 21px; }
+  header.page p { margin: 4px 0; color: #5d584e; font-size: 14px; line-height: 1.65; max-width: 980px; }
+  pre { background: #f5efe2; border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; overflow-x: auto; max-width: 980px; }
+  section.option { margin-top: 26px; margin-bottom: 30px; }
+  section.option h2 { font-size: 18px; margin: 0 0 6px; }
+  .why { font-size: 14px; color: #4d483f; line-height: 1.65; margin: 0 0 10px; max-width: 980px; }
+  .pros { display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+  .pros div { max-width: 470px; }
+  .pros .good::before { content: "好处　"; color: var(--done); font-weight: 700; }
+  .pros .bad::before { content: "代价　"; color: var(--need); font-weight: 700; }
+  .rowwrap { display: flex; gap: 30px; flex-wrap: wrap; align-items: flex-start; }
+  .cap { font-size: 12.5px; color: #6b665b; margin: 6px 4px 0; max-width: 340px; line-height: 1.5; }
+
+  .phone { width: 350px; height: 720px; border-radius: 28px; border: 9px solid #1d1c1a; overflow: hidden; position: relative; background: #d9d3c7; }
+  .drawer { position: absolute; left: 0; top: 0; bottom: 0; width: 300px; background: var(--bg); border-radius: 0 18px 18px 0; padding: 10px 10px 0; overflow: hidden; display: flex; flex-direction: column; box-shadow: 4px 0 18px rgba(0,0,0,.18); }
+  .behind { position: absolute; left: 300px; right: 0; top: 0; bottom: 0; background: rgba(0,0,0,.28); }
+  .dh { display: flex; align-items: center; padding: 4px 6px 6px; font-size: 16px; font-weight: 600; }
+  .dh .plus { margin-left: auto; color: var(--accent); font-size: 22px; font-weight: 400; }
+  .list { flex: 1; overflow: hidden; }
+  .gh { font-size: 12px; color: var(--dim); font-weight: 600; margin: 10px 6px 5px; }
+  .usage { flex: none; border-top: 1px solid var(--rule); margin: 0 -10px; padding: 8px 16px 12px; font-size: 11.5px; color: var(--dim); background: #f6efe2; }
+
+  .r { background: var(--row); border-radius: 13px; padding: 9px 11px; margin-bottom: 6px; display: flex; align-items: flex-start; gap: 9px; }
+  .r.need { background: var(--needbg); }
+  .r.sel { background: var(--sel); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-top: 5px; display: inline-block; }
+  .d-need { background: var(--need); } .d-work { background: var(--work); } .d-done { background: var(--done); } .d-idle { background: var(--idle); }
+  .r .m { flex: 1; min-width: 0; }
+  .r .t { font-size: 14px; line-height: 1.35; }
+  .r.need .t, .r.sel .t { font-weight: 600; }
+  .r .s { font-size: 11.5px; color: var(--dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .r .age { font-size: 11px; color: var(--dim); flex: none; margin-top: 2px; }
+  .tags { margin-top: 5px; display: flex; gap: 4px; }
+  .tag { font-size: 10px; border-radius: 9px; padding: 0 6px; border: 1px solid; }
+  .tg1 { color: #a0521a; border-color: #e3b48e; background: #fbeee2; }
+  .tg2 { color: #2f6b45; border-color: #a9d1b6; background: #e8f4ec; }
+
+  /* a window card with its agents as children */
+  .w { background: var(--row); border-radius: 13px; padding: 9px 11px 6px; margin-bottom: 6px; }
+  .w.hasneed { box-shadow: inset 0 0 0 1.5px #ecae99; }
+  .w .top { display: flex; align-items: flex-start; gap: 9px; }
+  .w .top .m { flex: 1; min-width: 0; }
+  .w .top .t { font-size: 14px; font-weight: 600; }
+  .w .top .s { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+  .ic { width: 22px; height: 22px; border-radius: 6px; background: #5b6fa8; color: #fff; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none; }
+  .kids { margin: 6px 0 0 10px; border-left: 1.5px solid #d6cbb6; }
+  .k { display: flex; align-items: center; gap: 7px; padding: 6px 6px 6px 9px; font-size: 13px; border-radius: 0 9px 9px 0; }
+  .k .dot { margin-top: 0; width: 8px; height: 8px; }
+  .k .kt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #45413a; }
+  .k .st { font-size: 11px; color: var(--dim); flex: none; }
+  .k.need { background: var(--needbg); }
+  .k.need .kt { color: var(--needink); font-weight: 600; }
+  .k.need .st { color: var(--needink); }
+  .k.sel { background: var(--sel); }
+  .k.sel .kt { color: var(--ink); font-weight: 600; }
+  .k .act { color: var(--accent); font-size: 10px; flex: none; width: 8px; }
+  .old .t { color: var(--ink); }
+  .note { font-size: 11px; color: var(--accent); margin: 1px 6px 6px; }
+</style>
+</head>
+<body>
+
+<header class="page">
+  <h1>安卓左侧菜单：一个窗口里的几个 agent 放在一起</h1>
+  <p>说的是聊天页从左边滑出来的那个菜单。它和主机的 agent 列表页是同一个组件（<code>AgentPanel</code>），所以改了一处，两处都会变，除非你想让两处不一样。</p>
+  <p>现在的样子：菜单按状态分成 Needs you / Working / Done / Idle 四组，每个 agent 各占一行。一个窗口切成两个 pane、各跑一个 Claude 时，这两个 Claude 是两行，而且常常落在不同的组里（一个在等你，一个在干活），看不出它们是同一个窗口的。</p>
+  <p>TUI 的侧栏是这样做的：一个窗口里有两个以上 agent 时，这个窗口只占一个条目，标题是仓库名，第二行写「2 agents」；下面每个 agent 一行子行，写它的名字和状态；tmux 当前所在的 pane 前面带一个 ▸。shell 的 pane 不列出来。只有一个 agent 的窗口还是原来的一行，不变。</p>
+  <p>下面三版的例子都一样：Attache 这个窗口里有两个 Claude（「登录超时」在等你批准，「写测试」在干活），外加一个 shell；另外还有四个只有一个 agent 的窗口。现在打开的聊天页是「写测试」。</p>
+  <p>三版都按同样的规则处理点击和长按：</p>
+<pre>点窗口条目的标题行：
+    打开 tmux 当前所在的那个 pane 里的 agent 的聊天页
+点一个子行：
+    打开那个 agent 的聊天页（和现在点一行一样；不改 tmux 的 active pane）
+长按窗口条目的标题行：
+    标签、关闭窗口……（标签本来就是挂在窗口上的）
+长按子行：
+    重命名这个 pane、关闭这个 pane……
+窗口里只有一个 agent：
+    还是现在的一行，什么都不变</pre>
+</header>
+
+<!-- ======================================================== now -->
+<section class="option">
+  <h2>对照：现在的样子</h2>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh">Needs you&nbsp; 1</div>
+          <div class="r need"><span class="dot d-need"></span><div class="m"><div class="t">登录超时</div><div class="s">claude · main · Attache</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age">2m</span></div>
+          <div class="gh">Working&nbsp; 2</div>
+          <div class="r sel"><span class="dot d-work"></span><div class="m"><div class="t">写测试</div><div class="s">claude · main · Attache</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age">1m</span></div>
+          <div class="r"><span class="dot d-work"></span><div class="m"><div class="t">侧栏按窗口分组</div><div class="s">claude · main · AttacheAndroid</div></div><span class="age">4m</span></div>
+          <div class="gh">Done&nbsp; 1</div>
+          <div class="r"><span class="dot d-done"></span><div class="m"><div class="t">更新 zsh 配置</div><div class="s">codex · main · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="gh">Idle&nbsp; 2</div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">写周报</div><div class="s">claude · main · blog</div><div class="tags"><span class="tag tg2">Daily</span></div></div><span class="age">3h</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">Antigravity</div><div class="s">agy · main · infra</div></div><span class="age">1d</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">「登录超时」和「写测试」是同一个窗口的两个 pane，现在分在两组里，各占一行。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== A -->
+<section class="option">
+  <h2>第一版：还按状态分组，同一窗口的 agent 合成一张卡，放进最急的那一组（我推荐）</h2>
+  <p class="why">四个状态分组照旧。一个窗口里有两个以上 agent 时，这个窗口变成一张卡：标题是仓库名，第二行写「2 agents」，下面每个 agent 一行子行。这张卡放在它里面<b>最急的</b>那个 agent 所在的组（Needs you 先于 Working，Working 先于 Done，Done 先于 Idle），和 TUI 的条目写的「最急的状态」是同一个规则。组名后面的数字数的是行数（一张卡算一行）。</p>
+<pre>窗口里有几个 agent：
+    如果 0 个或 1 个 → 还是现在的一行，放进那个 agent 的状态组
+    否则 → 一张卡，放进最急的那个 agent 的状态组
+例：「登录超时」Needs you、「写测试」Working → 整张卡放进 Needs you
+    「写测试」那一行在卡里，Working 组里不再单独列它</pre>
+  <div class="pros">
+    <div class="good">菜单还是拿来回答「现在哪个要我处理」的，这一点不变；同一个窗口的几个 agent 挨在一起，一眼看得出来。和 TUI 的条目长得最像。</div>
+    <div class="bad">在等你的卡里可能夹着一个正在干活的 agent，Working 组里就看不到它了；只看 Working 组的人会漏掉它（卡里的子行有自己的状态点和文字，所以信息没丢）。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh">Needs you&nbsp; 1</div>
+          <div class="w hasneed">
+            <div class="top"><span class="ic">At</span><div class="m"><div class="t">Attache</div><div class="s">2 agents · main</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age" style="font-size:11px;color:var(--dim)">1m</span></div>
+            <div class="kids">
+              <div class="k need"><span class="act"></span><span class="dot d-need"></span><span class="kt">登录超时</span><span class="st">needs you</span></div>
+              <div class="k sel"><span class="act">▸</span><span class="dot d-work"></span><span class="kt">写测试</span><span class="st">working</span></div>
+            </div>
+          </div>
+          <div class="gh">Working&nbsp; 1</div>
+          <div class="r"><span class="dot d-work"></span><div class="m"><div class="t">侧栏按窗口分组</div><div class="s">claude · main · AttacheAndroid</div></div><span class="age">4m</span></div>
+          <div class="gh">Done&nbsp; 1</div>
+          <div class="r"><span class="dot d-done"></span><div class="m"><div class="t">更新 zsh 配置</div><div class="s">codex · main · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="gh">Idle&nbsp; 2</div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">写周报</div><div class="s">claude · main · blog</div><div class="tags"><span class="tag tg2">Daily</span></div></div><span class="age">3h</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">Antigravity</div><div class="s">agy · main · infra</div></div><span class="age">1d</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">蓝底的子行是现在打开的聊天页；▸ 标的是 tmux 的 active pane（这里刚好是同一个）。在等你的那一行子行自己是红底。</p>
+    </div>
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh">Working&nbsp; 2</div>
+          <div class="w">
+            <div class="top"><span class="ic">At</span><div class="m"><div class="t">Attache</div><div class="s">2 agents · main</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age" style="font-size:11px;color:var(--dim)">8s</span></div>
+            <div class="kids">
+              <div class="k"><span class="act"></span><span class="dot d-work"></span><span class="kt">登录超时</span><span class="st">working</span></div>
+              <div class="k sel"><span class="act">▸</span><span class="dot d-work"></span><span class="kt">写测试</span><span class="st">working</span></div>
+            </div>
+          </div>
+          <div class="r"><span class="dot d-work"></span><div class="m"><div class="t">侧栏按窗口分组</div><div class="s">claude · main · AttacheAndroid</div></div><span class="age">4m</span></div>
+          <div class="gh">Done&nbsp; 1</div>
+          <div class="r"><span class="dot d-done"></span><div class="m"><div class="t">更新 zsh 配置</div><div class="s">codex · main · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="gh">Idle&nbsp; 2</div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">写周报</div><div class="s">claude · main · blog</div><div class="tags"><span class="tag tg2">Daily</span></div></div><span class="age">3h</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">Antigravity</div><div class="s">agy · main · infra</div></div><span class="age">1d</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">批准之后两个都在干活：整张卡移到 Working 组。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== B -->
+<section class="option">
+  <h2>第二版：不按状态分组，按窗口排，和 TUI 的侧栏一样</h2>
+  <p class="why">去掉 Needs you / Working / Done / Idle 四个组。每个窗口一个条目，顺序用 TUI 侧栏的顺序（存在 attache-cli 卡片里的 <code>rail_order</code>，TUI 里拖动排好的顺序），所以手机和 TUI 列出来的顺序一样。状态只靠每行的状态点、文字和红底来表示。</p>
+  <div class="pros">
+    <div class="good">和 TUI 的侧栏完全一致：同一个顺序、同一种条目，在电脑上排好的顺序手机上也是这样；窗口不会因为状态变了就在列表里跳来跳去。</div>
+    <div class="bad">菜单不再替你把「要我处理的」排到最上面；窗口多的时候，在等你的那一个可能在下面，要往下找。12-12 的文档里写过这一点：按窗口分组会改变这个列表是拿来干什么的。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="r"><span class="dot d-work"></span><div class="m"><div class="t">侧栏按窗口分组</div><div class="s">claude · working · AttacheAndroid</div></div><span class="age">4m</span></div>
+          <div class="w hasneed">
+            <div class="top"><span class="ic">At</span><div class="m"><div class="t">Attache</div><div class="s">2 agents · main</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age" style="font-size:11px;color:var(--dim)">1m</span></div>
+            <div class="kids">
+              <div class="k need"><span class="act"></span><span class="dot d-need"></span><span class="kt">登录超时</span><span class="st">needs you</span></div>
+              <div class="k sel"><span class="act">▸</span><span class="dot d-work"></span><span class="kt">写测试</span><span class="st">working</span></div>
+            </div>
+          </div>
+          <div class="r"><span class="dot d-done"></span><div class="m"><div class="t">更新 zsh 配置</div><div class="s">codex · done · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">写周报</div><div class="s">claude · idle · blog</div><div class="tags"><span class="tag tg2">Daily</span></div></div><span class="age">3h</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">Antigravity</div><div class="s">agy · idle · infra</div></div><span class="age">1d</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">顺序是 TUI 侧栏里拖出来的顺序，状态变了位置不变。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ======================================================== C -->
+<section class="option">
+  <h2>第三版：顶上一组「Needs you」，下面按窗口排</h2>
+  <p class="why">第二版加一个顶上的 Needs you 组：所有在等你的 agent 先在最上面各列一行（只是一个入口，点了直接去那个 agent 的聊天页）；下面是按 TUI 顺序排的全部窗口，和第二版一样。在等你的 agent 会出现两次：上面一行，下面它的窗口里一行。</p>
+  <div class="pros">
+    <div class="good">要你处理的永远在最上面，同时下面的列表和 TUI 一样、顺序不跳。</div>
+    <div class="bad">在等你的 agent 列了两次；菜单比第二版长一截。</div>
+  </div>
+  <div class="rowwrap">
+    <div>
+      <div class="phone"><div class="behind"></div><div class="drawer">
+        <div class="dh">Agents<span class="plus">+</span></div>
+        <div class="list">
+          <div class="gh">Needs you&nbsp; 1</div>
+          <div class="r need"><span class="dot d-need"></span><div class="m"><div class="t">登录超时</div><div class="s">claude · Attache · Bash: cargo build</div></div><span class="age">2m</span></div>
+          <div class="gh">Windows</div>
+          <div class="r"><span class="dot d-work"></span><div class="m"><div class="t">侧栏按窗口分组</div><div class="s">claude · working · AttacheAndroid</div></div><span class="age">4m</span></div>
+          <div class="w hasneed">
+            <div class="top"><span class="ic">At</span><div class="m"><div class="t">Attache</div><div class="s">2 agents · main</div><div class="tags"><span class="tag tg1">Follow up</span></div></div><span class="age" style="font-size:11px;color:var(--dim)">1m</span></div>
+            <div class="kids">
+              <div class="k need"><span class="act"></span><span class="dot d-need"></span><span class="kt">登录超时</span><span class="st">needs you</span></div>
+              <div class="k sel"><span class="act">▸</span><span class="dot d-work"></span><span class="kt">写测试</span><span class="st">working</span></div>
+            </div>
+          </div>
+          <div class="r"><span class="dot d-done"></span><div class="m"><div class="t">更新 zsh 配置</div><div class="s">codex · done · dotfiles</div></div><span class="age">12m</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">写周报</div><div class="s">claude · idle · blog</div><div class="tags"><span class="tag tg2">Daily</span></div></div><span class="age">3h</span></div>
+          <div class="r"><span class="dot d-idle"></span><div class="m"><div class="t">Antigravity</div><div class="s">agy · idle · infra</div></div><span class="age">1d</span></div>
+        </div>
+        <div class="usage">Claude 5h 42% · Week 18%</div>
+      </div></div>
+      <p class="cap">没有 agent 在等你时，顶上那一组整个不显示，就和第二版一样。</p>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
