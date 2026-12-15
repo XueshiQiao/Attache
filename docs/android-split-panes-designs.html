@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安卓聊天页：一个窗口的几个 pane 一起显示（四版）</title>
+<style>
+  :root {
+    --bg: #fff8e7; --ink: #2b2a27; --dim: #8c877c; --faint: #b9b2a3; --rule: #e0d6c1;
+    --card: #f7eedb; --accent: #2864be; --user: #e3eaf6;
+    --need: #de6400; --work: #2864be; --done: #2e8b57; --idle: #9a9488;
+    --term: #1e1e1c; --termink: #d8d4c8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #ece6da; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Roboto, sans-serif; color: var(--ink); }
+  header.page { padding: 20px 20px 6px; max-width: 1200px; margin: 0 auto; }
+  header.page h1 { margin: 0 0 8px; font-size: 21px; }
+  header.page p, header.page li { margin: 4px 0; color: #5d584e; font-size: 14px; line-height: 1.65; }
+  header.page pre { background: #f5efe2; border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; font-size: 12.5px; line-height: 1.55; overflow-x: auto; }
+  section.option { max-width: 1200px; margin: 18px auto 34px; padding: 0 20px; }
+  section.option h2 { font-size: 18px; margin: 0 0 6px; }
+  section.option .why { font-size: 14px; color: #4d483f; line-height: 1.65; margin: 0 0 12px; max-width: 900px; }
+  section.option .why b { color: var(--ink); }
+  .pros { display: flex; gap: 22px; flex-wrap: wrap; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+  .pros div { max-width: 440px; }
+  .pros .good::before { content: "好处　"; color: var(--done); font-weight: 700; }
+  .pros .bad::before { content: "代价　"; color: var(--need); font-weight: 700; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
+  .cap { font-size: 12.5px; color: #6b665b; margin: 6px 4px 0; }
+
+  /* device frames */
+  .phone { width: 340px; height: 690px; background: var(--bg); border-radius: 28px; border: 9px solid #1d1c1a; overflow: hidden; display: flex; flex-direction: column; }
+  .tablet { width: 780px; height: 500px; background: var(--bg); border-radius: 22px; border: 10px solid #1d1c1a; overflow: hidden; display: flex; flex-direction: column; }
+
+  /* top bar */
+  .bar { display: flex; align-items: center; padding: 8px 8px 6px 6px; gap: 6px; border-bottom: 1px solid var(--rule); flex: none; }
+  .bar .back { font-size: 18px; width: 26px; text-align: center; }
+  .bar .t { flex: 1; min-width: 0; }
+  .bar .t b { display: block; font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar .t span { font-size: 11.5px; color: var(--dim); }
+  .bar .ic { font-size: 15px; color: #57534a; width: 24px; text-align: center; }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: 1px; flex: none; }
+  .need { background: var(--need); } .work { background: var(--work); } .done { background: var(--done); } .idle { background: var(--idle); }
+
+  /* the window area, laid out like tmux's panes */
+  .win { flex: 1; min-height: 0; display: grid; gap: 0; background: var(--rule); }
+  .pane { background: var(--bg); min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+  .pane + .pane { }
+  .pane.active { box-shadow: inset 0 0 0 2px var(--accent); }
+  .ph { display: flex; align-items: center; font-size: 11.5px; padding: 5px 8px 4px; color: #5d584e; border-bottom: 1px solid #efe6d3; flex: none; white-space: nowrap; overflow: hidden; }
+  .ph b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .ph .k { margin-left: auto; color: var(--dim); padding-left: 6px; }
+  .pane.active .ph { background: #e9effa; }
+  .body { flex: 1; min-height: 0; overflow: hidden; padding: 4px 8px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .u { margin: 6px 0 4px auto; max-width: 86%; background: var(--user); border-radius: 13px 13px 4px 13px; padding: 5px 9px; font-size: 12.5px; line-height: 1.45; }
+  .a { font-size: 12.5px; line-height: 1.5; margin: 3px 1px; }
+  .f { font-size: 11px; color: var(--dim); margin: 2px 1px; }
+  .f .run { color: var(--accent); }
+  .wk { font-size: 11px; color: var(--work); margin: 4px 1px 2px; }
+  .ask { background: #fff3e6; border: 1.5px solid var(--need); border-radius: 9px; padding: 6px 8px; margin: 5px 0 3px; font-size: 11.5px; line-height: 1.45; }
+  .ask .btns { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+  .ask .btns span { border: 1px solid var(--need); border-radius: 12px; padding: 1px 8px; font-size: 11px; color: var(--need); }
+  .ask .btns span.y { background: var(--need); color: #fff; }
+  .termb { background: var(--term); color: var(--termink); font: 11px/1.45 Menlo, monospace; padding: 5px 7px; flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+  .termb .g { color: #7fc97f; } .termb .r { color: #e27b6b; }
+
+  /* composer */
+  .comp { flex: none; border-top: 1px solid var(--rule); padding: 6px 8px 10px; }
+  .to { font-size: 11px; color: var(--accent); margin: 0 4px 4px; }
+  .field { display: flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--rule); border-radius: 18px; padding: 7px 12px; font-size: 13px; color: var(--faint); }
+  .field .send { margin-left: auto; color: var(--accent); font-size: 14px; }
+  .chips { display: flex; gap: 6px; margin-top: 6px; font-size: 11px; color: #6b665b; }
+  .chips span { border: 1px solid var(--rule); border-radius: 12px; padding: 1px 8px; }
+
+  /* option C: folded strips */
+  .strip { flex: none; display: flex; align-items: center; gap: 4px; padding: 7px 10px; border-bottom: 1px solid var(--rule); background: #f4ecda; font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .strip b { font-weight: 600; }
+  .strip .last { color: var(--dim); overflow: hidden; text-overflow: ellipsis; margin-left: 6px; }
+  .strip .tag { margin-left: auto; flex: none; font-size: 10.5px; color: #fff; background: var(--need); border-radius: 4px; padding: 0 5px; font-weight: 700; }
+  .strip .chev { flex: none; color: var(--dim); margin-left: 6px; }
+
+  /* option D: layout map */
+  .map { flex: none; height: 74px; margin: 6px 10px 4px; display: grid; gap: 3px; }
+  .map div { border-radius: 6px; background: #f0e7d4; border: 1px solid var(--rule); font-size: 10.5px; padding: 4px 6px; line-height: 1.3; overflow: hidden; }
+  .map div.on { background: #e9effa; border: 2px solid var(--accent); }
+  .map div i { font-style: normal; color: var(--dim); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .map div.sh { background: var(--term); color: var(--termink); border-color: var(--term); }
+  .map div.sh i { color: #9b978c; }
+  .map div.ask2 { border-color: var(--need); }
+</style>
+</head>
+<body>
+
+<header class="page">
+  <h1>安卓聊天页：一个窗口的几个 pane 一起显示</h1>
+  <p>现在的样子（b145 起）：一个 tmux 窗口切成几个 pane、里面跑着几个 agent 时，聊天页一次只显示一个 agent 的对话，顶栏下面一排小标签，点一个标签就换成那个 agent 的对话。终端模式本来就是 tmux 自己画的，几个 pane 本来就在一起，这次要改的只是聊天页。</p>
+  <p>下面所有版本用同一个例子：一个窗口，左边一个 Claude 在修登录超时（正在等你批准一条命令），右上一个 Claude 在写测试（正在干活），右下是一个 shell 在跑 <code>cargo test</code>。这和 TUI 里的样子一致：TUI 把整个窗口按 tmux 的布局画出来，每个 agent 的 pane 上盖一张聊天页，shell 的 pane 还是终端。</p>
+  <p>四版共用的规则（不管选哪版都这样做）：</p>
+<pre>哪个 pane 是「当前的」：
+    就是 tmux 的 active pane，手机不自己记
+点一下某个 pane（或者它的条、它在小地图上的格子）：
+    发 select-pane -t %N 给 tmux，等 tmux 通知回来再把蓝框移过去
+底部输入框：
+    只有一个，发给当前的 pane；输入框上面写着「To: 左边的 Claude」
+    每个 pane 各自的草稿分开保存，换 pane 时草稿跟着换
+等你批准 / 回答问题的卡片：
+    画在那个 agent 自己的 pane 里，不需要先切过去也能直接点「Yes」
+    （按键照样经过 attache-cli input --if approval:&lt;fp&gt;）
+shell 的 pane：
+    画成只读的屏幕快照（现在聊天页已有的 ScreenMirror），点它 = 打开终端并选中这个 pane
+窗口被 zoom 了：
+    只显示被 zoom 的那一个 pane，和 TUI 一样，顶上写「Zoomed」，旁边一个 Restore
+拖动 pane 之间的分界线：
+    手机上不做（手机的 tmux 连接是 ignore-size，大小一直由电脑那边定）</pre>
+</header>
+
+<!-- ============================================================ A -->
+<section class="option">
+  <h2>第一版：照 tmux 的布局原样画（和 TUI 完全一样）</h2>
+  <p class="why">tmux 里左右分就左右分、上下分就上下分，每块的宽高比例也按 tmux 给的 <code>pane_left / pane_top / pane_width / pane_height</code> 算。手机竖着拿和平板都这样。</p>
+  <div class="pros">
+    <div class="good">和 TUI、和 <code>tmux attach</code> 看到的一模一样，一眼就知道哪个 pane 在哪；规则最简单，没有任何手机自己的排法。</div>
+    <div class="bad">手机竖屏时左右分的 pane 每块只有 160 像素左右宽，一行只放得下十来个汉字，代码块和 diff 基本看不了；三个 pane 时更挤。</div>
+  </div>
+  <div class="row">
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="win" style="grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px;">
+          <div class="pane active" style="grid-row: 1 / 3;">
+            <div class="ph"><span class="dot need"></span><b>登录超时</b></div>
+            <div class="body">
+              <div class="u">登录 30 秒就超时，查一下</div>
+              <div class="f">▸ 读了 4 个文件</div>
+              <div class="a">超时是 session.rs 里写死的 30 秒，我改成读配置。</div>
+              <div class="ask">Bash: cargo build<div class="btns"><span class="y">Yes</span><span>No</span></div></div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph"><span class="dot work"></span><b>写测试</b></div>
+            <div class="body">
+              <div class="u">给 session 加测试</div>
+              <div class="f"><span class="run">● Edit tests/session.rs</span></div>
+              <div class="wk">Working · 1m 12s</div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph">▪ <b>zsh</b></div>
+            <div class="termb"><div>running 12 tests</div><div class="g">test ok … 11</div><div class="r">FAILED 1</div><div>$ _</div></div>
+          </div>
+        </div>
+        <div class="comp"><div class="to">To: 登录超时 (Claude, left)</div><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">手机竖屏：左边 Claude 占左半边整列，右边上下两块。</p>
+    </div>
+    <div>
+      <div class="tablet">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="win" style="grid-template-columns: 1fr 1fr; grid-template-rows: 1.3fr 1fr; gap: 1px;">
+          <div class="pane active" style="grid-row: 1 / 3;">
+            <div class="ph"><span class="dot need"></span><b>登录超时</b><span class="k">Claude · Opus</span></div>
+            <div class="body">
+              <div class="u">登录 30 秒就超时，查一下是哪里设的</div>
+              <div class="f">▸ 读了 4 个文件，搜索 2 次</div>
+              <div class="a">超时是 <code>session.rs</code> 第 88 行写死的 30 秒。我把它改成从配置里读，默认还是 30 秒，然后跑一次构建确认能过。</div>
+              <div class="ask">Claude 想运行：<b>cargo build --release</b><div class="btns"><span class="y">Yes</span><span>Yes, don't ask again</span><span>No</span></div></div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph"><span class="dot work"></span><b>写测试</b><span class="k">Claude · Sonnet</span></div>
+            <div class="body">
+              <div class="u">给 session 模块补测试，覆盖超时</div>
+              <div class="a">先看现有测试的写法……</div>
+              <div class="f">▸ 读了 2 个文件　<span class="run">● Edit tests/session.rs</span></div>
+              <div class="wk">Working · 1m 12s</div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph">▪ <b>zsh</b><span class="k">tap to open terminal</span></div>
+            <div class="termb"><div>$ cargo test</div><div>running 12 tests</div><div class="g">test session::refresh ... ok</div><div class="r">test session::timeout ... FAILED</div><div>test result: FAILED. 11 passed; 1 failed</div><div>$ _</div></div>
+          </div>
+        </div>
+        <div class="comp"><div class="to">To: 登录超时 (Claude, left)</div><div class="field">Message Claude…<span class="send">➤</span></div></div>
+      </div>
+      <p class="cap">平板横屏：同样的布局，宽度够用。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ B -->
+<section class="option">
+  <h2>第二版：手机竖屏把 pane 上下叠起来，平板和横屏照 tmux 原样（我推荐这一版）</h2>
+  <p class="why">宽度够的时候（平板、手机横屏，比如屏幕宽 ≥ 600dp）和第一版一样照 tmux 的布局画。手机竖屏时不管 tmux 里是左右分还是上下分，<b>都按 tmux 的 pane 顺序从上到下叠成一列</b>，每块都是满宽。当前的 pane 高一些，其它的矮一些，只露出最后几行；点一下矮的那块，它就变成当前的、变高。</p>
+<pre style="font-size:12.5px;background:#f5efe2;border:1px solid var(--rule);border-radius:8px;padding:10px 12px;max-width:760px;">如果 屏幕宽度 ≥ 600dp：
+    按 tmux 的 pane_left / pane_top / pane_width / pane_height 画（同第一版）
+否则：
+    按 tmux 的 pane_index 从上到下排成一列，每块满宽
+    当前的 pane（tmux 的 active pane）占剩下高度的一半以上，其余几块平分剩下的
+    例：三个 pane，屏幕中间区域 520 像素高 → 当前的 280，另外两块各 120</pre>
+  <div class="pros">
+    <div class="good">手机上每块都是满宽，聊天内容的排版和现在一个对话时一样，代码块和 diff 照样能看；同时几个 pane 的进展和「等你批准」都在眼前。平板上和 TUI 一样。</div>
+    <div class="bad">手机竖屏上的排列和 tmux 的不同（左右变成了上下），在手机上看不出电脑上谁在左谁在右；块的高低是手机自己决定的，只跟着 active pane 变。</div>
+  </div>
+  <div class="row">
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="win" style="grid-template-rows: 2.3fr 1fr 0.9fr; gap: 1px;">
+          <div class="pane active">
+            <div class="ph"><span class="dot need"></span><b>登录超时</b><span class="k">Claude · left</span></div>
+            <div class="body">
+              <div class="u">登录 30 秒就超时，查一下是哪里设的</div>
+              <div class="f">▸ 读了 4 个文件，搜索 2 次</div>
+              <div class="a">超时是 <code>session.rs</code> 第 88 行写死的 30 秒。我改成从配置里读，默认还是 30 秒，再跑一次构建。</div>
+              <div class="ask">Claude 想运行：<b>cargo build --release</b><div class="btns"><span class="y">Yes</span><span>Yes, don't ask again</span><span>No</span></div></div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph"><span class="dot work"></span><b>写测试</b><span class="k">Claude · top right</span></div>
+            <div class="body">
+              <div class="f">▸ 读了 2 个文件　<span class="run">● Edit tests/session.rs</span></div>
+              <div class="wk">Working · 1m 12s</div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph">▪ <b>zsh</b><span class="k">bottom right</span></div>
+            <div class="termb"><div class="r">test session::timeout ... FAILED</div><div>test result: FAILED. 11 passed; 1 failed</div><div>$ _</div></div>
+          </div>
+        </div>
+        <div class="comp"><div class="to">To: 登录超时</div><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">手机竖屏：三块叠成一列，当前的最高；每块标题旁写着它在 tmux 里的位置。</p>
+    </div>
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="win" style="grid-template-rows: 0.9fr 2.3fr 0.9fr; gap: 1px;">
+          <div class="pane">
+            <div class="ph"><span class="dot work"></span><b>登录超时</b><span class="k">Claude · left</span></div>
+            <div class="body">
+              <div class="f"><span class="run">● Bash cargo build --release</span></div>
+              <div class="wk">Working · 8s</div>
+            </div>
+          </div>
+          <div class="pane active">
+            <div class="ph"><span class="dot work"></span><b>写测试</b><span class="k">Claude · top right</span></div>
+            <div class="body">
+              <div class="u">给 session 模块补测试，覆盖超时</div>
+              <div class="a">先看现有测试的写法。现在的测试都用一个假的时钟，我沿用它，加三个用例：刚好 30 秒、29 秒、配置改成 60 秒。</div>
+              <div class="f">▸ 读了 2 个文件　<span class="run">● Edit tests/session.rs</span></div>
+              <div class="wk">Working · 1m 20s</div>
+            </div>
+          </div>
+          <div class="pane">
+            <div class="ph">▪ <b>zsh</b><span class="k">bottom right</span></div>
+            <div class="termb"><div class="r">test session::timeout ... FAILED</div><div>test result: FAILED. 11 passed; 1 failed</div><div>$ _</div></div>
+          </div>
+        </div>
+        <div class="comp"><div class="to">To: 写测试</div><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">点了「写测试」那块之后：手机发 select-pane，tmux 通知回来，那块变高、输入框改发给它。</p>
+    </div>
+  </div>
+  <p class="cap" style="margin-top:12px">平板 / 横屏和第一版右边那张图一样，这里不重复画。</p>
+</section>
+
+<!-- ============================================================ C -->
+<section class="option">
+  <h2>第三版：当前的 pane 占满，其它 pane 折成一行一行的条</h2>
+  <p class="why">手机竖屏时，顶栏下面每个不是当前的 pane 折成一行：状态点、名字、它最后说的一句话或者正在做的事；等你批准的那一行带橙色的 <b>Needs you</b>。条下面是当前 pane 的完整对话。点一行就切过去（select-pane），原来那个折成一行。平板和横屏照 tmux 原样（同第一版）。</p>
+  <div class="pros">
+    <div class="good">当前对话几乎和现在一样大，看代码最舒服；其它 pane 的状态一直看得见，比现在的小标签多了「最后一句话」和 shell。</div>
+    <div class="bad">其它 pane 只能看到一行，看不到内容；要批准另一个 agent 的命令得先切过去。和现在的标签方案差别不算大。</div>
+  </div>
+  <div class="row">
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="strip"><span class="dot work"></span><b>写测试</b><span class="last">● Edit tests/session.rs · 1m 12s</span><span class="chev">›</span></div>
+        <div class="strip" style="background:#2a2926;color:#d8d4c8;"><b>▪ zsh</b><span class="last" style="color:#e27b6b">test result: FAILED. 11 passed; 1 failed</span><span class="chev">›</span></div>
+        <div class="win" style="grid-template-rows: 1fr;">
+          <div class="pane">
+            <div class="ph"><span class="dot need"></span><b>登录超时</b><span class="k">Claude · left</span></div>
+            <div class="body">
+              <div class="u">登录 30 秒就超时，查一下是哪里设的</div>
+              <div class="f">▸ 读了 4 个文件，搜索 2 次</div>
+              <div class="a">超时是 <code>session.rs</code> 第 88 行写死的 30 秒。我改成从配置里读，默认还是 30 秒，再跑一次构建确认能过。</div>
+              <div class="ask">Claude 想运行：<b>cargo build --release</b><div class="btns"><span class="y">Yes</span><span>Yes, don't ask again</span><span>No</span></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="comp"><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">当前在看「登录超时」，另外两个各一行。</p>
+    </div>
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="strip"><span class="dot need"></span><b>登录超时</b><span class="last">Bash: cargo build --release</span><span class="tag">Needs you</span><span class="chev">›</span></div>
+        <div class="strip" style="background:#2a2926;color:#d8d4c8;"><b>▪ zsh</b><span class="last" style="color:#e27b6b">test result: FAILED. 11 passed; 1 failed</span><span class="chev">›</span></div>
+        <div class="win" style="grid-template-rows: 1fr;">
+          <div class="pane">
+            <div class="ph"><span class="dot work"></span><b>写测试</b><span class="k">Claude · top right</span></div>
+            <div class="body">
+              <div class="u">给 session 模块补测试，覆盖超时</div>
+              <div class="a">先看现有测试的写法。现在的测试都用一个假的时钟，我沿用它，加三个用例：刚好 30 秒、29 秒、配置改成 60 秒。</div>
+              <div class="f">▸ 读了 2 个文件　<span class="run">● Edit tests/session.rs</span></div>
+              <div class="wk">Working · 1m 20s</div>
+            </div>
+          </div>
+        </div>
+        <div class="comp"><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">切到「写测试」以后，「登录超时」折成一行，带 Needs you。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ D -->
+<section class="option">
+  <h2>第四版：顶上一张窗口的小地图，下面是当前 pane 的对话</h2>
+  <p class="why">把现在那排小标签换成一张按 tmux 布局缩小的「小地图」：每格是一个 pane，写着名字和它在做什么，等你批准的格子是橙色边框，当前的格子是蓝色。点一格就切过去。下面整块是当前 pane 的对话。平板和横屏照 tmux 原样（同第一版）。</p>
+  <div class="pros">
+    <div class="good">在手机上也看得出 tmux 里谁在左谁在右；当前对话的空间几乎和现在一样大。改动最小，相当于把标签换成有位置的格子。</div>
+    <div class="bad">严格说还是「一次看一个对话」，只是其它 pane 的状态看得更清楚；不太符合「显示在一起」。</div>
+  </div>
+  <div class="row">
+    <div>
+      <div class="phone">
+        <div class="bar"><span class="back">←</span><div class="t"><b>Attache</b><span>3 panes · 2 agents</span></div><span class="ic">◐</span><span class="ic">▥</span><span class="ic">⌨</span></div>
+        <div class="map" style="grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;">
+          <div class="on" style="grid-row: 1 / 3;"><span class="dot need"></span><b>登录超时</b><i>Needs you · cargo build</i></div>
+          <div><span class="dot work"></span><b>写测试</b><i>Edit tests/session.rs</i></div>
+          <div class="sh"><b>▪ zsh</b><i>1 failed</i></div>
+        </div>
+        <div class="win" style="grid-template-rows: 1fr; border-top: 1px solid var(--rule);">
+          <div class="pane">
+            <div class="body">
+              <div class="u">登录 30 秒就超时，查一下是哪里设的</div>
+              <div class="f">▸ 读了 4 个文件，搜索 2 次</div>
+              <div class="a">超时是 <code>session.rs</code> 第 88 行写死的 30 秒。我改成从配置里读，默认还是 30 秒，再跑一次构建确认能过。</div>
+              <div class="ask">Claude 想运行：<b>cargo build --release</b><div class="btns"><span class="y">Yes</span><span>Yes, don't ask again</span><span>No</span></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="comp"><div class="field">Message Claude…<span class="send">➤</span></div><div class="chips"><span>Recent</span><span>Commands</span><span>Photos</span><span>Files</span></div></div>
+      </div>
+      <p class="cap">小地图的格子按 tmux 的比例画，高度固定。</p>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
