@@ -27,6 +27,12 @@ a WebSocket long connection. Decided: no.
 - The terminal mode keeps SSH forever, so a WebSocket would be a second
   transport beside it, not a replacement.
 
+Revised the same day, once Orca and Rex had been looked at: the plan below
+does put a daemon on the host, but reaches it through SSH, so it needs
+none of the pairing, tokens or TLS above; and its protocol is defined as
+messages that can later travel over a WebSocket as well. What stays
+decided against is a WebSocket in place of SSH, and any link to the TUI.
+
 What was slow is not SSH itself but how many channels are opened on it and
 how many round trips each thing costs. That is what the rest of this file is
 about.
@@ -137,7 +143,7 @@ On the host the work itself is nothing: measured on this MacBook,
 `attache-cli projects` takes 0.00 s and `attache-cli agents` (24 agents)
 0.03 s. The seconds are all round trips and waiting behind other traffic.
 
-## What it should do: one channel, `attache-cli session`
+## What it should do: a daemon on the host, one channel to it
 
 The owner's limit: one channel when only the chat mode is used, two at most
 (the second being the terminal's).
@@ -147,18 +153,59 @@ only the chat mode used:   1 channel
 the terminal mode used:    2 channels
 ```
 
-### The idea
+Decided with the owner on 2026-12-16, after looking at Orca and Rex (below):
 
-When the host connects, the phone opens one exec channel and runs
-`attache-cli session` on the host. It runs until the connection ends. The
-phone writes requests to its stdin, one JSON line each, and it writes
-answers and pushed lines to stdout. Every line carries an id, and the phone
-hands each line to whatever asked under that id.
+- **A daemon on the host, `attache-cli daemon`**, which every client talks
+  to. A first draft had one `attache-cli session` per SSH channel instead,
+  living and dying with it; a daemon was chosen because it keeps running
+  when the phone drops (a reconnect picks up where it left, as Rex's
+  does), serves the phone, the tablet and the TUI from one reading of the
+  host instead of one watch each, and is the thing that would notice an
+  agent finishing while no phone is connected, if notifications are ever
+  pushed.
+- **SSH is only the way in.** The phone opens one exec channel running
+  `attache-cli connect`, which joins that channel to the daemon's socket.
+- **The protocol does not depend on the transport.** Requests, answers,
+  subscriptions, cancelling, heartbeats and resuming are defined as
+  messages; today they travel over the SSH channel, and the same messages
+  can later travel over a WebSocket (a browser, a direct tailnet
+  connection, a relay) without the daemon or the phone changing what they
+  do.
+
+### The shape
+
+```
+on the host:
+    attache-cli daemon runs on its own, listening only on a Unix socket
+    (~/.local/state/attache/daemon.sock, mode 0600); no network port,
+    so no accounts, tokens or TLS of its own
+the phone connects to the host (SSH is the door):
+    one SSH channel runs `attache-cli connect`
+        if no daemon is running, or it is older than connect:
+            connect starts one, or has the old one replaced
+        connect then passes the channel's bytes to daemon.sock and back
+    everything else travels in that one channel
+the TUI:
+    this machine: straight to daemon.sock
+    a remote host: the same `attache-cli connect` over its ssh
+```
+
+`connect` runs a command rather than asking sshd to forward the socket,
+because a command works on every sshd and through Tailscale SSH, while
+socket forwarding can be switched off. Rex does both: it forwards the
+socket and falls back to running a bridge (`rex __internal dial-stdio`).
+
+### The messages
+
+Every message carries an id, and the phone hands each answer or pushed
+message to whatever asked under that id.
 
 ```
 phone → host:
     {"id":1, "op":"watch", "what":"agents"}                 follow the agent list
-    {"id":2, "op":"follow", "kind":"claude", "path":"…"}    follow a conversation
+    {"id":2, "op":"follow", "kind":"claude", "path":"…", "from":<row>}
+                                                            follow a conversation,
+                                                            from the row the phone has
     {"id":3, "op":"run", "args":["projects"]}               one question, one answer
     {"id":2, "op":"cancel"}                                 the page went away
     {"id":0, "op":"tmux", "cmd":"list-windows …"}           a command for tmux
@@ -170,24 +217,30 @@ host → phone:
     {"id":0, "tmux":"%window-add @12"}                      tmux's notification, as it came
 ```
 
+The first exchange is a `hello` each way: the protocol revisions each side
+speaks (newest and oldest), the daemon's build, and an id the daemon picks
+each time it starts, so a client knows when it is talking to a restarted
+daemon and must subscribe again.
+
 What each of today's channels and tricks becomes:
 
-| now | with `session` |
+| now | with the daemon |
 |---|---|
-| the `tmux -C` channel | `session` starts `tmux -C attach` on the host and passes its lines through |
-| two `agents --watch` (list and notifications) | one subscription, shared |
+| the `tmux -C` channel | the daemon keeps one `tmux -C attach` per connected client and passes its lines through (step 2) |
+| two `agents --watch` (list and notifications) | one subscription; and one reading of the host for every client |
 | `usage --watch` | one subscription |
 | a chat page's `watch --pane` and `follow` | two subscriptions, cancelled when the page goes away |
 | short commands: run-shell, load-buffer, show-buffer, delete-buffer — 3 round trips | one `run`, 1 round trip |
-| the check and install on connect, about 4 channels | the command that opens the channel is the check: if attache-cli there is new enough it becomes the session; only if not is a new one uploaded and the channel opened again |
+| the check and install on connect, about 4 channels | the command that opens the channel is the check: `connect` runs only if attache-cli there is new enough; only if not is a new one uploaded and the channel opened again |
 
 On the host this is also fewer processes: each subscription is a thread in
-one attache-cli, not a process of its own.
+one daemon, not a process of its own.
 
 The terminal keeps its own channel. ConnectBot draws the terminal straight
-from an SSH shell channel, and putting those bytes inside `session` would
-mean rewriting that layer for no gain. It is opened when the terminal mode
-is first used, not on connect. Downloads keep their second connection.
+from an SSH shell channel, and putting those bytes inside the protocol
+would mean rewriting that layer for no gain. It is opened when the
+terminal mode is first used, not on connect. Downloads keep their second
+connection.
 
 ### What gets faster
 
@@ -195,33 +248,78 @@ is first used, not on connect. Downloads keep their second connection.
 opening a new chat page:
     now:   two new channels, about 3 round trips each (in parallel),
            then the conversation's first part
-    after: two lines written into the open session, then the first part
+    after: two messages into the open channel, then the first part
 the list when a window is made:
     now:   3 round trips one after another, behind whatever is queued
     after: 1 round trip; 0 once the project list is pushed with the agent
            list (`agents --watch` already sends `tags` and `cards` lines
            when config.toml changes, and projects live in the same file)
+coming back after the connection dropped:
+    now:   every channel opened again, every conversation sent again
+    after: one channel, the subscriptions sent again in one go, each
+           conversation continuing from the phone's last row
 ```
 
 ### What it has to get right
 
 1. **A big transfer must not hold up a small one.** In one channel, 300 KB
-   of conversation could sit in front of an approval menu. The host keeps
-   two queues: urgent lines (tmux replies, screens, command answers) always
-   go first; conversation rows go in slices of about 16 KB between them.
-   This is better than now, where SSH lets the host send up to 2 MB ahead
-   on every channel.
+   of conversation could sit in front of an approval menu. The daemon
+   keeps two queues per client: urgent messages (tmux replies, screens,
+   answers) always go first; conversation rows go in slices of about 16 KB
+   between them. Orca does the fuller version — 48 KiB chunks, a credit
+   window per stream returned by acks, streams sent in turn — which is
+   the next step only if the simple one is measured to fall short.
 2. **One channel down is everything down, so coming back has to be
    cheap.** The phone keeps the list of what it subscribed to and sends it
-   all again in one go after a reconnect, and a conversation continues from
-   the row the phone already has instead of being sent whole again.
+   again in one go; a conversation continues from the row the phone has;
+   the agent list and screens are small and are read again whole, which
+   is what Rex does for its control connection (read the state again,
+   drop events older than what was read).
 3. **The phone's main thread waits on nothing** (`~/AGENTS.md` §12). One
-   thread reads the channel, one writes it; the interface only puts lines
-   on the writer's queue.
+   thread reads the channel, one writes it; the interface only puts
+   messages on the writer's queue.
 4. **Nothing changes about what is allowed.** Keys still go through
-   attache-cli's `input` checks, tmux is still targeted by id, and
-   subscriptions are woken by kqueue as the watches are now, never by a
-   timer.
+   attache-cli's `input` checks, tmux is still targeted by id, and the
+   daemon is woken by kqueue as the watches are now, never by a timer.
+
+### Keeping the daemon alive, single and current
+
+How Orca and Rex handle the same problems is in "How others do it" below;
+this is what is taken from them, and why it can be simpler here: the
+daemon holds no terminals (tmux does) and nothing it alone knows (the
+cards and config.toml are files, and every subscription is said again on
+reconnect). Restarting it loses nothing a client cannot ask for again.
+
+```
+an older daemon is running when a newer connect arrives:
+    connect asks it to stop; it finishes what it is writing and exits;
+    connect starts the new one; every client sees the new daemon's id
+    in hello and subscribes again
+    (Rex instead keeps the old server, because restarting it ends every
+    terminal; Orca runs old and new side by side for the same reason —
+    neither applies when tmux holds the terminals)
+a client older than the daemon:
+    hello names the revisions each side speaks; the daemon answers in
+    the newest both know; fields are only added within a revision, as
+    attache-cli's protocol already does; a client too old for every
+    revision is told so, and the phone says which side to update (Rex
+    and Orca both do this)
+only one daemon:
+    it takes an flock on ~/.local/state/attache/daemon.lock before
+    binding; the kernel drops the lock when the process dies, so a crash
+    leaves no lock to clean; a socket file left behind is removed only by
+    the one holding the lock (Rex: a lock with pid, start time and build;
+    Orca: publish the socket by link-and-rename, never delete it on exit)
+who starts it:
+    `connect`, when there is none (Rex's CLI has the same --autostart);
+    the TUI likewise on this machine; detached from the SSH session, as a
+    tmux server started over ssh outlives it; no launchd or systemd job,
+    as Rex's has no KeepAlive either
+the desktop login (keychain):
+    the daemon needs none; Rex's server needs none at all; Orca's headless
+    server works around it with a key file on disk. Subscription usage,
+    which does need the login, stays with the TUI over desktop.sock
+```
 
 ### Steps
 
@@ -229,9 +327,13 @@ Each step ships on its own.
 
 | step | what | channels after it |
 |---|---|---|
-| 1 | attache-cli gets `session` (subscribe, run, cancel, heartbeat); the phone's list, notifications, usage, chat pages and project list use it; the two agent watches become one; leaving a chat page cancels its subscriptions | terminal + `tmux -C` + session = 3, no longer growing with pages opened |
-| 2 | `tmux -C` moves inside the session, passed through by attache-cli | 2 |
+| 1 | `attache-cli daemon` and `attache-cli connect`; the protocol (hello, watch, follow from a row, run, cancel, heartbeat, resume); the phone's list, notifications, usage, chat pages and project list use it; leaving a chat page cancels its subscriptions | terminal + `tmux -C` + connect = 3, no longer growing with pages opened |
+| 2 | `tmux -C` moves inside the daemon | 2 |
 | 3 | the terminal's channel opens only when the terminal mode is used | 1 with the chat mode only, 2 with the terminal |
+
+Later, each its own decision: the TUI reading through the daemon; the
+same messages over a WebSocket; notifications pushed while the phone app
+is closed; a relay for people without Tailscale.
 
 Step 1 removes most of the slowness: no channel handshake to open a page,
 the project list in 0–1 round trips, and no way to reach the 10-channel
@@ -240,9 +342,6 @@ limit.
 Each step is checked on both sides: attache-cli against a `-L` tmux server
 in its own tests, and on the phone by counting the channels actually open
 and timing "open a new chat page" and "tap +" before and after.
-
-The TUI could later reach remote hosts through the same session; it is not
-part of these steps.
 
 ## How others do it
 
@@ -304,7 +403,7 @@ installed on this MacBook. "Inferred" marks what was not read anywhere.
   elsewhere:**
   1. SSH: `rex` runs on the far machine and talks to that machine's socket
      — one SSH session carries a client's whole conversation with the
-     server. This is the same shape as `attache-cli session`.
+     server. This is the same shape as `attache-cli connect` below.
   2. Tailscale built into the server and into the iOS app; plain HTTP over
      the tailnet, owner only by default.
   3. Pairing through Superlogical's relays: WireGuard with a pre-shared
@@ -329,13 +428,28 @@ installed on this MacBook. "Inferred" marks what was not read anywhere.
   passes on. No push to phones yet; Superlogical's docs name it as
   possible later work, so a phone knows only while connected.
 
+### How they keep their daemon alive, single and current
+
+Asked as a second question the same day, the same way: Orca from its
+source, Rex from the strings in its server binary and Rex.app, its docs,
+rex-app's protocol notes and its files on this MacBook (read only).
+
+| problem | Orca | Rex |
+|---|---|---|
+| an update while the daemon runs | the old daemon keeps running; each daemon protocol version has its own socket, pid and token files, so old and new run side by side; new terminals start on the new one, an old one is stopped only when idle; live terminals are handed to the new daemon only where that is proven safe | updating Rex.app never touches the server, which runs from its own copy (`RexServer/Versions/<build>`); updating the server is a separate step the person confirms, and it ends every terminal; programs come back through saved resume commands (`claude --resume <id>`) |
+| clients of another version | runtime protocol v3, oldest compatible v2; a peer too old is blocked and the phone shows an update screen; most changes are additive behind capability names | `hello` carries `api_revision` and `api_min_revision`, the newest common one is used, and the server translates for older clients; with none in common it closes and says which side to update |
+| only one, and after a crash | a daemon publishes its socket by linking a private name and renaming it into place after proving the old one dead; never deletes the socket on exit; pid records checked through the daemon's own hello, so a reused pid is not mistaken for it | one state folder per endpoint (the SHA-256 of the socket URL); a lock holding pid, start time and build; `runtime.json` with pid, process start and a random id per run; a stale socket is removed at start |
+| who starts it | the app or the headless server, through `launchctl bootstrap` without KeepAlive (or a detached fork); the client restarts it, at most 5 times a minute; it outlives quitting the app | a LaunchAgent without KeepAlive; the CLI starts a missing server by default (`--autostart`); over ssh it forwards the far socket, falls back to `rex __internal dial-stdio`, and starts a server there if none runs; it outlives quitting the app |
+| timers | agent state from hooks and OSC 7501, but process tables are still sampled every 5 s (30 s idle) and a few other checks run on timers | terminals read with kqueue, agent state from OSC 7501 in the output; pairing status is polled once a second by clients; a port watcher may run on a timer (not confirmed) |
+| the desktop login (keychain) | the desktop app keeps secrets in the keychain; the headless server seals them with a key file on disk, and says that anyone who can read the files can open them; `orca serve` over ssh with nobody logged in fails unless switched to the headless server | none: its state is plain 0600 files, and its docs say encrypting them is planned |
+
 ### What it means for the plan here
 
 ```
 one connection per phone, everything multiplexed in it, ids and subscriptions:
-    both do it → the `attache-cli session` design above is the usual one
-    Rex even does it over SSH the same way: one session, a program on the
-    far side talking to the local server
+    both do it → the design above is the usual one
+    Rex even does it over SSH the same way: a program on the far side
+    joining the SSH session to the local server's socket
 resume from what the client already has, else a fresh copy:
     both do it → a conversation continues from the phone's last row;
     the agent list and screens are read again whole (they are small)
@@ -344,8 +458,9 @@ large output must not starve small messages:
     is the simpler form of the same thing; add credit only if measured need
 the thing that owns the terminals runs on its own:
     Rex: a launchd server; Orca: a daemon beside Electron
-    here that is the tmux server, already; `session` needs no daemon,
-    it lives as long as the phone's SSH channel
+    here tmux owns the terminals; the daemon above only reads the host
+    for its clients, so restarting it costs nothing a client cannot ask
+    for again
 their own tunnel and relay instead of SSH:
     both add one so the phone works without the person setting anything up
     here SSH plus the app's built-in Tailscale already covers that for the
