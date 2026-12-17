@@ -140,18 +140,18 @@ body.dark .vE ol > li::before { color: #1f2024; }
 
 <template id="sample">
 <div class="sec">
-<h3>4. 侧栏状态圆点改成读 attache-cli</h3>
+<h3>4. 侧栏状态圆点改成读 attache-host</h3>
 <ul>
-<li>圆点改为读 attache-cli 的 <code>agents --watch</code>，跟聊天页用的是同一份 agent 列表，不再读 hook 写进 tmux 的 <code>@agent_state</code>。attache-cli 的状态和圆点的对应关系：
+<li>圆点改为读 attache-host 的 <code>agents --watch</code>，跟聊天页用的是同一份 agent 列表，不再读 hook 写进 tmux 的 <code>@agent_state</code>。attache-host 的状态和圆点的对应关系：
   <ul>
   <li>needs_you：橙色圆点。</li>
   <li>working：蓝色圆点。</li>
   <li>done：绿色圆点。</li>
-  <li>unknown（attache-cli 看不出这个 agent 在做什么）：空心圆点。</li>
+  <li>unknown（attache-host 看不出这个 agent 在做什么）：空心圆点。</li>
   </ul>
 </li>
-<li>你选中一个窗口时，会调用 <code>attache-cli seen</code>，把这个窗口里 done 的 agent 变成 idle。隐藏当前窗口、自动跳到下一个窗口时也会这样做。</li>
-<li><strong>测过的</strong>：app 重启后截了图，每个窗口的圆点都跟 <code>attache-cli agents</code> 的输出一致。</li>
+<li>你选中一个窗口时，会调用 <code>attache-host seen</code>，把这个窗口里 done 的 agent 变成 idle。隐藏当前窗口、自动跳到下一个窗口时也会这样做。</li>
+<li><strong>测过的</strong>：app 重启后截了图，每个窗口的圆点都跟 <code>attache-host agents</code> 的输出一致。</li>
 <li><strong>没测过的</strong>：
   <ul>
   <li>点一个 done 的窗口，它会不会变成 idle。这要在你真实的 Dev 会话里切换窗口，所以我没点。</li>

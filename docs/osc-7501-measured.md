@@ -13,7 +13,7 @@ pane, and dropped `kind`, which is the field that tells "waiting for your
 approval" (`permission`) from "waiting for your answer" (`question`).
 Both agents send `kind`, every time they block. Neither sends `progress`,
 `title` or `id`. tmux keeps `kind` too since 2026-12-14 (b5fa845f, from
-our tmux/tmux#6000), as `#{pane_program_kind}`; attache-cli 0.3.49 passes
+our tmux/tmux#6000), as `#{pane_program_kind}`; attache-host 0.3.49 passes
 on what tmux keeps (`program` on each agent), and 0.3.53 adds `kind`.
 
 ## The protocol, briefly
@@ -161,7 +161,7 @@ traced).
 | 0.13 | `blocked` `kind=permission` | Trust this folder? |
 | 16.6 | `idle` | |
 | 46.8 | `working` | |
-| 51.8 | `blocked` `kind=permission` | Approve Bash: '~/.local/bin/attache-cli' guard run --agent agy --rules-snapshot 3f1… |
+| 51.8 | `blocked` `kind=permission` | Approve Bash: '~/.local/bin/attache-host' guard run --agent agy --rules-snapshot 3f1… |
 | 73.6 | `working` | |
 | 77.3 | `done` | Ran \`touch probe-made.txt\` via the shell tool. A pre-tool hook modified \`CommandLine\` before execution, and the command exited with code \`0\` with no output. |
 | 98.9 | `idle` | (prompt sent) |
@@ -193,13 +193,13 @@ query. No OSC 0/2 title, no progress, no notifications, no OSC 133.
 ## What this means for Attaché
 
 ```
-what we read from tmux (attache-cli 0.3.49, `program`):
+what we read from tmux (attache-host 0.3.49, `program`):
     state   idle / working / blocked / done / error   — both agents
     app     claude-code / antigravity
     msg     Claude: the step while working, what it waits on while blocked
             Antigravity: what it waits on while blocked, the reply when done
     kind    permission / question — tells "approve" from "answer"
-            (attache-cli 0.3.53, on a tmux from 2026-12-14 or later)
+            (attache-host 0.3.53, on a tmux from 2026-12-14 or later)
 what neither agent sends:
     progress, title, id
 ```

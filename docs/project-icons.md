@@ -8,7 +8,7 @@ letters and a colour of the person's choosing — by naming it in one file.
 This document is written so that an agent can do the whole job: read it,
 find each project's icon, copy it into place and fill the file in.
 
-**Attaché never looks for an icon itself.** Neither the apps nor attache-cli
+**Attaché never looks for an icon itself.** Neither the apps nor attache-host
 search a repository for an app icon, a favicon or anything else; they only
 read what the file says (the owner's ruling, 2026-12-03). Which picture a
 project gets is the person's choice. Finding candidates is the job of
@@ -19,10 +19,10 @@ whoever fills the file in, and the second half of this document is how.
 The `[[icon]]` tables of `~/.config/attache/config.toml`, on the machine where the
 folders are — for a remote host, on that host. The same file holds
 Attaché's other settings: add `[[icon]]` tables and leave everything else
-in it as it is. (Before attache-cli 0.3.35 icons had a file of their own,
-`~/.config/attache-icons.toml`; attache-cli moves one it finds into
+in it as it is. (Before attache-host 0.3.35 icons had a file of their own,
+`~/.config/attache-icons.toml`; attache-host moves one it finds into
 `attache.toml`.) The Mac app, the TUI and the phone all read it
-through `attache-cli icons`, so every client shows the same pictures.
+through `attache-host icons`, so every client shows the same pictures.
 
 ```toml
 # A project's own app icon, copied into ~/.config/attache/icons/.
@@ -76,13 +76,13 @@ files the person can keep in their dotfiles.
 ### Checking it
 
 ```sh
-~/.local/bin/attache-cli icons
+~/.local/bin/attache-host icons
 ```
 
 prints one line per entry, then `{"icons":N}`. An entry that cannot be used
 says why, for example
 `{"folder":"/Users/me/Code/app","why":"`image` does not exist"}`, and is
-skipped by every client. attache-cli 0.3.29 or later is needed; an older one
+skipped by every client. attache-host 0.3.29 or later is needed; an older one
 answers with its usage text.
 
 ### When the clients notice
@@ -178,4 +178,4 @@ A prompt that works:
 > `~/.config/attache/icons/`, and add an `[[icon]]` entry to
 > the `[[icon]]` tables of `~/.config/attache/config.toml`, leaving the rest of that file as it is. For a project with no icon, make one with
 > the script in the document. Show me the pictures before you finish, then
-> run `~/.local/bin/attache-cli icons` and make sure no line has a `why`.
+> run `~/.local/bin/attache-host icons` and make sure no line has a `why`.

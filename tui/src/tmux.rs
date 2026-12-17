@@ -46,8 +46,8 @@ impl Tmux {
         // unprintable as `_` — the `\x01` field separators, every Chinese
         // character — and a command over ssh usually has no locale at all.
         // Measured 2026-12-05 on 3.6a through a loopback sshd: `$0_alpha`
-        // without, `$0\x01alpha` with `-u` or a UTF-8 LANG. attache-cli does
-        // the same (cli/src/tmux.rs).
+        // without, `$0\x01alpha` with `-u` or a UTF-8 LANG. attache-host does
+        // the same (host/src/tmux.rs).
         let mut out = vec![self.bin.to_string_lossy().into_owned(), "-u".into()];
         out.extend(self.server.iter().cloned());
         out.extend(rest.iter().map(|s| s.to_string()));

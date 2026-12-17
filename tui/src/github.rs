@@ -3,9 +3,9 @@
 //! them opened to read.
 //!
 //! Nothing about GitHub is worked out here. Every list and every opened item
-//! is `attache-cli github …` (protocol in `cli/README.md`), the same lines
+//! is `attache-host github …` (protocol in `host/README.md`), the same lines
 //! the Mac app and the phone are to read, and what is kept here is a cache
-//! of its last answer. attache-cli starts one `gh` per ask, so an ask
+//! of its last answer. attache-host starts one `gh` per ask, so an ask
 //! happens only when the person does something — puts the tab up, changes
 //! the filter, presses `r`, opens an item, asks for more — or when tmux says
 //! the current window is now in another repository. Never on a timer.
@@ -23,7 +23,7 @@ use crate::overlay::put;
 use crate::sidebar::Tool;
 use crate::{App, Focus};
 
-/// The attache-cli that first has `github`.
+/// The attache-host that first has `github`.
 const NEEDS: &str = "0.3.24";
 const PAGE: usize = 30;
 
@@ -59,7 +59,7 @@ impl Kind {
             Kind::Issues => "issues",
         }
     }
-    /// The filters, as attache-cli's `--state` takes them.
+    /// The filters, as attache-host's `--state` takes them.
     fn states(self) -> &'static [&'static str] {
         match self {
             Kind::Prs => &["open", "closed", "merged", "all"],
@@ -190,7 +190,7 @@ impl GitHub {
     }
 }
 
-// MARK: attache-cli's lines
+// MARK: attache-host's lines
 
 fn text(o: &serde_json::Map<String, Value>, key: &str) -> String {
     o.get(key).and_then(Value::as_str).unwrap_or("").to_string()
@@ -248,7 +248,7 @@ fn one_line(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-/// One whole answer of attache-cli's, or why there is none.
+/// One whole answer of attache-host's, or why there is none.
 #[derive(Default, Debug)]
 pub struct Answer {
     pub repo: Option<Repo>,
@@ -288,12 +288,12 @@ pub fn parse(lines: &[String]) -> Result<Answer, String> {
             _ => {}
         }
     }
-    // attache-cli's last line is always `end`; without it the answer was
+    // attache-host's last line is always `end`; without it the answer was
     // cut short and what there is of it is not the list.
-    if ended { Ok(answer) } else { Err("The answer from attache-cli was cut short.".into()) }
+    if ended { Ok(answer) } else { Err("The answer from attache-host was cut short.".into()) }
 }
 
-/// attache-cli's `why`, as a sentence that says what to do about it.
+/// attache-host's `why`, as a sentence that says what to do about it.
 fn explain(why: &str, detail: &str) -> String {
     match why {
         "no_gh" => "gh, GitHub's command line program, is not installed on this machine. Install it (brew install gh), then run: gh auth login".into(),
@@ -614,7 +614,7 @@ impl App {
     /// The folder to ask in for the current window.
     fn github_root(&self) -> Option<String> {
         let path = self.current_window().map(|w| w.path.clone()).filter(|p| self.is_folder(p))?;
-        // On a remote host attache-cli finds the repository there itself.
+        // On a remote host attache-host finds the repository there itself.
         if self.h.tmux.is_remote() {
             return Some(path);
         }
@@ -648,7 +648,7 @@ impl App {
 
     fn github_cli(&self) -> Result<(host::Cli, String), String> {
         let cli = self.h.cli.clone().ok_or_else(|| {
-            "attache-cli is not installed (~/.local/bin/attache-cli; the desktop app installs it).".to_string()
+            "attache-host is not installed (~/.local/bin/attache-host; the desktop app installs it).".to_string()
         })?;
         let root = self.github.root.clone().ok_or_else(|| "This window has no folder.".to_string())?;
         Ok((cli, root))
@@ -1122,13 +1122,13 @@ impl App {
     }
 }
 
-/// An attache-cli from before `github` answers with its usage and nothing
+/// An attache-host from before `github` answers with its usage and nothing
 /// else; say what is needed instead of printing that.
 fn too_old(why: &str) -> String {
     if why.contains("Usage:") {
-        format!("This needs attache-cli {NEEDS} or newer; the one in ~/.local/bin is older.")
+        format!("This needs attache-host {NEEDS} or newer; the one in ~/.local/bin is older.")
     } else if why.is_empty() {
-        "attache-cli gave no answer.".into()
+        "attache-host gave no answer.".into()
     } else {
         why.to_string()
     }
@@ -1172,7 +1172,7 @@ mod tests {
         assert!(no_gh.contains("gh auth login"));
         let unknown = parse(&lines(&[r#"{"t":"error","why":"failed","detail":"gh said this"}"#])).unwrap_err();
         assert_eq!(unknown, "gh said this");
-        assert!(too_old("Usage:\n  attache-cli version").contains(NEEDS));
+        assert!(too_old("Usage:\n  attache-host version").contains(NEEDS));
     }
 
     #[test]

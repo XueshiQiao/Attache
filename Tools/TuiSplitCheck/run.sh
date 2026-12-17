@@ -23,7 +23,7 @@ LOCAL="attache-tuisplit-$$"
 DRIVER="attache-tuisplit-driver-$$"
 mkdir -p "$RUN/home/.config/attache" "$RUN/w" "$RUN/bin"
 # A bash named `claude` that writes a session file as Claude does: enough
-# for attache-cli to call it Claude and for the TUI to draw its chat page.
+# for attache-host to call it Claude and for the TUI to draw its chat page.
 cp /bin/bash "$RUN/bin/claude"
 [ "$(uname)" = Darwin ] && codesign -s - -f "$RUN/bin/claude" 2> /dev/null
 cat > "$RUN/agent.sh" <<'AGENT'

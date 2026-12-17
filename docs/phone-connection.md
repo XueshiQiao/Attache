@@ -14,10 +14,10 @@ The owner asked on 2026-12-16 whether the phone and the TUI should talk over
 a WebSocket long connection. Decided: no.
 
 - The phone and the TUI never talk to each other. Both are clients of the
-  same host: the same tmux server and the same attache-cli files. They agree
+  same host: the same tmux server and the same attache-host files. They agree
   because there is one copy of everything, on the host.
 - The connection is already long-lived and pushed: one SSH connection, and
-  attache-cli's watches send a line only when something changed.
+  attache-host's watches send a line only when something changed.
 - A WebSocket to the TUI would make the phone depend on the desktop, which
   the owner ruled out for everything core (agents, chat, input,
   notifications). A WebSocket to a daemon on the host, or through a relay,
@@ -45,7 +45,7 @@ Every channel below is on one SSH connection (one TCP stream through the
 app's built-in Tailscale). Opening a channel needs no new handshake or
 login, but it is about three round trips before the command runs: open the
 channel, ask to run the command, wait for the answer. A comment in
-`AttacheCli.kt` records about 1.5 s for that on the owner's relayed 5G
+`AttacheHost.kt` records about 1.5 s for that on the owner's relayed 5G
 link, so roughly 0.5 s a round trip (inferred from that one measurement,
 not measured again).
 
@@ -55,21 +55,21 @@ open for as long as the host is connected:
        ConnectBot draws the terminal from (SSH.kt, requestPty / requestShell)
     2. the `tmux -C` control channel; short commands go through it as
        run-shell, so they open no channel of their own (TmuxControl.kt)
-    3. `attache-cli agents --watch` for the agent list (AgentListViewModel.kt)
-    4. `attache-cli agents --watch` again, for notifications
+    3. `attache-host agents --watch` for the agent list (AgentListViewModel.kt)
+    4. `attache-host agents --watch` again, for notifications
        (AgentNotifications.kt, AgentWatcher) — the same stream as 3
-    5. `attache-cli usage --watch`, while the list or the drawer is shown
+    5. `attache-host usage --watch`, while the list or the drawer is shown
 open for each chat page:
-    6. `attache-cli agents --watch --pane %N`: the agent's state and what is
+    6. `attache-host agents --watch --pane %N`: the agent's state and what is
        on its screen; closed when the page goes away
-    7. `attache-cli follow <kind> <transcript>`: the conversation; kept after
+    7. `attache-host follow <kind> <transcript>`: the conversation; kept after
        the page goes away, for up to 8 conversations
        (Conversations.kt, KEEP = 8)
 opened for a moment when the host connects:
-    about 4 channels, one after another, to check attache-cli's version,
-    upload a newer one if needed, run `attache-cli setup` and install the
-    file-sending helper (TmuxControl.kt, installAttacheCli and
-    installRemoteSendHelper); everything that uses attache-cli waits for them
+    about 4 channels, one after another, to check attache-host's version,
+    upload a newer one if needed, run `attache-host setup` and install the
+    file-sending helper (TmuxControl.kt, installAttacheHost and
+    installRemoteSendHelper); everything that uses attache-host waits for them
 not on this connection:
     file downloads, which open a second SSH connection so a file cannot
     sit in front of every list update and tmux reply
@@ -126,21 +126,21 @@ most. On a relay of a few Mbit/s that is another 0.3–1 s.
 ### The list when a window is made
 
 The "+" sheet lists the saved projects (`ProjectsPanel`,
-`AttacheCli.projects` → `linesVia`):
+`AttacheHost.projects` → `linesVia`):
 
 ```
 three tmux commands on the control channel, each waiting for the last:
-    1. run-shell "attache-cli projects | tmux load-buffer -b <name> -"
+    1. run-shell "attache-host projects | tmux load-buffer -b <name> -"
     2. show-buffer -b <name>
     3. delete-buffer -b <name>   (in a finally block, also waited for)
 = 3 round trips, about 1.5 s, and more when:
     other commands are queued ahead of them on the control channel
     a `follow` is sending 100–300 KB on the same TCP stream at that moment
-    the host has just connected and the attache-cli check is not done
+    the host has just connected and the attache-host check is not done
 ```
 
 On the host the work itself is nothing: measured on this MacBook,
-`attache-cli projects` takes 0.00 s and `attache-cli agents` (24 agents)
+`attache-host projects` takes 0.00 s and `attache-host agents` (24 agents)
 0.03 s. The seconds are all round trips and waiting behind other traffic.
 
 ## What it should do: a daemon on the host, one channel to it
@@ -155,8 +155,8 @@ the terminal mode used:    2 channels
 
 Decided with the owner on 2026-12-16, after looking at Orca and Rex (below):
 
-- **A daemon on the host, `attache-cli daemon`**, which every client talks
-  to. A first draft had one `attache-cli session` per SSH channel instead,
+- **A daemon on the host, `attache-host daemon`**, which every client talks
+  to. A first draft had one `attache-host session` per SSH channel instead,
   living and dying with it; a daemon was chosen because it keeps running
   when the phone drops (a reconnect picks up where it left, as Rex's
   does), serves the phone, the tablet and the TUI from one reading of the
@@ -164,7 +164,7 @@ Decided with the owner on 2026-12-16, after looking at Orca and Rex (below):
   agent finishing while no phone is connected, if notifications are ever
   pushed.
 - **SSH is only the way in.** The phone opens one exec channel running
-  `attache-cli connect`, which joins that channel to the daemon's socket.
+  `attache-host connect`, which joins that channel to the daemon's socket.
 - **The protocol does not depend on the transport.** Requests, answers,
   subscriptions, cancelling, heartbeats and resuming are defined as
   messages; today they travel over the SSH channel, and the same messages
@@ -176,18 +176,18 @@ Decided with the owner on 2026-12-16, after looking at Orca and Rex (below):
 
 ```
 on the host:
-    attache-cli daemon runs on its own, listening only on a Unix socket
+    attache-host daemon runs on its own, listening only on a Unix socket
     (~/.local/state/attache/daemon.sock, mode 0600); no network port,
     so no accounts, tokens or TLS of its own
 the phone connects to the host (SSH is the door):
-    one SSH channel runs `attache-cli connect`
+    one SSH channel runs `attache-host connect`
         if no daemon is running, or it is older than connect:
             connect starts one, or has the old one replaced
         connect then passes the channel's bytes to daemon.sock and back
     everything else travels in that one channel
 the TUI:
     this machine: straight to daemon.sock
-    a remote host: the same `attache-cli connect` over its ssh
+    a remote host: the same `attache-host connect` over its ssh
 ```
 
 `connect` runs a command rather than asking sshd to forward the socket,
@@ -231,7 +231,7 @@ What each of today's channels and tricks becomes:
 | `usage --watch` | one subscription |
 | a chat page's `watch --pane` and `follow` | two subscriptions, cancelled when the page goes away |
 | short commands: run-shell, load-buffer, show-buffer, delete-buffer — 3 round trips | one `run`, 1 round trip |
-| the check and install on connect, about 4 channels | the command that opens the channel is the check: `connect` runs only if attache-cli there is new enough; only if not is a new one uploaded and the channel opened again |
+| the check and install on connect, about 4 channels | the command that opens the channel is the check: `connect` runs only if attache-host there is new enough; only if not is a new one uploaded and the channel opened again |
 
 On the host this is also fewer processes: each subscription is a thread in
 one daemon, not a process of its own.
@@ -279,7 +279,7 @@ coming back after the connection dropped:
    thread reads the channel, one writes it; the interface only puts
    messages on the writer's queue.
 4. **Nothing changes about what is allowed.** Keys still go through
-   attache-cli's `input` checks, tmux is still targeted by id, and the
+   attache-host's `input` checks, tmux is still targeted by id, and the
    daemon is woken by kqueue as the watches are now, never by a timer.
 
 ### Keeping the daemon alive, single and current
@@ -301,7 +301,7 @@ an older daemon is running when a newer connect arrives:
 a client older than the daemon:
     hello names the revisions each side speaks; the daemon answers in
     the newest both know; fields are only added within a revision, as
-    attache-cli's protocol already does; a client too old for every
+    attache-host's protocol already does; a client too old for every
     revision is told so, and the phone says which side to update (Rex
     and Orca both do this)
 only one daemon:
@@ -327,7 +327,7 @@ Each step ships on its own.
 
 | step | what | channels after it |
 |---|---|---|
-| 1 | `attache-cli daemon` and `attache-cli connect`; the protocol (hello, watch, follow from a row, run, cancel, heartbeat, resume); the phone's list, notifications, usage, chat pages and project list use it; leaving a chat page cancels its subscriptions | terminal + `tmux -C` + connect = 3, no longer growing with pages opened |
+| 1 | `attache-host daemon` and `attache-host connect`; the protocol (hello, watch, follow from a row, run, cancel, heartbeat, resume); the phone's list, notifications, usage, chat pages and project list use it; leaving a chat page cancels its subscriptions | terminal + `tmux -C` + connect = 3, no longer growing with pages opened |
 | 2 | `tmux -C` moves inside the daemon | 2 |
 | 3 | the terminal's channel opens only when the terminal mode is used | 1 with the chat mode only, 2 with the terminal |
 
@@ -339,7 +339,7 @@ Step 1 removes most of the slowness: no channel handshake to open a page,
 the project list in 0–1 round trips, and no way to reach the 10-channel
 limit.
 
-Each step is checked on both sides: attache-cli against a `-L` tmux server
+Each step is checked on both sides: attache-host against a `-L` tmux server
 in its own tests, and on the phone by counting the channels actually open
 and timing "open a new chat page" and "tap +" before and after.
 
@@ -403,7 +403,7 @@ installed on this MacBook. "Inferred" marks what was not read anywhere.
   elsewhere:**
   1. SSH: `rex` runs on the far machine and talks to that machine's socket
      — one SSH session carries a client's whole conversation with the
-     server. This is the same shape as `attache-cli connect` below.
+     server. This is the same shape as `attache-host connect` below.
   2. Tailscale built into the server and into the iOS app; plain HTTP over
      the tailnet, owner only by default.
   3. Pairing through Superlogical's relays: WireGuard with a pre-shared
@@ -424,7 +424,7 @@ installed on this MacBook. "Inferred" marks what was not read anywhere.
   what it read. A data stream resumes from the exact byte count the client
   has (about 1 MiB kept per stream); beyond that, a fresh snapshot.
 - **Agent state** comes from the programs themselves with OSC 7501 — the
-  Program Status Protocol that attache-cli's `program` field already
+  Program Status Protocol that attache-host's `program` field already
   passes on. No push to phones yet; Superlogical's docs name it as
   possible later work, so a phone knows only while connected.
 

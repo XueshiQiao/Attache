@@ -6,13 +6,13 @@
 //! the subscriptions' usage.
 //!
 //! Nothing here is new knowledge. Every card is a window the rail already
-//! lists and every word on it is attache-cli's (`agents --watch`, one per
+//! lists and every word on it is attache-host's (`agents --watch`, one per
 //! host, already running); a click is the rail's own click on that window.
 //! The one thing authored here is whether the dashboard is up, and whether
 //! its shelf is — tmux has no opinion about either.
 //!
 //! While it is up, nothing behind it counts as looked at: `sync_chat` does
-//! not tell attache-cli a finished agent was seen just because its window
+//! not tell attache-host a finished agent was seen just because its window
 //! happens to be the current one under the dashboard.
 //!
 //! The board is a column per tag, never per tmux session: the owner is
@@ -200,7 +200,7 @@ struct Card {
     tags: Vec<(String, Rgb)>,
     /// The repository's folder, else the window's folder.
     project: String,
-    /// The window's name by `cli/README.md`'s rule, as the rail shows it:
+    /// The window's name by `host/README.md`'s rule, as the rail shows it:
     /// the line that tells one card from another, so it leads.
     heading: String,
     pic: Pic,
@@ -280,7 +280,7 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// `42s`, `5m`, `3h`, `2d`; empty when the time is not known — attache-cli
+/// `42s`, `5m`, `3h`, `2d`; empty when the time is not known — attache-host
 /// gives agy's none while it works or waits, which arrives as 0.
 fn age(since: i64) -> String {
     if since <= 0 {

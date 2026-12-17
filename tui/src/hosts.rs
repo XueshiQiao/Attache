@@ -1,7 +1,7 @@
 //! Several hosts in one rail: this machine and every `[[host]]` of
 //! `~/.config/attache/config.toml`, each a `HostState` with its own connections.
 //!
-//! The code that reads tmux and attache-cli works on `self.h`, one host. The
+//! The code that reads tmux and attache-host works on `self.h`, one host. The
 //! host in front — the one the content half shows — sits there; the others
 //! wait in `others`, and `with_host` swaps one of them in for as long as an
 //! event of its own is handled or its rows are drawn. A window of another
@@ -86,9 +86,9 @@ impl App {
             Ok(ready) => {
                 match &ready.installed {
                     Ok(crate::install::Outcome::Installed { version, .. }) => {
-                        app.status = Some((format!("Installed attache-cli {version} on {}", app.h.name), false))
+                        app.status = Some((format!("Installed attache-host {version} on {}", app.h.name), false))
                     }
-                    Err(why) if !ready.cli => app.status = Some((format!("attache-cli on {}: {why}", app.h.name), true)),
+                    Err(why) if !ready.cli => app.status = Some((format!("attache-host on {}: {why}", app.h.name), true)),
                     _ => {}
                 }
                 app.h.tmux.bin = ready.bin.into();
@@ -113,7 +113,7 @@ impl App {
         }
     }
 
-    /// The control client and attache-cli's lists, for `self.h`.
+    /// The control client and attache-host's lists, for `self.h`.
     pub fn start_reading(&mut self) {
         if self.h.control.is_none() && self.h.first_session.is_some() {
             self.start_control();

@@ -1,15 +1,15 @@
-//! Putting attache-cli on a host — this machine or a remote one — the way
+//! Putting attache-host on a host — this machine or a remote one — the way
 //! the Mac app (`AttacheCliInstaller`) and the phone do it, rule for rule:
 //! ask what the host is and what it has in one go, install only over
 //! nothing or an older version (never over a newer one another client put
-//! there), into `~/.local/bin/attache-cli` through a temporary name, then
-//! run `attache-cli setup`.
+//! there), into `~/.local/bin/attache-host` through a temporary name, then
+//! run `attache-host setup`.
 //!
-//! The builds are `cli/dist/`, made by `cli/build-all.sh`, found beside this
+//! The builds are `host/dist/`, made by `host/build-all.sh`, found beside this
 //! program rather than compiled into it: the four are about 61 MB, mostly
 //! the Mermaid renderer (`docs/tui-remote.md`). Nothing is downloaded.
 //!
-//! On this machine, when the package put an attache-cli beside this program
+//! On this machine, when the package put an attache-host beside this program
 //! (Homebrew's `bin/`, issue #53), that one is used as it is and nothing is
 //! copied into `~/.local/bin`: one package, one copy, one version. Only a
 //! build run from the repository installs this machine's copy, as it does a
@@ -22,22 +22,22 @@ use std::process::{Command, Stdio};
 use crate::remote::{self, Ssh};
 
 /// Where the builds are: `share/attache/dist/` of the package this binary
-/// is in (`bin/../share`), `attache-cli-dist/` beside it, else `cli/dist/`
+/// is in (`bin/../share`), `attache-host-dist/` beside it, else `host/dist/`
 /// of the repository it was built in.
 pub fn dist() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let dir = exe.parent()?;
-    [dir.join("../share/attache/dist"), dir.join("attache-cli-dist"), dir.join("../../../cli/dist")]
+    [dir.join("../share/attache/dist"), dir.join("attache-host-dist"), dir.join("../../../host/dist")]
         .into_iter()
         .find(|d| d.join("version.txt").is_file())
 }
 
-/// The attache-cli the package put beside this program, by the path this
+/// The attache-host the package put beside this program, by the path this
 /// program was started by (Homebrew's `bin/` link, which outlives an
 /// upgrade, rather than the versioned folder it points into).
 pub fn beside() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let cli = exe.parent()?.join("attache-cli");
+    let cli = exe.parent()?.join("attache-host");
     cli.is_file().then_some(cli)
 }
 
@@ -110,7 +110,7 @@ pub enum Outcome {
     Installed { version: String, was: Option<String> },
 }
 
-/// Makes sure the host has an attache-cli at least as new as the bundled
+/// Makes sure the host has an attache-host at least as new as the bundled
 /// one, and runs its `setup`. Blocking: for a thread of its own, or before
 /// the TUI takes the terminal.
 pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
@@ -125,9 +125,9 @@ pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
             return Ok(Outcome::Current(version));
         }
     }
-    let dist = dist().ok_or("no attache-cli builds beside this program (run cli/build-all.sh)")?;
-    let bundled = bundled_version(&dist).ok_or("cli/dist/version.txt is empty")?;
-    let probe = r#"printf 'OS:%s\nARCH:%s\nHAVE:%s\n' "$(uname -s)" "$(uname -m)" "$("$HOME/.local/bin/attache-cli" version 2>/dev/null)""#;
+    let dist = dist().ok_or("no attache-host builds beside this program (run host/build-all.sh)")?;
+    let bundled = bundled_version(&dist).ok_or("host/dist/version.txt is empty")?;
+    let probe = r#"printf 'OS:%s\nARCH:%s\nHAVE:%s\n' "$(uname -s)" "$(uname -m)" "$("$HOME/.local/bin/attache-host" version 2>/dev/null)""#;
     let answer = sh(ssh, probe, None).map_err(|e| format!("could not ask the host what it has: {e}"))?;
     let field = |name: &str| {
         answer
@@ -141,20 +141,20 @@ pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
         Some(v) if !is_older(v, &bundled) => Outcome::Current(v.clone()),
         _ => {
             let build = build_for(&field("OS"), &field("ARCH"))
-                .ok_or_else(|| format!("no attache-cli build for {} {}", field("OS"), field("ARCH")))?;
-            let binary = std::fs::read(dist.join(build).join("attache-cli"))
-                .map_err(|e| format!("cli/dist/{build}/attache-cli: {e}"))?;
-            let place = r#"d="$HOME/.local/bin"; t="$d/attache-cli.new.$$"; mkdir -p "$d" && cat > "$t" && chmod 755 "$t" && mv -f "$t" "$d/attache-cli" && "$d/attache-cli" version"#;
-            let said = sh(ssh, place, Some(&binary)).map_err(|e| format!("installing attache-cli {bundled} failed: {e}"))?;
+                .ok_or_else(|| format!("no attache-host build for {} {}", field("OS"), field("ARCH")))?;
+            let binary = std::fs::read(dist.join(build).join("attache-host"))
+                .map_err(|e| format!("host/dist/{build}/attache-host: {e}"))?;
+            let place = r#"d="$HOME/.local/bin"; t="$d/attache-host.new.$$"; mkdir -p "$d" && cat > "$t" && chmod 755 "$t" && mv -f "$t" "$d/attache-host" && "$d/attache-host" version"#;
+            let said = sh(ssh, place, Some(&binary)).map_err(|e| format!("installing attache-host {bundled} failed: {e}"))?;
             if crate::agents::object(said.trim()).is_none_or(|o| !o.contains_key("protocol")) {
-                return Err(format!("installing attache-cli {bundled} failed"));
+                return Err(format!("installing attache-host {bundled} failed"));
             }
             Outcome::Installed { version: bundled, was: installed }
         }
     };
     // What every client does after making sure of it (the Mac app's
-    // `setup`): attache-cli's status line in Claude Code's settings.
-    let _ = sh(ssh, r#"exec "$HOME/.local/bin/attache-cli" setup"#, None);
+    // `setup`): attache-host's status line in Claude Code's settings.
+    let _ = sh(ssh, r#"exec "$HOME/.local/bin/attache-host" setup"#, None);
     Ok(outcome)
 }
 

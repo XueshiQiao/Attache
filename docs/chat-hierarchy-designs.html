@@ -133,7 +133,7 @@ function A() {
     tools(TOOLS.slice(3)) +
     T("变异测试抓住了：把「按 Enter 前再看一次」删掉，测试就失败。") +
     U("我想问一下，现在在干什么？") +
-    T("现在在做的事：把「选择题」接进 macOS 对话页。attache-cli 那边已经做完，macOS 的选择卡片刚编译通过。");
+    T("现在在做的事：把「选择题」接进 macOS 对话页。attache-host 那边已经做完，macOS 的选择卡片刚编译通过。");
 }
 function B() {
   const work = (n, time, live) => `<div class="work ${live ? "live" : ""}"><div class="sum">${live ? '<span class="dotpulse"></span>' : '<span class="ch">▶</span>'}${live ? "正在运行" : "思考并运行了"} ${n} 个步骤 · ${time}<span class="icons"><span>Bash ×${n - 2}</span><span>Read ×1</span><span>Edit ×1</span></span></div>${live ? `<div class="in"><div class="th">${THINK}</div>${TOOLS.slice(3).map(t => `<div class="tl"><b>${t[0]}</b>${t[1]}</div>`).join("")}</div>` : ""}</div>`;
@@ -143,7 +143,7 @@ function B() {
     work(5, "1m 20s") +
     T("识别结果和真实屏幕完全对得上：标题、光标在第 1 项、5 个选项，第 4、5 项被标成需要打字。") +
     U("我想问一下，现在在干什么？") +
-    T("现在在做的事：把「选择题」接进 macOS 对话页。attache-cli 那边已经做完，macOS 的选择卡片刚编译通过。") +
+    T("现在在做的事：把「选择题」接进 macOS 对话页。attache-host 那边已经做完，macOS 的选择卡片刚编译通过。") +
     work(6, "32s", true);
 }
 function C() {
@@ -156,11 +156,11 @@ function C() {
     lane("text", T("识别结果和真实屏幕完全对得上：标题、光标在第 1 项、5 个选项，第 4、5 项被标成需要打字。")) +
     TOOLS.slice(3).map(t => lane("tool", `<span class="ico">${ico[t[0]]}</span>${t[1]}`)).join("") +
     U("我想问一下，现在在干什么？") +
-    lane("text", T("现在在做的事：把「选择题」接进 macOS 对话页。attache-cli 那边已经做完。"));
+    lane("text", T("现在在做的事：把「选择题」接进 macOS 对话页。attache-host 那边已经做完。"));
 }
 
 // A long conversation: 14 turns, each a prompt, some tool lines and a reply.
-const TURNS = [["15:02", "OK，现在我们把安卓端给改成对话模式了"], ["15:40", "第一点是一定要使用 attache-cli 来读 agent"], ["16:05", "需要我拍板的这几件事里边"], ["17:58", "大概到什么程度了？需要我来验收了吗？"], ["18:20", "你可以先截图，看看是否满足你的预期"], ["18:33", "macOS 端的这个 UI 问题还很大"], ["18:41", "Android 端似乎也有不少问题"], ["19:50", "这个窗口大小为什么不能拖动呢？"], ["19:56", "这个背景色就不适合用这种透明的效果了"], ["19:58", "这整个窗体看着有点说不出来的奇怪"], ["20:04", "我喜欢 1 和 3，优先做 3"], ["20:10", "为啥这个在我缩放窗口的时候感觉那么卡"], ["20:16", "就是它需要选择的时候，我没办法看到这个选择"], ["20:26", "我想问一下，现在在干什么？"]];
+const TURNS = [["15:02", "OK，现在我们把安卓端给改成对话模式了"], ["15:40", "第一点是一定要使用 attache-host 来读 agent"], ["16:05", "需要我拍板的这几件事里边"], ["17:58", "大概到什么程度了？需要我来验收了吗？"], ["18:20", "你可以先截图，看看是否满足你的预期"], ["18:33", "macOS 端的这个 UI 问题还很大"], ["18:41", "Android 端似乎也有不少问题"], ["19:50", "这个窗口大小为什么不能拖动呢？"], ["19:56", "这个背景色就不适合用这种透明的效果了"], ["19:58", "这整个窗体看着有点说不出来的奇怪"], ["20:04", "我喜欢 1 和 3，优先做 3"], ["20:10", "为啥这个在我缩放窗口的时候感觉那么卡"], ["20:16", "就是它需要选择的时候，我没办法看到这个选择"], ["20:26", "我想问一下，现在在干什么？"]];
 function minimap(kind) {
   const H = 560, n = TURNS.length;
   if (kind === "A") {

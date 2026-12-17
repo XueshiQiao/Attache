@@ -7,7 +7,7 @@ pub const SESSIONS_FORMAT: &str = "#{session_id}\u{01}#{session_name}";
 /// The three `pane_` fields are the active pane's: its folder, its id (the
 /// pane a window with no agent is named after) and the program running in
 /// it (the name when nobody gave one). A window's tags are not tmux's: they
-/// come from attache-cli's cards (`Cards`).
+/// come from attache-host's cards (`Cards`).
 pub const WINDOWS_FORMAT: &str = "#{session_id}\u{01}#{window_id}\u{01}#{window_index}\u{01}#{window_active}\u{01}#{pane_current_path}\u{01}#{pane_id}\u{01}#{pane_current_command}\u{01}#{window_name}";
 /// Every pane's title, and its place in its window, which orders a window's
 /// agents the way tmux numbers its panes. Whether a person gave the title
@@ -43,7 +43,7 @@ pub struct Window {
 /// A pane's title as tmux has it.
 #[derive(Clone, Debug, Default)]
 pub struct PaneTitle {
-    /// Given by a person through `attache-cli rename`; nothing in the pane
+    /// Given by a person through `attache-host rename`; nothing in the pane
     /// can write over it until it is restored.
     pub renamed: bool,
     /// `pane_index`: where the pane is in its window, from 0 (or tmux's
@@ -94,7 +94,7 @@ pub fn parse_sessions(lines: &[String]) -> Vec<Session> {
         .collect()
 }
 
-/// What attache-cli's cards say about this host's panes (the `cards` line
+/// What attache-host's cards say about this host's panes (the `cards` line
 /// of `agents --watch`, issue #51): each window's tags and each name a
 /// person gave a pane. tmux holds neither.
 #[derive(Clone, Debug, Default, PartialEq)]

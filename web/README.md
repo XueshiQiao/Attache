@@ -15,7 +15,7 @@ sends `resize <cols> <rows>` as a text message beside it and attache-web
 turns that into a `TIOCSWINSZ` on the pty, which the TUI receives as
 SIGWINCH.
 
-Ensure `attache-cli` is built and installed first (see
+Ensure `attache-host` is built and installed first (see
 [../BUILDING.md](../BUILDING.md)), then build `attache-tui` and `attache-web`:
 
 ```sh

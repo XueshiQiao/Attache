@@ -15,8 +15,8 @@
 # the pid it recorded.
 #
 # The far side's commands run as this user, but sshd starts them with a
-# scratch HOME of their own ($RUN/farhome, SetEnv below): attache-cli there is
-# that folder's .local/bin/attache-cli, pointed at the throwaway server by
+# scratch HOME of their own ($RUN/farhome, SetEnv below): attache-host there is
+# that folder's .local/bin/attache-host, pointed at the throwaway server by
 # ATTACHE_TMUX_SOCKET, installed from nothing and set up there. It once ran
 # with the real home folder, and on 2026-12-09 its watch took the owner's
 # tmux server for one from before a restart and marked all of that server's
@@ -160,7 +160,7 @@ local_ new-session -d -s here -x 120 -y 40
 # The rail has no sessions (2026-12-08): a window is listed by its pane's
 # title when a person renamed it, so three panes are renamed — one per
 # session — and the rail is read by those. They are renamed the way
-# attache-cli did before 0.3.36 (`@attache_renamed`), so this also checks
+# attache-host did before 0.3.36 (`@attache_renamed`), so this also checks
 # that each host's watch moves such a name onto its cards (issue #51).
 named() {
     local server=$1 pane=$2 title=$3
@@ -182,8 +182,8 @@ for _ in $(seq 1 30); do screen | grep -q "alpha-pane" && break; sleep 0.5; done
 # The rail is read from a control client over ssh. Without `-u` the far
 # side's tmux writes the \x01 separators as `_` and the rail stays empty;
 # the Chinese session name is the other half of the same rule.
-[ -x "$RUN/home/.local/bin/attache-cli" ] && "$RUN/home/.local/bin/attache-cli" version | grep -q '"protocol"' \
-    && pass "attache-cli is installed on a machine that had none" || fail "attache-cli is installed on a machine that had none"
+[ -x "$RUN/home/.local/bin/attache-host" ] && "$RUN/home/.local/bin/attache-host" version | grep -q '"protocol"' \
+    && pass "attache-host is installed on a machine that had none" || fail "attache-host is installed on a machine that had none"
 screen | grep -q "alpha-pane" && pass "the rail lists the remote windows" || fail "the rail lists the remote windows"
 screen | grep -q "北京窗口" && pass "a non-ASCII title survives" || fail "a non-ASCII title survives"
 

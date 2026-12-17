@@ -1,15 +1,15 @@
 //! Answering the phone's `usage.refresh`, as the Mac app's
 //! `DesktopCallServer` does, so the TUI alone is enough.
 //!
-//! The phone reads usage through attache-cli, which it starts over SSH, and a
+//! The phone reads usage through attache-host, which it starts over SSH, and a
 //! process that came in over SSH cannot read the login keychain Claude keeps
-//! its sign-in in (XueshiQiao/Attache#39). So attache-cli asks a program in
+//! its sign-in in (XueshiQiao/Attache#39). So attache-host asks a program in
 //! the desktop login to refresh AIUsageKit's shared cache, over the Unix
 //! socket `~/.local/state/attache/desktop.sock`; the numbers themselves
-//! travel through that cache, which attache-cli already watches. The Mac app
+//! travel through that cache, which attache-host already watches. The Mac app
 //! used to be the only one listening. This is the same socket and the same
 //! protocol — one line of JSON each way, one request per connection — so
-//! neither attache-cli nor the phone changes:
+//! neither attache-host nor the phone changes:
 //!
 //! ```text
 //! → {"call":"usage.refresh","max_age":240}
@@ -44,7 +44,7 @@ pub type Refresh = fn(max_age: Duration) -> Vec<(String, String)>;
 
 /// AIUsageKit's per-provider limit, as in `aiusage.rs`.
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// attache-cli's default, and the Mac app's.
+/// attache-host's default, and the Mac app's.
 const DEFAULT_MAX_AGE: f64 = 240.0;
 
 pub fn socket_path() -> Option<PathBuf> {
@@ -90,7 +90,7 @@ impl Server {
         let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
         let inode = std::fs::metadata(&self.path).map(|m| m.ino()).unwrap_or(0);
         let fd = listener.as_raw_fd();
-        // Not inherited by lazygit, attache-cli or a restart's exec.
+        // Not inherited by lazygit, attache-host or a restart's exec.
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
         self.bound = Some((fd, inode));
         let refresh = self.refresh;
@@ -109,7 +109,7 @@ impl Server {
     }
 
     /// As the TUI quits: the file goes before the process does, so
-    /// attache-cli finds nobody rather than a socket nobody answers.
+    /// attache-host finds nobody rather than a socket nobody answers.
     pub fn stop(&mut self) {
         let Some((fd, inode)) = self.bound.take() else { return };
         unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
@@ -226,14 +226,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
-    /// The real client: the attache-cli installed on this machine, with a
+    /// The real client: the attache-host installed on this machine, with a
     /// HOME of the test's own, against this server with the stand-in. It
     /// says `ok` only when it understood the answer (`call_desktop`).
     #[test]
-    fn attache_cli_hears_ok() {
-        let Some(cli) = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/attache-cli")).filter(|p| p.exists())
+    fn attache_host_hears_ok() {
+        let Some(cli) = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin/attache-host")).filter(|p| p.exists())
         else {
-            eprintln!("skipped: no ~/.local/bin/attache-cli");
+            eprintln!("skipped: no ~/.local/bin/attache-host");
             return;
         };
         let home = PathBuf::from(format!("/tmp/attache-desktop-test-{}-cli", std::process::id()));

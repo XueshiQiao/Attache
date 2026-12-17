@@ -1,9 +1,9 @@
-//! What attache-cli says about agents, read into values: which pane runs
+//! What attache-host says about agents, read into values: which pane runs
 //! which agent and what it is doing (`agents --watch`), what is on a Claude
 //! screen that may be acted on (`screen`), and what `input` answered.
 //!
 //! Nothing here knows where a transcript lives or what a Claude screen looks
-//! like — that is attache-cli's (`cli/README.md`), so the phone, the Mac app
+//! like — that is attache-host's (`host/README.md`), so the phone, the Mac app
 //! and this program read the same thing. The Mac app's reader of the same
 //! lines is `Attache/Agents/AttacheCliProtocol.swift`, and the two are meant
 //! to read alike.
@@ -81,17 +81,17 @@ pub struct AgentRow {
     pub title: String,
     /// The program tmux sees in the pane (`pane_current_command`).
     pub command: String,
-    /// What the agent calls the conversation, as attache-cli read it from
+    /// What the agent calls the conversation, as attache-host read it from
     /// the title (0.3.31); None when it has said nothing yet.
     pub topic: Option<String>,
-    /// attache-cli's name for the agent (0.3.31), when it gave one.
+    /// attache-host's name for the agent (0.3.31), when it gave one.
     pub cli_label: Option<String>,
     /// What the program reported about itself with OSC 7501, as tmux keeps
-    /// it (attache-cli 0.3.49, `program.state`: `idle`, `working`,
+    /// it (attache-host 0.3.49, `program.state`: `idle`, `working`,
     /// `blocked`, `done`, `error`); None on a tmux that keeps none. Drawn
     /// beside `phase` for comparison, never mixed into it (issue #46).
     pub program_state: Option<String>,
-    /// What a `blocked` report waits for (attache-cli 0.3.53,
+    /// What a `blocked` report waits for (attache-host 0.3.53,
     /// `program.kind`): `permission`, `question`, `auth`, or a word a later
     /// protocol adds; None when the report has none or tmux keeps none.
     pub program_kind: Option<String>,
@@ -127,7 +127,7 @@ impl AgentRow {
         })
     }
 
-    /// The agents attache-cli reads a conversation for.
+    /// The agents attache-host reads a conversation for.
     pub fn is_followed(&self) -> bool {
         self.kind == "claude" || self.kind == "agy"
     }
@@ -136,7 +136,7 @@ impl AgentRow {
         if let Some(label) = &self.cli_label {
             return label;
         }
-        // An attache-cli from before 0.3.31 names no agent.
+        // An attache-host from before 0.3.31 names no agent.
         match self.kind.as_str() {
             "claude" => "Claude",
             "agy" => "Antigravity",
@@ -147,7 +147,7 @@ impl AgentRow {
         }
     }
 
-    /// The `attache-cli seen` that turns this agent from Done to Idle.
+    /// The `attache-host seen` that turns this agent from Done to Idle.
     pub fn seen_args(&self) -> Option<Vec<String>> {
         let conversation = self.conversation.as_ref()?;
         (self.phase == Phase::Done && is_word_id(&self.kind) && is_word_id(conversation))
@@ -182,13 +182,13 @@ pub struct ApprovalOption {
     pub risk: Option<String>,
 }
 
-/// A Claude Code permission menu, as attache-cli read it off the pane.
+/// A Claude Code permission menu, as attache-host read it off the pane.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Approval {
     pub subject: Vec<String>,
     pub question: String,
     pub options: Vec<ApprovalOption>,
-    /// attache-cli's hash of the menu: an answer names it, and the host
+    /// attache-host's hash of the menu: an answer names it, and the host
     /// presses the digit only while that very menu is up.
     pub fingerprint: String,
 }
@@ -262,7 +262,7 @@ impl Question {
     }
 }
 
-/// What attache-cli read off a Claude pane; all empty on any other agent.
+/// What attache-host read off a Claude pane; all empty on any other agent.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Screen {
     pub prompt: bool,
@@ -272,7 +272,7 @@ pub struct Screen {
     pub question: Option<Question>,
     /// Claude's `✻ Verb… (13s · ↓ 649 tokens)` line: the verb and the rest.
     pub activity: Option<(String, Option<String>)>,
-    /// The next message Claude suggests in its idle input box (attache-cli
+    /// The next message Claude suggests in its idle input box (attache-host
     /// 0.3.32): offered in the composer, taken with Tab or →.
     pub suggestion: Option<String>,
 }
@@ -328,7 +328,7 @@ impl Screen {
 
 // MARK: input
 
-/// The screen a key is for. **A key always names one**, and attache-cli
+/// The screen a key is for. **A key always names one**, and attache-host
 /// reads the screen again holding the pane just before pressing it: what
 /// this program was shown is a request, not a permission. A key in the
 /// wrong place can cost the session its prompt cache — an Esc on the idle
@@ -368,7 +368,7 @@ impl Condition {
 }
 
 /// What `input` printed: sent, or why not. A host that printed nothing —
-/// attache-cli missing, or one from before protocol 2 — sent nothing.
+/// attache-host missing, or one from before protocol 2 — sent nothing.
 pub fn input_result(lines: &[String]) -> Result<(), String> {
     let Some(o) = lines.iter().rev().find_map(|l| object(l)) else { return Err(refusal("unreachable")) };
     if flag(&o, "sent") { Ok(()) } else { Err(refusal(&text(&o, "why"))) }
@@ -392,7 +392,7 @@ pub fn refusal(why: &str) -> String {
         "not_working" => "It has already stopped",
         "not_claude" => "Only Claude's screen can be answered from here",
         "busy" => "Another device is typing into this pane",
-        "unreachable" => "attache-cli did not answer",
+        "unreachable" => "attache-host did not answer",
         _ => "tmux did not take it",
     };
     format!("{reason}, so nothing was sent")

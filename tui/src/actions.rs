@@ -1,5 +1,5 @@
 //! What the menus offer and what each choice does. Every change is a tmux
-//! command (by id) or an attache-cli command; nothing is applied here first.
+//! command (by id) or an attache-host command; nothing is applied here first.
 //! The menus mirror the Mac app's rail menus item for item.
 
 use ratatui::style::Color;
@@ -144,7 +144,7 @@ impl App {
             for item in &mut items {
                 if matches!(item.action, Some(Action::SaveProject { .. })) {
                     item.enabled = false;
-                    item.hint = Some("needs attache-cli".into());
+                    item.hint = Some("needs attache-host".into());
                 }
             }
         }
@@ -166,7 +166,7 @@ impl App {
                     MenuItem::action(format!("{side} · New {label}"), Action::Split { pane: pane.clone(), down, shell: false });
                 if self.h.cli.is_none() {
                     item.enabled = false;
-                    item.hint = Some("needs attache-cli".into());
+                    item.hint = Some("needs attache-host".into());
                 }
                 agent_rows.push(item);
             }
@@ -218,7 +218,7 @@ impl App {
     /// tag, and each tag's own Rename, Color and Delete.
     fn tags_menu(&self, window: &str, carried: &[String]) -> Vec<MenuItem> {
         if self.h.cli.is_none() {
-            return vec![MenuItem::disabled("Tags need attache-cli")];
+            return vec![MenuItem::disabled("Tags need attache-host")];
         }
         let mut items: Vec<MenuItem> = self
             .h.tags
@@ -275,7 +275,7 @@ impl App {
     fn projects_submenu(&self, session: &str) -> MenuItem {
         if self.h.cli.is_none() {
             let mut open = MenuItem::disabled("Open Project");
-            open.hint = Some("needs attache-cli".into());
+            open.hint = Some("needs attache-host".into());
             return open;
         }
         let mut projects: Vec<MenuItem> = self
@@ -345,7 +345,7 @@ impl App {
         let mut item = MenuItem::action("New Project…", Action::NewProject);
         item.enabled = self.h.cli.is_some();
         if !item.enabled {
-            item.hint = Some("needs attache-cli".into());
+            item.hint = Some("needs attache-host".into());
         }
         item
     }
@@ -368,7 +368,7 @@ impl App {
             Action::RenameWindow { window, pane } => {
                 let Some(w) = self.window(&window).cloned() else { return };
                 if self.h.cli.is_none() {
-                    self.status = Some(("Renaming needs attache-cli".into(), true));
+                    self.status = Some(("Renaming needs attache-host".into(), true));
                     return;
                 }
                 // A window with agents in several panes is named after its
@@ -389,7 +389,7 @@ impl App {
                 d.confirm = "Rename".into();
                 self.overlay = Some(Overlay::Dialog(d.ready()));
             }
-            // An empty name is attache-cli's word for "give it back".
+            // An empty name is attache-host's word for "give it back".
             Action::RestoreTitle { pane } => self.cli_run(vec!["rename", &pane, "--name", ""], Request::Rename),
             Action::RenameSession { session } => {
                 let Some(s) = self.h.sessions.iter().find(|s| s.id == session) else { return };
@@ -516,7 +516,7 @@ impl App {
                 }
             }
             Action::ResumeAll => {
-                // attache-cli refuses any pane whose agent has had a turn
+                // attache-host refuses any pane whose agent has had a turn
                 // since, so this never replaces a conversation in use.
                 let cards: Vec<String> =
                     self.restore_cards().filter(|c| c.here && c.resume_pending).map(|c| c.id.clone()).collect();
@@ -534,7 +534,7 @@ impl App {
                     // The new window carries the tags the rail is showing,
                     // so it lands in the list being looked at (the owner's
                     // rule, 2026-12-08): tmux says which window it made,
-                    // and attache-cli puts the tags on it (`Tag::NewWindow`).
+                    // and attache-host puts the tags on it (`Tag::NewWindow`).
                     let tags = self.lit_tags();
                     if tags.is_empty() {
                         self.command(format!("new-window -t {session}:"));
@@ -629,7 +629,7 @@ impl App {
             Action::AddHost => {
                 let mut d = Dialog::new("Add a host", Purpose::AddHost);
                 d.message = vec![
-                    "Another machine, reached over ssh; it needs tmux, and attache-cli is put there.".into(),
+                    "Another machine, reached over ssh; it needs tmux, and attache-host is put there.".into(),
                     "The block is added at the end of ~/.config/attache/config.toml.".into(),
                 ];
                 d.fields.push(Field::new("Name", ""));
@@ -759,7 +759,7 @@ impl App {
         }
     }
 
-    // MARK: attache-cli
+    // MARK: attache-host
 
     fn cli_run(&mut self, args: Vec<&str>, request: Request) {
         if let Some(cli) = self.h.cli.clone() {
@@ -806,7 +806,7 @@ impl App {
     /// into its pane without a click (`resume_after_tmux_restart`, the
     /// owner's choice, 2026-12-14: the menu was easy to miss). Resuming
     /// only starts the agent on its saved conversation; nothing is sent to
-    /// a model until someone writes in it. attache-cli refuses a pane whose
+    /// a model until someone writes in it. attache-host refuses a pane whose
     /// agent has had a turn since, and answers "already" for one on its
     /// conversation, so a second TUI or a later cards line does no harm;
     /// each card is asked once per run all the same, so a refusal is not
@@ -834,7 +834,7 @@ impl App {
         }
     }
 
-    /// The rail's order, onto attache-cli's cards, so it comes back after
+    /// The rail's order, onto attache-host's cards, so it comes back after
     /// tmux restarts and after this program quits.
     pub fn save_order(&mut self) {
         let ids: Vec<String> = self.ordered_windows().iter().map(|w| w.id.clone()).collect();
@@ -894,7 +894,7 @@ impl App {
             Request::Seen => return,
             Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
             Request::GitHubOne { serial } => return self.github_read(serial, result),
-            // An attache-cli from before `restore` answers with an error;
+            // An attache-host from before `restore` answers with an error;
             // that host simply has nothing to restore, and no word of it is
             // put in the status line.
             Request::Restore => return self.on_restore(result),
@@ -964,7 +964,7 @@ impl App {
                 None => self.h.refresh_wanted = true,
             },
             Request::Icons => {
-                // A failed read (an old attache-cli without `icons`) leaves
+                // A failed read (an old attache-host without `icons`) leaves
                 // whatever was there: the letters stand in.
                 if lines.last().is_some_and(|l| l.contains("\"icons\"")) {
                     self.h.icons = host::parse_icons(&lines);
@@ -1104,7 +1104,7 @@ impl App {
     /// Makes this TUI's own client the one tmux sizes the current window
     /// by. Under `window-size latest` (tmux's default) a window takes the
     /// size of the client most recently used on it, and nothing on a chat
-    /// page goes through this client — keys go through attache-cli,
+    /// page goes through this client — keys go through attache-host,
     /// choosing a window through the control client — so a window last
     /// used from a bigger terminal or the phone stayed that size, bigger
     /// than the content half: a split window's pages could not line up and
@@ -1130,7 +1130,7 @@ impl App {
         }
     }
 
-    /// A window's tags are on attache-cli's cards (issue #51); the change
+    /// A window's tags are on attache-host's cards (issue #51); the change
     /// comes back to every client, this one included, as a `cards` line.
     pub fn set_window_tags(&mut self, window: &str, ids: Vec<String>) {
         if !tmux::is_id(window, '@') {

@@ -4,10 +4,10 @@
 //! `Ctrl-] t` switches back instantly and shows exactly what this page did.
 //!
 //! Nothing here is authored by this program. The conversation is the
-//! agent's own transcript, followed by attache-cli (`follow`); what the
-//! agent is doing and what is on its screen come from attache-cli too
+//! agent's own transcript, followed by attache-host (`follow`); what the
+//! agent is doing and what is on its screen come from attache-host too
 //! (`agents --watch`, and `agents --watch --pane` for the page in front);
-//! and everything the person does reaches the agent through `attache-cli
+//! and everything the person does reaches the agent through `attache-host
 //! input`, which presses a key only after reading the screen again itself.
 //! The Mac app's `AgentChatModel` is the reference for every rule here.
 
@@ -71,13 +71,13 @@ pub struct Page {
     pub agent: Option<AgentRow>,
     pub screen: Screen,
     pub rows: Vec<Row>,
-    /// Indexed as attache-cli indexes its rows: a row this program cannot
+    /// Indexed as attache-host indexes its rows: a row this program cannot
     /// read keeps its place as None, because `from` counts it. Dropping it
     /// made every later `from` land one row early or late (the Mac app, the
     /// day `narration` was added).
     from_here: Vec<Option<Row>>,
     pub status: Option<Status>,
-    /// The running turn's plan as attache-cli last sent it (`follow`'s
+    /// The running turn's plan as attache-host last sent it (`follow`'s
     /// `plan`, 0.3.26): (title, status), status in the agent's own words.
     pub plan: Vec<(String, String)>,
     pub transcript: Transcript,
@@ -218,7 +218,7 @@ impl Page {
     pub fn working_plan(&self) -> &[(String, String)] {
         if self.phase() == Some(Phase::Working) { &self.plan } else { &[] }
     }
-    /// Esc stops a turn on Claude only: attache-cli presses no key on any
+    /// Esc stops a turn on Claude only: attache-host presses no key on any
     /// other agent (`not_claude`), and agy has had a working line since
     /// 0.3.26, which must not turn Esc into a stop that is always refused.
     pub fn can_stop(&self) -> bool {
@@ -354,7 +354,7 @@ impl App {
     }
 
     /// One `agents --watch` for the host, for as long as this program runs:
-    /// attache-cli reads the host when the kernel says something changed
+    /// attache-host reads the host when the kernel says something changed
     /// and sends the list only when it did.
     pub fn start_agents(&mut self) {
         self.h.chat.watch = self.stream(vec!["agents".into(), "--watch".into()], Owner::Host);
@@ -469,7 +469,7 @@ impl App {
     }
 
     /// The pane whose chat is in front: the current window's agent, when
-    /// attache-cli reads a conversation for it and the window was not
+    /// attache-host reads a conversation for it and the window was not
     /// switched to its terminal.
     pub fn chat_pane(&self) -> Option<String> {
         // The rail alone shows no page, so it follows no conversation.
@@ -558,7 +558,7 @@ impl App {
     /// The agent that speaks for a window: the one in its active pane, when
     /// that pane has one — tmux's active pane is what the person last chose,
     /// in the rail, the page's tabs or tmux itself — else the most urgent of
-    /// its panes (attache-cli's list is in that order).
+    /// its panes (attache-host's list is in that order).
     pub fn window_agent(&self, window: &str) -> Option<&AgentRow> {
         let active = self.h.windows.iter().find(|w| w.id == window).map(|w| w.pane.as_str());
         let mut theirs = self.h.chat.agents.iter().filter(|a| a.window == window);
@@ -587,7 +587,7 @@ impl App {
     /// starts something only when what is in front changed.
     pub fn sync_chat(&mut self) {
         // The person is looking at this window: an agent in it that
-        // finished becomes Idle (attache-cli keeps that).
+        // finished becomes Idle (attache-host keeps that).
         // Not while the dashboard covers the window, and not while the
         // terminal is in the background: a turn that ends in the window in
         // front while the person is in another app is one they have not
@@ -759,7 +759,7 @@ impl App {
         let Some(o) = agents::object(line) else { return };
         match o.get("t").and_then(|t| t.as_str()) {
             Some("switched") => {
-                // attache-cli follows the conversation into its new file and
+                // attache-host follows the conversation into its new file and
                 // says so with a fresh `hello`; a restart must start there.
                 if let Some(moved) = o.get("path").and_then(|p| p.as_str()).filter(|p| is_followable(p)) {
                     if let Some((from, kind)) = page.followed.clone() {
@@ -830,9 +830,9 @@ impl App {
 
     // MARK: what a click or a key does
 
-    /// Types the message and Enter. attache-cli puts it in only if Claude's
+    /// Types the message and Enter. attache-host puts it in only if Claude's
     /// own input box is on screen with nothing over it. The lines go as they
-    /// were written: attache-cli pastes them, and a pasted newline is a new
+    /// were written: attache-host pastes them, and a pasted newline is a new
     /// line in the agent's box, not a send — joining them with spaces turned
     /// a two-line `!` command into one command with an argument.
     pub fn send_message(&mut self, pane: &str) {
@@ -897,7 +897,7 @@ impl App {
         self.cli_input(args, pane, None);
     }
 
-    /// Claude stops a turn on Esc. attache-cli presses it only while the
+    /// Claude stops a turn on Esc. attache-host presses it only while the
     /// working line is up: an Esc after the turn ended lands on the idle
     /// prompt, and two of those open the rewind menu.
     pub fn interrupt(&mut self, pane: &str) {
@@ -924,7 +924,7 @@ impl App {
         self.press(pane, &number.to_string(), Condition::Approval(menu.fingerprint));
     }
 
-    /// Picks an answer to the question Claude asked: attache-cli moves the
+    /// Picks an answer to the question Claude asked: attache-host moves the
     /// cursor there, reads the screen again, and presses Enter only if the
     /// cursor arrived on that very question.
     pub fn choose(&mut self, pane: &str, row: Option<u32>) {

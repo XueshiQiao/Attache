@@ -1,12 +1,12 @@
 # typed: strict
 # frozen_string_literal: true
 
-# Attaché for Homebrew: the TUI and attache-cli in one package (issue #53).
+# Attaché for Homebrew: the TUI and attache-host in one package (issue #53).
 #
 #   bin/attache-tui           the command people run
-#   bin/attache-cli           the same version; the TUI uses this one on
+#   bin/attache-host           the same version; the TUI uses this one on
 #                             this machine and copies nothing into ~/.local/bin
-#   share/attache/dist/       attache-cli for every platform, which the TUI
+#   share/attache/dist/       attache-host for every platform, which the TUI
 #                             installs on remote hosts over ssh
 #
 # Both binaries are built from the tagged source. The remote-host builds
@@ -15,7 +15,7 @@
 # same tag. attache-web is not part of the package (the owner, 2026-12-09).
 #
 # To release: tag vX.Y.Z on main; CI builds, tests and publishes
-# attache-cli-dist-<cli version>.tar.gz, printing its sha256. Put the tag,
+# attache-host-dist-<cli version>.tar.gz, printing its sha256. Put the tag,
 # both sha256 sums (the zeros) and the cli version below, and copy this file into the
 # tap repository (Formula/attache.rb).
 class Attache < Formula
@@ -31,12 +31,12 @@ class Attache < Formula
   depends_on "tmux"
 
   resource "dist" do
-    url "https://github.com/XueshiQiao/Attache/releases/download/vX.Y.Z/attache-cli-dist-CLI_VERSION.tar.gz"
+    url "https://github.com/XueshiQiao/Attache/releases/download/vX.Y.Z/attache-host-dist-CLI_VERSION.tar.gz"
     sha256 "0000000000000000000000000000000000000000000000000000000000000000" # printed by CI
   end
 
   def install
-    system "cargo", "install", *std_cargo_args(path: "cli")
+    system "cargo", "install", *std_cargo_args(path: "host")
     system "cargo", "install", *std_cargo_args(path: "tui")
     resource("dist").stage { (share/"attache/dist").install Dir["*"] }
   end
@@ -49,7 +49,7 @@ class Attache < Formula
   end
 
   test do
-    assert_match "\"protocol\"", shell_output("#{bin}/attache-cli version")
+    assert_match "\"protocol\"", shell_output("#{bin}/attache-host version")
     assert_path_exists share/"attache/dist/version.txt"
   end
 end

@@ -1,6 +1,6 @@
 //! SIGTERM and SIGHUP end this program the way Ctrl-] q does: through the
 //! event loop, so the way out kills every child by its handle — the control
-//! clients, the `tmux attach` pty, the attache-cli streams — and closes
+//! clients, the `tmux attach` pty, the attache-host streams — and closes
 //! the ssh masters.
 //!
 //! Without this both took their default action and the process simply

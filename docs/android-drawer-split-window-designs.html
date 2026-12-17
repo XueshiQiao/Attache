@@ -188,7 +188,7 @@
 <!-- ======================================================== B -->
 <section class="option">
   <h2>第二版：不按状态分组，按窗口排，和 TUI 的侧栏一样</h2>
-  <p class="why">去掉 Needs you / Working / Done / Idle 四个组。每个窗口一个条目，顺序用 TUI 侧栏的顺序（存在 attache-cli 卡片里的 <code>rail_order</code>，TUI 里拖动排好的顺序），所以手机和 TUI 列出来的顺序一样。状态只靠每行的状态点、文字和红底来表示。</p>
+  <p class="why">去掉 Needs you / Working / Done / Idle 四个组。每个窗口一个条目，顺序用 TUI 侧栏的顺序（存在 attache-host 卡片里的 <code>rail_order</code>，TUI 里拖动排好的顺序），所以手机和 TUI 列出来的顺序一样。状态只靠每行的状态点、文字和红底来表示。</p>
   <div class="pros">
     <div class="good">和 TUI 的侧栏完全一致：同一个顺序、同一种条目，在电脑上排好的顺序手机上也是这样；窗口不会因为状态变了就在列表里跳来跳去。</div>
     <div class="bad">菜单不再替你把「要我处理的」排到最上面；窗口多的时候，在等你的那一个可能在下面，要往下找。12-12 的文档里写过这一点：按窗口分组会改变这个列表是拿来干什么的。</div>

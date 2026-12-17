@@ -1,8 +1,8 @@
 name: Test
 
-# attache-cli and the TUI. The macOS app this workflow used to build, sign
+# attache-host and the TUI. The macOS app this workflow used to build, sign
 # and release was removed on 2026-12-09 (issue #52). A `v*` tag also
-# publishes attache-cli's builds for remote hosts as a release asset, which
+# publishes attache-host's builds for remote hosts as a release asset, which
 # the Homebrew formula (packaging/homebrew/attache.rb, issue #53) installs
 # into share/attache/dist.
 
@@ -49,17 +49,17 @@ jobs:
       - name: Install tmux
         run: brew install tmux
 
-      - name: Build and test attache-cli
+      - name: Build and test attache-host
         run: |
-          cd cli
+          cd host
           cargo test
           ./build-all.sh
           want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          [ "$(cat dist/version.txt)" = "$want" ] || { echo "::error::cli/dist/version.txt is not $want"; exit 1; }
+          [ "$(cat dist/version.txt)" = "$want" ] || { echo "::error::host/dist/version.txt is not $want"; exit 1; }
           for d in darwin-arm64 darwin-x86_64 linux-aarch64 linux-x86_64; do
-            [ -s "dist/$d/attache-cli" ] || { echo "::error::cli/dist/$d/attache-cli missing"; exit 1; }
+            [ -s "dist/$d/attache-host" ] || { echo "::error::host/dist/$d/attache-host missing"; exit 1; }
           done
-          ./dist/darwin-$(uname -m)/attache-cli version
+          ./dist/darwin-$(uname -m)/attache-host version
 
       - name: Build and test the TUI
         run: |
@@ -68,13 +68,13 @@ jobs:
           cargo build --release
 
       # What the formula's `dist` resource downloads: the four builds and
-      # version.txt, as cli/dist holds them.
-      - name: Publish attache-cli's builds for remote hosts
+      # version.txt, as host/dist holds them.
+      - name: Publish attache-host's builds for remote hosts
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cat cli/dist/version.txt)
-          tar -C cli/dist -czf "attache-cli-dist-$version.tar.gz" .
-          shasum -a 256 "attache-cli-dist-$version.tar.gz"
-          gh release create "$GITHUB_REF_NAME" "attache-cli-dist-$version.tar.gz" --title "$GITHUB_REF_NAME" --notes "attache-cli $version builds for remote hosts, and the source the Homebrew formula builds attache-tui and attache-cli from." 
+          version=$(cat host/dist/version.txt)
+          tar -C host/dist -czf "attache-host-dist-$version.tar.gz" .
+          shasum -a 256 "attache-host-dist-$version.tar.gz"
+          gh release create "$GITHUB_REF_NAME" "attache-host-dist-$version.tar.gz" --title "$GITHUB_REF_NAME" --notes "attache-host $version builds for remote hosts, and the source the Homebrew formula builds attache-tui and attache-host from." 

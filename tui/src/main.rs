@@ -67,14 +67,14 @@ pub enum AppEvent {
     Input(Event),
     Term(u64, TermEvent),
     Control(u64, ControlEvent),
-    /// An attache-cli answer, with the name of the host it ran on.
+    /// An attache-host answer, with the name of the host it ran on.
     Cli(String, host::Request, Result<Vec<String>, String>),
     /// A remote host's connection made in the background, or why not.
     HostReady(String, Result<remote::Ready, String>),
     Usage(String),
     /// The TUI's own asks of AIUsageKit (`aiusage.rs`).
     AiUsage(aiusage::Event),
-    /// A line from a long-lived attache-cli child, or None when it ended.
+    /// A line from a long-lived attache-host child, or None when it ended.
     Stream(u64, Option<String>),
     Later(String, chat::Later),
     /// A picture read and decoded, or why it could not be.
@@ -153,7 +153,7 @@ pub enum Action {
     /// A card no pane holds, opened again as a window in `session`.
     Reopen { card: String, session: String },
     /// A new pane beside `pane` (below with `down`): its agent again as a
-    /// new conversation (`attache-cli split`), or with `shell` the shell
+    /// new conversation (`attache-host split`), or with `shell` the shell
     /// in its folder (docs/split-panes.md).
     Split { pane: String, down: bool, shell: bool },
     /// tmux's zoom of `pane` (`resize-pane -Z`): it alone fills the
@@ -306,7 +306,7 @@ pub struct HostState {
     pub sessions: Vec<Session>,
     pub windows: Vec<Window>,
     pub pane_titles: HashMap<String, model::PaneTitle>,
-    /// Each window's tags and each pane's name, from attache-cli's cards.
+    /// Each window's tags and each pane's name, from attache-host's cards.
     pub cards: model::Cards,
     pub clients: Vec<Client>,
     pub reported_panes: HashSet<String>,
@@ -341,13 +341,13 @@ pub struct HostState {
     /// nothing in tmux (the owner's rule, 2026-12-08). A window it has not
     /// met goes at the end, in tmux's order.
     pub order: Vec<String>,
-    /// The order has been read from attache-cli's cards once (`restore`):
+    /// The order has been read from attache-host's cards once (`restore`):
     /// after that the rail's own is the one that counts.
     pub order_loaded: bool,
-    /// The last `attache-cli restore`: conversations to resume and windows
+    /// The last `attache-host restore`: conversations to resume and windows
     /// to open again after a restart of tmux.
     pub restore: Option<host::Restore>,
-    /// Cards this program has already asked attache-cli to resume on its
+    /// Cards this program has already asked attache-host to resume on its
     /// own, so a refusal is not asked again on every cards line.
     pub resume_tried: std::collections::HashSet<String>,
     /// Those resumes so far: asked, answered, resumed. The status line
@@ -503,7 +503,7 @@ pub struct App {
     side_open: bool,
     side_width: u16,
     side: sidebar::Sidebar,
-    /// attache-cli's last answers about the repository on GitHub.
+    /// attache-host's last answers about the repository on GitHub.
     github: github::GitHub,
     chat: chat::Chat,
     /// The agents dashboard (Ctrl-] a, `dashboard.rs`).
@@ -642,9 +642,9 @@ fn remote_tmux(name: &str, settings: &settings::Settings) -> Result<Tmux, String
     }
     let bin = remote::find_tmux(&ssh, host.tmux_path.as_deref())?;
     match install::ensure(Some(&ssh)) {
-        Ok(install::Outcome::Installed { version, .. }) => eprintln!("attache-tui: installed attache-cli {version} on {}", host.name),
+        Ok(install::Outcome::Installed { version, .. }) => eprintln!("attache-tui: installed attache-host {version} on {}", host.name),
         Ok(install::Outcome::Current(_)) => {}
-        Err(why) => eprintln!("attache-tui: attache-cli on {}: {why}", host.name),
+        Err(why) => eprintln!("attache-tui: attache-host on {}: {why}", host.name),
     }
     Ok(Tmux { bin: bin.into(), server: host.tmux_server.clone(), ssh: Some(ssh) })
 }
@@ -660,7 +660,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
     let socket = (tmux.server.first().map(String::as_str) == Some("-L")).then(|| tmux.server[1].clone());
     let server_args = tmux.server.clone();
     preflight(&tmux)?;
-    // This machine's attache-cli, as the Mac app and the phone would make
+    // This machine's attache-host, as the Mac app and the phone would make
     // sure of it — so the TUI needs neither.
     let installed_here = install::ensure(None);
     let server_version = tmux.server_version();
@@ -880,9 +880,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         cell_px,
         // A block that could not be used is said, not skipped quietly.
         status: settings.problems.first().map(|p| (format!("~/.config/attache/config.toml {p}"), true)).or(match &installed_here {
-            Ok(install::Outcome::Installed { version, .. }) => Some((format!("Installed attache-cli {version}"), false)),
+            Ok(install::Outcome::Installed { version, .. }) => Some((format!("Installed attache-host {version}"), false)),
             Ok(install::Outcome::Current(_)) => None,
-            Err(why) => Some((format!("attache-cli: {why}"), true)),
+            Err(why) => Some((format!("attache-host: {why}"), true)),
         }),
         quit: None,
         restart: false,
@@ -1036,7 +1036,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         }
     }
     // `app` is dropped on the way out, and with it every child: the `tmux
-    // attach` pty is hung up, the control client and the attache-cli streams
+    // attach` pty is hung up, the control client and the attache-host streams
     // are killed. Each is reaped on a thread; `main` settles them before it
     // returns or execs the new binary.
     result.map(|message| match carry {
@@ -1499,7 +1499,7 @@ impl App {
                     Tag::Panes => self.report_pane_colours(&lines),
                     Tag::NewWindow { tags } => {
                         // The window new-window just made carries the tags
-                        // the rail was showing, on attache-cli's cards.
+                        // the rail was showing, on attache-host's cards.
                         if let Some(id) = lines.first().map(|l| l.trim().to_string()).filter(|id| tmux::is_id(id, '@')) {
                             self.set_window_tags(&id, tags);
                         }

@@ -31,8 +31,8 @@ otherwise (from a terminal):
     (`split-window -c '#{pane_current_path}'`)
 ```
 
-Working out "the same agent and command line" is attache-cli's job
-(`attache-cli split`), since only attache-cli knows what an agent is; the
+Working out "the same agent and command line" is attache-host's job
+(`attache-host split`), since only attache-host knows what an agent is; the
 TUI and the phone both call it, so both do the same thing.
 
 ## There is no "main pane"
@@ -46,7 +46,7 @@ which pane does the new one copy?
     or the pane the terminal's cursor is in
 what is the window called, and which icon?
     one agent: that agent's title, as before
-    two or more: the repository's name, else the folder's (cli/README.md,
+    two or more: the repository's name, else the folder's (host/README.md,
     "A window's name")
 which conversation is in front, and who gets the keyboard?
     tmux's active pane; a click on a pane is `select-pane`. When the
@@ -122,7 +122,7 @@ Done so far: the TUI's pages over the panes (d905ad3); 1 and 2 below,
 with zoom (2026-12-12); 3 on the phone (AttacheAndroid a6efe446, b145;
 the list's stacks in 8bb55fb0, b148).
 
-1. attache-cli `split <%pane> [--down] [--shell]` — exact argv of the
+1. attache-host `split <%pane> [--down] [--shell]` — exact argv of the
    agent process, conversation flags dropped.
 2. TUI: Split ▸ (right or down; a new agent like the pane's, or a shell),
    Zoom Pane / Restore Panes and Close Pane… in the window menu, and

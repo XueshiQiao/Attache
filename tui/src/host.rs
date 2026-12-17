@@ -1,7 +1,7 @@
-//! What attache-cli knows about this host: window tags, saved projects and
+//! What attache-host knows about this host: window tags, saved projects and
 //! the AI subscriptions' usage. Nothing about any of them is worked out or
-//! kept here — the lists are a cache of attache-cli's last answer, and every
-//! change is a command to attache-cli (protocol in `cli/README.md`).
+//! kept here — the lists are a cache of attache-host's last answer, and every
+//! change is a command to attache-host (protocol in `host/README.md`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,18 +12,18 @@ use serde_json::Value;
 
 use crate::AppEvent;
 
-/// This machine's attache-cli: the package's, beside this program, else
+/// This machine's attache-host: the package's, beside this program, else
 /// the one `install::ensure` keeps in `~/.local/bin`. Started by its full
 /// path like every program here.
 pub fn locate_cli() -> Option<PathBuf> {
     if let Some(cli) = crate::install::beside() {
         return Some(cli);
     }
-    let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/attache-cli");
+    let path = PathBuf::from(std::env::var_os("HOME")?).join(".local/bin/attache-host");
     path.is_file().then_some(path)
 }
 
-/// What a finished attache-cli call was for, so its answer can be applied.
+/// What a finished attache-host call was for, so its answer can be applied.
 #[derive(Debug, Clone)]
 pub enum Request {
     Tags,
@@ -69,13 +69,13 @@ pub enum Request {
 /// Variables an agent sets in the processes it starts. `guard reveal`
 /// refuses where one is set; this program is not an agent, but it may have
 /// been started from inside one's shell, so they are taken out of
-/// attache-cli's environment (the Mac app's `GuardCommands.agentMarks`).
+/// attache-host's environment (the Mac app's `GuardCommands.agentMarks`).
 const AGENT_MARKS: [&str; 7] =
     ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM", "_AGY_CMD", "AI_AGENT"];
 
-/// A long-lived attache-cli child whose every line comes back as
+/// A long-lived attache-host child whose every line comes back as
 /// `AppEvent::Stream(id, Some(line))`, and its end as `(id, None)`. Its
-/// stdin is held open: attache-cli's watches end when it closes, so a
+/// stdin is held open: attache-host's watches end when it closes, so a
 /// dropped `Stream` ends the child even if the kill were missed.
 pub struct Stream {
     pub id: u64,
@@ -99,7 +99,7 @@ pub struct Cli {
     /// in (`REMOTE_PATH`).
     pub path: PathBuf,
     /// `ATTACHE_TMUX_SOCKET`: the `-L` name attache itself was given, so
-    /// attache-cli talks to the same tmux server — a test server stays a
+    /// attache-host talks to the same tmux server — a test server stays a
     /// test server all the way down.
     pub socket: Option<String>,
     /// The host it is on; None for this machine.
@@ -108,8 +108,8 @@ pub struct Cli {
     pub host: String,
 }
 
-/// Where the clients install attache-cli on a host, from the home folder.
-pub const REMOTE_PATH: &str = ".local/bin/attache-cli";
+/// Where the clients install attache-host on a host, from the home folder.
+pub const REMOTE_PATH: &str = ".local/bin/attache-host";
 
 impl Cli {
     fn command(&self, args: &[String]) -> Command {
@@ -196,14 +196,14 @@ impl Cli {
                         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
                     }
                 }
-                Err(e) => Err(format!("could not start attache-cli: {e}")),
+                Err(e) => Err(format!("could not start attache-host: {e}")),
             };
             let _ = events.send(AppEvent::Cli(host, request, result));
         });
     }
 
     /// `usage --watch`: one long-lived child that pushes a line whenever the
-    /// usage changes. attache-cli asks the desktop app for fresh numbers
+    /// usage changes. attache-host asks the desktop app for fresh numbers
     /// itself (every 5 minutes, over a Unix socket — no process); nothing
     /// here asks again.
     ///
@@ -241,7 +241,7 @@ pub fn b64(text: &str) -> String {
     crate::outer::base64(text.as_bytes())
 }
 
-/// attache-cli's `safe_id`: what a tag id may be, so ids joined by commas in
+/// attache-host's `safe_id`: what a tag id may be, so ids joined by commas in
 /// `@attache_tags` split back into the same ids and never need quoting.
 pub fn is_safe_id(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -265,7 +265,7 @@ pub fn find(lines: &[String], key: &str) -> Option<serde_json::Map<String, Value
 
 // MARK: restore
 
-/// One card of `attache-cli restore`: what the person needs to resume a
+/// One card of `attache-host restore`: what the person needs to resume a
 /// conversation, or open a window again, after tmux restarted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RestoreCard {
@@ -399,7 +399,7 @@ pub fn tag_color(name: &str) -> ratatui::style::Color {
 
 // MARK: icons
 
-/// A project's picture, as `attache-cli icons` lists it: chosen by the
+/// A project's picture, as `attache-host icons` lists it: chosen by the
 /// person for a folder and everything under it (`docs/project-icons.md`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectIcon {
@@ -427,7 +427,7 @@ fn hex_colour(s: &str) -> Option<(u8, u8, u8)> {
     Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
 }
 
-/// The usable entries; one attache-cli says why it cannot use is skipped.
+/// The usable entries; one attache-host says why it cannot use is skipped.
 pub fn parse_icons(lines: &[String]) -> Vec<ProjectIcon> {
     lines
         .iter()
@@ -476,14 +476,14 @@ pub struct Project {
     pub path: String,
     pub command: String,
     pub exists: bool,
-    /// The folder as a full path on the host (attache-cli 0.3.43), how
-    /// `icons` names folders; empty from an older attache-cli or for a
+    /// The folder as a full path on the host (attache-host 0.3.43), how
+    /// `icons` names folders; empty from an older attache-host or for a
     /// relative path.
     pub folder: String,
-    /// The agent the command starts (`claude`, `codex` …), as attache-cli
+    /// The agent the command starts (`claude`, `codex` …), as attache-host
     /// reads the command; None for a shell or anything else.
     pub agent: Option<String>,
-    /// That agent's name for people, from attache-cli.
+    /// That agent's name for people, from attache-host.
     pub agent_label: Option<String>,
 }
 
@@ -515,7 +515,7 @@ pub struct Draft {
 }
 
 pub fn parse_draft(lines: &[String]) -> Result<Draft, String> {
-    let o = find(lines, "draft").ok_or("attache-cli gave no draft")?;
+    let o = find(lines, "draft").ok_or("attache-host gave no draft")?;
     if o.get("draft").and_then(Value::as_bool) != Some(true) {
         return Err(text(&o, "why"));
     }
@@ -528,7 +528,7 @@ pub fn refusal(lines: &[String], key: &str) -> Option<String> {
     match find(lines, key) {
         Some(o) if o.get(key).and_then(Value::as_bool) == Some(true) => None,
         Some(o) => Some(text(&o, "why")).filter(|w| !w.is_empty()).or(Some(format!("{key}: false"))),
-        None => Some(format!("attache-cli did not answer with {key:?}")),
+        None => Some(format!("attache-host did not answer with {key:?}")),
     }
 }
 
@@ -562,7 +562,7 @@ pub struct ProviderUsage {
 #[derive(Default)]
 pub struct Usage {
     /// `ok`, `not_running` (the desktop app is not listening), `failed`,
-    /// `unsupported`; None until attache-cli said.
+    /// `unsupported`; None until attache-host said.
     pub desktop: Option<(String, String)>,
     pub providers: BTreeMap<String, ProviderUsage>,
 }
@@ -713,7 +713,7 @@ mod tests {
         ];
         let p = super::parse_projects(&lines);
         assert_eq!((p[0].folder.as_str(), p[0].agent.as_deref(), p[0].agent_label.as_deref()), ("/home/x/Code/Attache", Some("claude"), Some("Claude")));
-        // An older attache-cli: no folder, no agent.
+        // An older attache-host: no folder, no agent.
         assert_eq!((p[1].folder.as_str(), p[1].agent.as_deref()), ("", None));
         // A folder that is not a full path, an agent that is not an id.
         assert_eq!((p[2].folder.as_str(), p[2].agent.as_deref()), ("", None));

@@ -6,7 +6,7 @@
 
 - **A page of the TUI, not a program of its own.** Everything it needs — each
   host's `agents --watch`, the host/session/window lists, selecting a window,
-  `attache-cli input` — the TUI already has; a separate program would start a
+  `attache-host input` — the TUI already has; a separate program would start a
   second watch per host and have to drive the TUI to switch windows.
 - **It covers the rail and the content half.** The dashboard lists every
   window itself, so a rail beside it would say everything twice, and the
@@ -72,13 +72,13 @@ The HTML mockup the owner looked at was a scratch file and is not kept.
 
 ## Still to come
 
-1. attache-cli adds to each `agents --watch` row the last turn's numbers
+1. attache-host adds to each `agents --watch` row the last turn's numbers
    (time, cost, files, lines added and removed) and, for an agent waiting on
    the person, its question, options and screen fingerprint — so the shelf
    carries the numbers and the waiting band can answer an approval in place
-   through `attache-cli input --key … --if approval:…`, with no new process.
+   through `attache-host input --key … --if approval:…`, with no new process.
 2. A reply typed on the dashboard without going to the window
-   (`attache-cli input --text … --enter`).
+   (`attache-host input --text … --enter`).
 3. The game parts: a prompt-cache countdown on idle cards, a moment when the
    shelf is emptied, and a day's numbers (finished today, how fast the person
    answers, what a warm cache saved). Nothing rewards spending tokens.

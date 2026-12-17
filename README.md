@@ -34,8 +34,8 @@ exactly the same path a menu click does.
 - **One `tmux -C` control-mode connection** (`no-output,ignore-size`) drives the
   rail through tmux subscriptions — no polling timers, and no extra client
   affecting your window sizes.
-- **`attache-cli`** runs on each host (locally or over SSH) to stream agent
-  transcripts and screens, send guarded input (`attache-cli input`), manage
+- **`attache-host`** runs on each host (locally or over SSH) to stream agent
+  transcripts and screens, send guarded input (`attache-host input`), manage
   projects, window tags and icons, query GitHub PRs and issues, draw Mermaid
   diagrams, and run the optional privacy guard.
 
@@ -50,13 +50,13 @@ exactly the same path a menu click does.
   per-turn metrics (duration, cache hit share, `tok/s`, list-price cost). When
   multiple panes in one window run agents, each gets a tab.
 - **Guarded input.** Every keystroke and message sent from the chat page goes
-  through `attache-cli input`, which targets the expected screen state and
+  through `attache-host input`, which targets the expected screen state and
   re-reads the pane before pressing anything — so an idle prompt never receives
   a stray `Esc` or `Tab`.
 - **Multi-host over SSH.** Add `[[host]]` entries in
   `~/.config/attache/config.toml` (or use **Add Host…** from the rail menu). Every
   host shares the same rail over a single SSH master connection, with automatic
-  `attache-cli` deployment when `cli/dist/` is built.
+  `attache-host` deployment when `host/dist/` is built.
 - **Right-hand tools.** Open **Git** (`lazygit` by default, configurable via
   `git_tool_command`) on the current window's repository, or **PRs** and
   **Issues** via `gh` (queried only when opened, filtered or refreshed — never
@@ -81,9 +81,9 @@ exactly the same path a menu click does.
 
 ## Privacy
 
-`attache-tui`, `attache-cli` and `attache-web` collect no analytics or telemetry.
+`attache-tui`, `attache-host` and `attache-web` collect no analytics or telemetry.
 
-An optional host-side Privacy Guard (`attache-cli guard`) can mask configured
+An optional host-side Privacy Guard (`attache-host guard`) can mask configured
 secrets, IP addresses, emails and custom terms with placeholders before a model
 sees them, restoring real values only on your own screen and when commands run.
 
@@ -97,25 +97,25 @@ Requires `tmux` (3.5+ recommended), Rust (`cargo`), and a terminal emulator
 git clone https://github.com/XueshiQiao/Attache.git
 cd Attache
 
-# Build and install attache-cli locally
-(cd cli && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-cli ~/.local/bin/attache-cli)
-~/.local/bin/attache-cli setup
+# Build and install attache-host locally
+(cd host && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-host ~/.local/bin/attache-host)
+~/.local/bin/attache-host setup
 
 # Build and run attache-tui (run outside the target tmux server)
 (cd tui && cargo build --release)
 tui/target/release/attache-tui
 ```
 
-To let `attache-tui` automatically install and update `attache-cli` on remote
-SSH hosts, build `cli/dist/` with `(cd cli && ./build-all.sh)`. See
+To let `attache-tui` automatically install and update `attache-host` on remote
+SSH hosts, build `host/dist/` with `(cd host && ./build-all.sh)`. See
 [BUILDING.md](BUILDING.md) for details and testing instructions.
 
 ## Components & docs
 
 - [tui/README.md](tui/README.md) — `attache-tui` shortcuts, settings, multi-host SSH, chat page and internals
-- [cli/README.md](cli/README.md) — `attache-cli` commands, JSON protocol, projects, tags, icons and Privacy Guard
+- [host/README.md](host/README.md) — `attache-host` commands, JSON protocol, projects, tags, icons and Privacy Guard
 - [web/README.md](web/README.md) — `attache-web` browser frontend for `attache-tui` (not released)
-- [BUILDING.md](BUILDING.md) — building, testing and cross-compiling `attache-cli`
+- [BUILDING.md](BUILDING.md) — building, testing and cross-compiling `attache-host`
 - [AGENTS.md](AGENTS.md) — architecture invariants and development notes
 - [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — open work
 
@@ -157,13 +157,13 @@ MIT — see [LICENSE](LICENSE).
 
 - **真实的 `tmux attach` 面板。** 终端区域在伪终端（`alacritty_terminal`）里运行原汁原味的 `tmux attach`，因此分屏、复制模式和 `display-popup` 在 Ghostty、kitty、WezTerm、iTerm2 或 Terminal.app 中都能直接工作。
 - **一条 `tmux -C` 控制模式连接**（带 `no-output,ignore-size` 参数）通过 tmux 订阅机制驱动左栏 —— 没有定时轮询，也不会影响你原有终端的窗口尺寸。
-- **`attache-cli`** 跑在每台主机上（本机或通过 SSH 远端），负责读取 Agent 对话流与屏幕状态、发送防误触输入（`attache-cli input`）、管理项目/标签/图标、查询 GitHub PR 与 Issue、渲染 Mermaid 图表以及运行可选的隐私保护（Privacy Guard）。
+- **`attache-host`** 跑在每台主机上（本机或通过 SSH 远端），负责读取 Agent 对话流与屏幕状态、发送防误触输入（`attache-host input`）、管理项目/标签/图标、查询 GitHub PR 与 Issue、渲染 Mermaid 图表以及运行可选的隐私保护（Privacy Guard）。
 
 ## 你能做什么
 
 - **Agent 对话页。** 运行 Claude Code 或 Antigravity 的窗口默认展示结构化对话页（按 `Ctrl-] t` 可随时切回原始 tmux 面板）。支持 Markdown、代码高亮、方框表格、内联图片与 Mermaid 图表（自动适配 kitty 图形协议、iTerm2 内联图或半块字符回退）、可折叠的思考与工具 diff、交互式审批/提问/面板 Dock、提示词建议补全（`Tab` 或 `→`），以及每轮耗时、缓存命中率、`tok/s` 与按公开价计算的费用。单窗口内多个分屏跑着不同 Agent 时，顶部会自动列出各自标签页。
-- **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-cli input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
-- **多主机 SSH 管理。** 在 `~/.config/attache/config.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `cli/dist/` 后还会自动将 `attache-cli` 部署到远端主机。
+- **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-host input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
+- **多主机 SSH 管理。** 在 `~/.config/attache/config.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；编译好 `host/dist/` 后还会自动将 `attache-host` 部署到远端主机。
 - **右侧工具栏。** 在当前窗口所在仓库打开 **Git**（默认 `lazygit`，可通过 `git_tool_command` 替换），或通过 `gh` 查看 **PRs** 与 **Issues**（仅在打开、切换筛选或手动刷新时请求，绝不定时轮询）。
 - **左栏与工作流。** 拖拽排序或跨会话移动窗口、双击改名、隐藏窗口但不杀进程（从 `N hidden · show` 恢复）、保存常用项目、给窗口打彩色标签、设置项目图标（`~/.config/attache/config.toml` 里的 `[[icon]]`），并内置 AI 订阅用量监控，无需再依赖单独的桌面 App。
 - **快捷键。** 按 `Ctrl-]` 后接 `n`/`p`（上/下个窗口）、`1`–`9`（当前会话窗口）、`s`/`S`（上/下个会话）、`c`（新窗口）、`r`/`h`/`x`（改名/隐藏/杀掉）、`t`（切换对话/终端）、`g`（Git）、`P`/`i`（PRs/Issues）、`Tab`（切换焦点）、`b`（收起/展开左栏）、`q`（退出 `attache-tui`）。完整快捷键见 [tui/README.md](tui/README.md)。
@@ -172,9 +172,9 @@ MIT — see [LICENSE](LICENSE).
 
 ## 隐私说明
 
-`attache-tui`、`attache-cli` 与 `attache-web` 不收集任何遥测或统计数据。
+`attache-tui`、`attache-host` 与 `attache-web` 不收集任何遥测或统计数据。
 
-同时提供可选的主机侧隐私保护（Privacy Guard，`attache-cli guard`）：在模型看到输入前将配置的密钥、IP、邮箱或自定义敏感词替换为占位符，仅在你自己的屏幕上显示真实值并在执行命令时还原。
+同时提供可选的主机侧隐私保护（Privacy Guard，`attache-host guard`）：在模型看到输入前将配置的密钥、IP、邮箱或自定义敏感词替换为占位符，仅在你自己的屏幕上显示真实值并在执行命令时还原。
 
 ## 快速开始
 
@@ -184,23 +184,23 @@ MIT — see [LICENSE](LICENSE).
 git clone https://github.com/XueshiQiao/Attache.git
 cd Attache
 
-# 编译并在本机安装 attache-cli
-(cd cli && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-cli ~/.local/bin/attache-cli)
-~/.local/bin/attache-cli setup
+# 编译并在本机安装 attache-host
+(cd host && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-host ~/.local/bin/attache-host)
+~/.local/bin/attache-host setup
 
 # 编译并运行 attache-tui（请在目标 tmux 服务器之外的终端运行）
 (cd tui && cargo build --release)
 tui/target/release/attache-tui
 ```
 
-若需要 `attache-tui` 自动向远程 SSH 主机部署与更新 `attache-cli`，请先运行 `(cd cli && ./build-all.sh)` 构建多平台包。更多构建与测试细节见 [BUILDING.md](BUILDING.md)。
+若需要 `attache-tui` 自动向远程 SSH 主机部署与更新 `attache-host`，请先运行 `(cd host && ./build-all.sh)` 构建多平台包。更多构建与测试细节见 [BUILDING.md](BUILDING.md)。
 
 ## 组件与文档
 
 - [tui/README.md](tui/README.md) — `attache-tui` 快捷键、配置、多机 SSH、对话页与内部实现
-- [cli/README.md](cli/README.md) — `attache-cli` 命令、JSON 协议、项目/标签/图标与 Privacy Guard
+- [host/README.md](host/README.md) — `attache-host` 命令、JSON 协议、项目/标签/图标与 Privacy Guard
 - [web/README.md](web/README.md) — `attache-web` 浏览器端入口（不随发布版本提供）
-- [BUILDING.md](BUILDING.md) — 构建、测试与交叉编译 `attache-cli` 说明
+- [BUILDING.md](BUILDING.md) — 构建、测试与交叉编译 `attache-host` 说明
 - [AGENTS.md](AGENTS.md) — 架构不变量与开发规范
 - [GitHub issues](https://github.com/XueshiQiao/Attache/issues) — 待办事项
 

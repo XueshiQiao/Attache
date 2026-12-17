@@ -1,18 +1,18 @@
 # Building Attaché
 
-Building `attache-tui`, `attache-cli` and `attache-web` needs only a Rust
+Building `attache-tui`, `attache-host` and `attache-web` needs only a Rust
 toolchain (`cargo`) and `tmux` (3.5+ recommended) — no Xcode and no git
 submodules.
 
-## Building `attache-tui` and `attache-cli`
+## Building `attache-tui` and `attache-host`
 
 ```sh
 git clone https://github.com/XueshiQiao/Attache.git
 cd Attache
 
-# 1. Build and install attache-cli locally
-(cd cli && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-cli ~/.local/bin/attache-cli)
-~/.local/bin/attache-cli setup
+# 1. Build and install attache-host locally
+(cd host && cargo build --release && mkdir -p ~/.local/bin && cp target/release/attache-host ~/.local/bin/attache-host)
+~/.local/bin/attache-host setup
 
 # 2. Build and run attache-tui (run outside the target tmux server)
 (cd tui && cargo build --release)
@@ -23,19 +23,19 @@ tui/target/release/attache-tui
 attach to (it would draw itself inside itself). Use `-L <name>` to attach to a
 non-default tmux server.
 
-### Multi-platform `attache-cli` for remote SSH hosts
+### Multi-platform `attache-host` for remote SSH hosts
 
 If you connect `attache-tui` to remote machines over SSH (`[[host]]` in
-`~/.config/attache/config.toml`), build all four release binaries into `cli/dist/`:
+`~/.config/attache/config.toml`), build all four release binaries into `host/dist/`:
 
 ```sh
-(cd cli && ./build-all.sh)
+(cd host && ./build-all.sh)
 ```
 
 This builds `darwin-arm64`, `darwin-x86_64`, `linux-aarch64` and `linux-x86_64`
-(static musl builds) and writes `cli/dist/version.txt`. When `attache-tui`
+(static musl builds) and writes `host/dist/version.txt`. When `attache-tui`
 connects to this machine or any SSH host, it automatically installs or upgrades
-`~/.local/bin/attache-cli` from `cli/dist/` (never downgrading a newer binary).
+`~/.local/bin/attache-host` from `host/dist/` (never downgrading a newer binary).
 
 ## Building `attache-web`
 
@@ -51,7 +51,7 @@ web/target/release/attache-web
 ## Running tests
 
 ```sh
-(cd cli && cargo test)
+(cd host && cargo test)
 (cd tui && cargo test)
 ```
 
@@ -74,14 +74,14 @@ honoured only when `-L` is also given, and silently ignored otherwise.
 ## Packaging (Homebrew)
 
 `packaging/homebrew/attache.rb` installs one package (issue #53):
-`bin/attache-tui`, `bin/attache-cli` of the same version, and
-`share/attache/dist/` with attache-cli for every platform. On the machine it
-is installed on, the TUI uses the `attache-cli` beside it and copies nothing
-into `~/.local/bin`; it installs attache-cli into `~/.local/bin` only on
+`bin/attache-tui`, `bin/attache-host` of the same version, and
+`share/attache/dist/` with attache-host for every platform. On the machine it
+is installed on, the TUI uses the `attache-host` beside it and copies nothing
+into `~/.local/bin`; it installs attache-host into `~/.local/bin` only on
 remote hosts, from `share/attache/dist/`. attache-web is not packaged.
 
 The remote-host builds are cross-compiled, which Homebrew's Rust cannot do,
-so a `v*` tag makes CI publish them as `attache-cli-dist-<version>.tar.gz`
+so a `v*` tag makes CI publish them as `attache-host-dist-<version>.tar.gz`
 on the release (its sha256 is in the job's log). Put the tag, the source
 tarball's and the asset's sha256 and the cli version into the formula and
 copy it into the tap, `XueshiQiao/homebrew-tap` (`Formula/attache.rb`; its

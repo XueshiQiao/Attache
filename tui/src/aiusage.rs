@@ -15,7 +15,7 @@
 //! crate was written, XueshiQiao/AIUsageKit#2). It used to run the package's
 //! `~/.local/bin/aiusage` command; the crate needs nothing installed. The
 //! answer is not read from here: the crate writes the cache file, and
-//! attache-cli's `usage --watch` already passes every change of that file on.
+//! attache-host's `usage --watch` already passes every change of that file on.
 //!
 //! When it asks — and the reason it asks on a timer at all, which this
 //! project's rules otherwise forbid: the numbers move only by asking, and

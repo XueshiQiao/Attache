@@ -6,9 +6,9 @@ on the right. tmux owns every session, window and pane; quitting
 `attache-tui`, or losing the SSH connection it runs over, leaves all of them
 running.
 
-First build `attache-cli` (see `../BUILDING.md` — either install it to
-`~/.local/bin/attache-cli` and run `attache-cli setup`, or run
-`(cd ../cli && ./build-all.sh)` so `attache-tui` installs and updates it
+First build `attache-host` (see `../BUILDING.md` — either install it to
+`~/.local/bin/attache-host` and run `attache-host setup`, or run
+`(cd ../host && ./build-all.sh)` so `attache-tui` installs and updates it
 automatically on local and remote hosts), then build and launch the TUI:
 
 ```sh
@@ -42,7 +42,7 @@ page's Terminal button, or the window's menu) switches to the terminal and
 back, and the terminal keeps running under the page either way. Each
 window is an entry of two lines beside a picture two rows tall: the icon
 the person chose for the folder in `~/.config/attache/config.toml`'s `[[icon]]` tables (read
-through `attache-cli icons`, at start and on every right-click of the
+through `attache-host icons`, at start and on every right-click of the
 rail; see `docs/project-icons.md`) — drawn as a picture in Ghostty, kitty,
 WezTerm and iTerm2, laid on the highlight's colour on the selected row so
 a transparent corner does not show as a square, and as its letters on the
@@ -52,7 +52,7 @@ no repository. The agent's badge (its mark on a chip of its colour,
 `assets/agents/`) sits on the picture's bottom-right corner, two cells
 wide, where the terminal shows pictures. The first line is the window's heading, and it comes from one
 place, the pane's title (the agent's pane, else the active one): the
-name a person gave it with Rename (`attache-cli rename`, the same name
+name a person gave it with Rename (`attache-host rename`, the same name
 across every client), else what the conversation is about
 (the title Claude writes there), else the agent's name, else the program
 running. A shell's own title and the tmux window's name are not used.
@@ -120,7 +120,7 @@ one are gone the children go too, and the entry is that agent's again.
 | `r` / `h` / `x` | rename / hide / kill (asks) the current window |
 | `m` | the current window's menu, driven by the arrow keys |
 | `t` | the current window's chat page / its terminal; in a window split into panes, the active pane's alone |
-| `%` / `"` | split the pane in front: beside it / below it. Its agent again, as a new conversation (`attache-cli split`), when its chat page is showing; the shell in its folder when its terminal is |
+| `%` / `"` | split the pane in front: beside it / below it. Its agent again, as a new conversation (`attache-host split`), when its chat page is showing; the shell in its folder when its terminal is |
 | `z` | tmux's zoom: the pane in front alone, or every pane back |
 | `X` | close the pane in front (asks first; a window's last pane is closed by killing the window) |
 | `g` | open or close the Git tool |
@@ -156,11 +156,11 @@ terminal gains the focus, and signals it with SIGUSR2. `open -a` cannot pick
 a tab, so a TUI in a tab behind another opens its dashboard there. Click a card (or select one with the arrow keys and
 press Enter) to go to its window; `n` goes to the newest finished one, `d`
 turns the shelf off and on, Esc puts the dashboard away. Every word on it is
-attache-cli's, the same `agents --watch` the rail reads; a window under the
+attache-host's, the same `agents --watch` the rail reads; a window under the
 dashboard does not count as looked at.
 
-Tags, projects and usage come from attache-cli (`~/.local/bin/attache-cli`,
-which the TUI installs at start from `cli/dist/` — see "Other machines");
+Tags, projects and usage come from attache-host (`~/.local/bin/attache-host`,
+which the TUI installs at start from `host/dist/` — see "Other machines");
 without it those items are greyed out. The
 Git tool runs
 `git_tool_command` from `~/.config/attache/config.toml` when set, else
@@ -244,17 +244,17 @@ touched) and connects it the same way. To start with a host in front:
 ```sh
 target/release/attache-tui --host mini
 ```
-A host needs tmux; `attache-cli` (`~/.local/bin/attache-cli`) is installed
-there when the TUI connects, from `cli/dist/` beside it (run `cli/build-all.sh`
+A host needs tmux; `attache-host` (`~/.local/bin/attache-host`) is installed
+there when the TUI connects, from `host/dist/` beside it (run `host/build-all.sh`
 first): only over nothing or an older version, never a newer one. This
-machine's `attache-cli` is checked the same way at startup. Usage is always
+machine's `attache-host` is checked the same way at startup. Usage is always
 this machine's. A top-level `tmux_socket` picks this machine's server;
 `-L`/`-S` on the command line shows that one server alone. See
 [../docs/tui-remote.md](../docs/tui-remote.md) for the multi-host design.
 
 ## Usage
 
-The numbers come from AIUsageKit's shared cache, passed on by `attache-cli`'s
+The numbers come from AIUsageKit's shared cache, passed on by `attache-host`'s
 `usage --watch`. `attache-tui` also refreshes that cache directly through
 AIUsageKit's Rust crate in its own process: once at startup, every five minutes
 while its terminal has focus, and on regaining focus when the last refresh is
@@ -276,7 +276,7 @@ An `attache-tui` started over SSH does not listen.
 
 ## Pull requests and issues
 
-The PRs and Issues tabs list what `attache-cli github` reads (through
+The PRs and Issues tabs list what `attache-host github` reads (through
 `gh`, GitHub's own CLI, with its login) for the repository the current
 window's folder is in: thirty rows at a time, newest change first, each
 with its state, number and title, and under it who, when, a pull
@@ -298,18 +298,18 @@ takes the tab there.
 Nothing is asked on a timer: GitHub is asked when a tab is put up, when
 the filter changes, on `r`, when an item is opened, when more is asked
 for, and when the current window turns out to be in another repository —
-one attache-cli, which starts one `gh`, each time. Without `gh`, without
-a login, in a folder GitHub does not host, or with an attache-cli older
+one attache-host, which starts one `gh`, each time. Without `gh`, without
+a login, in a folder GitHub does not host, or with an attache-host older
 than 0.3.24, the tab says which it is. Putting one of these tabs up stops
 lazygit (it starts again with its tab): one tool up is one tool running.
 
 ## The chat page
 
-Everything on it comes from `attache-cli`, keeping every Attaché client
+Everything on it comes from `attache-host`, keeping every Attaché client
 consistent: the conversation from `follow`, what the agent is doing from
 `agents --watch` (one for the host), and what is on its screen from
 `agents --watch --pane` (only for the page in front). Every key reaches the
-agent through `attache-cli input`, which names the screen it is for and
+agent through `attache-host input`, which names the screen it is for and
 reads the screen again before pressing anything — never `send-keys`.
 
 | part | what |
@@ -318,13 +318,13 @@ reads the screen again before pressing anything — never `send-keys`.
 | your messages | each in a frame, right-aligned, with no ground — see below |
 | the conversation | Markdown: headings, lists, quotes, inline code, code blocks highlighted with Copy, tables in box lines with Copy over them (cells wrap when too wide); each run of thinking and tool steps folded into one line — click it, then a step for its command, diff and output |
 | the docks | a permission menu (digits or clicks; an answer with a risk takes a second press), a question (digits, Enter submits a multiple choice), a panel (arrows, Tab, Enter, Esc), the working line (Esc stops the turn) |
-| pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-cli mermaid`; click a picture to open it |
-| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-cli pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll. It edits like a Mac text field: a click puts the cursor where it lands, a drag selects, a double click takes the word and a triple click the line, Shift+click and Shift with an arrow, Home or End select, Cmd+A selects the whole draft (see "Cmd keys" below); typing, pasting, Backspace or Delete replaces the selection, Ctrl+C or Cmd+C copies it, Cmd+X cuts it, Esc lets it go |
+| pictures | `![alt](…)` from a file on this machine (a relative path from the agent's folder), a `data:` address or the web (fetched once with `/usr/bin/curl`), and closed ```` ```mermaid ```` blocks drawn by `attache-host mermaid`; click a picture to open it |
+| the composer | Enter sends; Shift+Enter, Alt+Enter or Ctrl-J adds a line, and the lines arrive as lines (attache-host pastes them; a `!` or `/` message has its first key typed and the rest pasted); Esc twice, or Ctrl+C with nothing selected, clears the draft — while the agent works the first Esc stops the turn instead, and no Esc on an idle page reaches the agent; PageUp / PageDown and the wheel scroll. It edits like a Mac text field: a click puts the cursor where it lands, a drag selects, a double click takes the word and a triple click the line, Shift+click and Shift with an arrow, Home or End select, Cmd+A selects the whole draft (see "Cmd keys" below); typing, pasting, Backspace or Delete replaces the selection, Ctrl+C or Cmd+C copies it, Cmd+X cuts it, Esc lets it go |
 
 Your messages are framed like the composer (with no background fill and a
 border one step brighter than the composer at rest), aligned on the right. The
 top edge says which of your messages it is in
-the conversation (`#12`, counted from the file's start by attache-cli) and
+the conversation (`#12`, counted from the file's start by attache-host) and
 `2h since last · cache expired` when the prompt cache had lapsed before it
 went out; the bottom edge says when it was sent (`14:32` today, `11-30
 14:32` before) and Copy. A queued message is dashed and says `queued`; the
@@ -341,7 +341,7 @@ sends the whole conversation again — and `cached` the part read from the
 cache; `tok/s` is the output, thinking included, over the requests' time
 from going out to their last record (the wait for the first token is in
 it, running tools is not). The cost is at list price, from LiteLLM's table as ccusage and CCSwitcher
-use it (`cli/src/prices.rs`). What does not fit goes least used first —
+use it (`host/src/prices.rs`). What does not fit goes least used first —
 requests, lines changed, input, output, rate, cache share, cost — and Copy, which copies the
 turn's words, stays. A click on the line opens a second one with the rest:
 tools and failures, files, thinking, cache written, model time. agy's
@@ -350,7 +350,7 @@ writes or thinking, and it is not priced.
 
 Every frame and edge carries Copy because a selection dragged across lines
 in the outer terminal takes the bars with it. The numbers come from
-attache-cli 0.3.27; with an older one a frame has only Copy and there are
+attache-host 0.3.27; with an older one a frame has only Copy and there are
 no edges. The running clock is the one thing on the page that redraws on
 its own: one wake a second, only while it is on screen, and it starts no
 process.
@@ -389,13 +389,13 @@ Not there yet: attaching files.
 | file | what it does |
 |---|---|
 | `rail.rs` | the rail: rows, clicks, drag to reorder or into another session, the usage block and its tooltip |
-| `chat/` | the chat page: `mod.rs` the model and its attache-cli streams, `rows.rs` the rows and how they fold, `markdown.rs`, `text.rs` (wrapping, colours, the guard's values), `view.rs` (drawing, clicks, keys), `composer.rs` |
-| `agents.rs` | attache-cli's agent rows, screen readings and `input` rules |
-| `actions.rs` | the menus' items and what each does — tmux commands by id, attache-cli commands |
+| `chat/` | the chat page: `mod.rs` the model and its attache-host streams, `rows.rs` the rows and how they fold, `markdown.rs`, `text.rs` (wrapping, colours, the guard's values), `view.rs` (drawing, clicks, keys), `composer.rs` |
+| `agents.rs` | attache-host's agent rows, screen readings and `input` rules |
+| `actions.rs` | the menus' items and what each does — tmux commands by id, attache-host commands |
 | `overlay.rs` | context menus with submenus, dialogs with text fields, tooltips |
 | `sidebar.rs` | the tool on the right: its tabs, Git and your own tools (each in an emulator of its own), paused copies, Add Tool… |
-| `github.rs` | the PRs and Issues tabs: attache-cli's rows as a list, one of them opened as a page |
-| `host.rs` | attache-cli: tags, projects, `usage --watch` |
+| `github.rs` | the PRs and Issues tabs: attache-host's rows as a list, one of them opened as a page |
+| `host.rs` | attache-host: tags, projects, `usage --watch` |
 | `aiusage.rs` | the TUI's own share of refreshing usage, through AIUsageKit's Rust crate |
 | `cluster.rs` | folds emoji sequences into one cell, as tmux does (below) |
 | `embed.rs` | alacritty_terminal runs `tmux attach` on a pty and keeps its screen; each frame copies that grid into the content half |

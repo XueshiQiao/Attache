@@ -214,9 +214,9 @@ pub struct Ready {
     pub version: Option<String>,
     /// The session attached most recently, if the server has one.
     pub first: Option<String>,
-    /// Whether attache-cli is installed there.
+    /// Whether attache-host is installed there.
     pub cli: bool,
-    /// What making sure of attache-cli there came to.
+    /// What making sure of attache-host there came to.
     pub installed: Result<crate::install::Outcome, String>,
 }
 

@@ -29,7 +29,7 @@ pub struct Cache {
 
 const SHUT_LINES: usize = 12;
 
-/// The note attache-cli puts where Claude Code compacted the conversation.
+/// The note attache-host puts where Claude Code compacted the conversation.
 const COMPACTED: &str = "Earlier conversation was compacted";
 
 fn hash_of(el: &Element, width: usize, values: u64, dark: bool, open: &HashSet<String>) -> u64 {
@@ -311,7 +311,7 @@ fn frames(
         let f = match el {
             Element::Row(Row::User { queued, at, previous_at, cache_expired, number, .. }) => {
                 // A queued message reaches this page only once the agent
-                // was handed it — attache-cli reads it from the record Claude
+                // was handed it — attache-host reads it from the record Claude
                 // Code writes at that moment — so it is drawn as sent, not
                 // dashed and "queued", which the owner read as still waiting
                 // (2026-12-09). "mid-turn" says why it has no edge of its own:

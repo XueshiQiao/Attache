@@ -7,7 +7,7 @@ run.
 ## The shape
 
 One `attache-tui`, on the machine in front of the person, reaches every host
-over ssh — the Mac app's model. A remote host needs tmux and attache-cli and
+over ssh — the Mac app's model. A remote host needs tmux and attache-host and
 nothing else; it never runs a TUI of its own.
 
 Running a TUI on the far side was considered and set aside. Nested inside this
@@ -20,7 +20,7 @@ working as it always has, for a device that has only a terminal.
 ## Settings: `~/.config/attache/config.toml`
 
 The one configuration file on the machine (the owner, 2026-12-09, issue
-#51), shared with attache-cli's tables; the TUI's keys and its `[[host]]` and
+#51), shared with attache-host's tables; the TUI's keys and its `[[host]]` and
 `[[tool]]` blocks are in it. Until then the TUI had a file of its own,
 `~/.config/attache-tui.toml`, which it moves in once when it starts. The
 removed Mac app's `~/.config/attache.toml` is not read.
@@ -43,7 +43,7 @@ ssh_config = ""          # optional; ssh -F, for a scratch config in tests
 
 `[[host]]` has the Mac app's field names, so a block can be copied between the
 two files. What a host *holds* — tags, projects, icons, the privacy guard —
-stays on the host and is read through attache-cli, so every client still sees
+stays on the host and is read through attache-host, so every client still sees
 the same lists; those are not settings of any client.
 
 The TUI writes this file in two places: Add Host appends a `[[host]]` block
@@ -62,7 +62,7 @@ first connection to a host:
     run on a pty in the content half, so ssh's own questions (an unknown host
     key, a password, a key's passphrase) are answered by the person in place;
     once it has authenticated, ssh backgrounds the master by itself
-every later process — tmux commands, the control client, attache-cli, the
+every later process — tmux commands, the control client, attache-host, the
 content half's tmux attach:
     /usr/bin/ssh -o ControlMaster=no -o ControlPath=<same> -o BatchMode=yes
                  -- host '<the command, quoted word by word>'
@@ -88,7 +88,7 @@ at quit (not at a restart):
 | | this machine | a remote host |
 |---|---|---|
 | control client (`-f no-output,ignore-size`, reports colours) | one | one, over ssh |
-| `attache-cli agents --watch` | one | one, over ssh |
+| `attache-host agents --watch` | one | one, over ssh |
 | a chat page's `follow` / `input` | the page in front | the same, over ssh |
 | `usage --watch` | one | none: usage belongs to the account, not the host |
 | the content half | `tmux attach -t $N` | `ssh -t host … tmux attach -t $N` |
@@ -103,24 +103,24 @@ the TUI's pty reader takes the sequence out before the emulator sees it.
 
 | | today | on a remote host |
 |---|---|---|
-| repository and branch on the rail | `.git/HEAD`, no git | a new attache-cli verb that reads the same files on the host |
+| repository and branch on the rail | `.git/HEAD`, no git | a new attache-host verb that reads the same files on the host |
 | PRs / Issues | finds `.git` locally first | `github --path` already finds it on the host |
 | project icons | the image file | `icons --data` |
 | Mermaid | the PNG path | `mermaid --inline` |
-| a picture a chat row links | the file | a new attache-cli verb that reads a file, capped |
+| a picture a chat row links | the file | a new attache-host verb that reads a file, capped |
 | Git tool | lazygit here | `ssh -t host 'cd <dir> && exec <git_tool_command>'` |
 | a link to a file in a chat row | opened here | its path copied |
 | Open in Finder | yes | not offered |
 
-## Installing attache-cli on a host
+## Installing attache-host on a host
 
-The builds come from `cli/dist/`, found beside the TUI rather than compiled
+The builds come from `host/dist/`, found beside the TUI rather than compiled
 into it: the four of them are about 61 MB, of which roughly 85% is the Mermaid
 renderer (measured 2026-12-05: 11.9 MB for darwin-arm64, 1.8 MB with merman
 taken out), and folding that into `attache-tui` would slow every
-`tui/reload.sh`. The TUI looks in `<its folder>/attache-cli-dist/`, then
-`<its folder>/../../../cli/dist/` (a build run from the repository). It reads
-`attache-cli version` and `uname -sm` on the host and installs only over an
+`tui/reload.sh`. The TUI looks in `<its folder>/attache-host-dist/`, then
+`<its folder>/../../../host/dist/` (a build run from the repository). It reads
+`attache-host version` and `uname -sm` on the host and installs only over an
 older version or none, as the other clients do. Nothing is downloaded.
 
 ## Not in the first version
@@ -138,7 +138,7 @@ whatever Tailscale the machine has.
 3. ~~A host in every id the TUI keeps, and every host in one rail.~~ Done
    2026-12-05.
 4. ~~Add Host… and the first connection in the content half; installing
-   attache-cli.~~ Done 2026-12-05. attache-cli: this machine at start, the
+   attache-host.~~ Done 2026-12-05. attache-host: this machine at start, the
    `--host` host before the TUI takes the terminal, every other host on its
    connection thread (`tui/src/install.rs`, the Mac app's rules). Sign-in:
    clicking the heading of a host that is down runs ssh on a pty in the
@@ -176,7 +176,7 @@ folded sessions and terminal windows. `-L`/`-S` on the command line still
 shows that one server alone: a test server never brings the real hosts in.
 
 How it is built (`tui/src/hosts.rs`): the code that reads tmux and
-attache-cli works on `self.h`, one `HostState`. The host in front sits there
+attache-host works on `self.h`, one `HostState`. The host in front sits there
 and the others wait in `others`; `with_host` swaps one in for as long as one
 of its events is handled, its rows are drawn or a menu opened for it runs.
 `select` on a host not in front records the choice and the main loop brings
@@ -201,7 +201,7 @@ Measured on the way, each now commented where it applies:
   unprintable**, the `\x01` field separators included, so the rail came up
   empty. ssh's `-F` skips `/etc/ssh/ssh_config` and its `SendEnv LANG`, and a
   host's sshd need not accept it anyway. Every tmux command now carries `-u`,
-  as attache-cli's already did (`$0_alpha` without, `$0\x01alpha` with).
+  as attache-host's already did (`$0_alpha` without, `$0\x01alpha` with).
 - **ssh's own `%C` overflows a socket path** under a deep home folder ("too
   long", 104 bytes with ssh's 17-byte suffix). The master's name is a
   12-digit hash, in `/tmp/attache-tui-<uid>/` when even that does not fit,

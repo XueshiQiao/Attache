@@ -1,12 +1,12 @@
 //! The TUI's settings: its keys and its `[[host]]` and `[[tool]]` blocks in
 //! `~/.config/attache/config.toml`, the one configuration file on a machine
-//! (the owner's rule, 2026-12-09, issue #51), which attache-cli's tables
+//! (the owner's rule, 2026-12-09, issue #51), which attache-host's tables
 //! (`[[tag]]`, `[[project]]`, `[[icon]]`, `[guard]`) share. Every write is a
 //! read-modify-write under `~/.local/state/attache/config.lock`, the lock
-//! attache-cli takes too, and changes only what it means to; until 2026-12-09
+//! attache-host takes too, and changes only what it means to; until 2026-12-09
 //! the settings were `~/.config/attache-tui.toml`, moved in once by `load`.
 //! What a host *holds* — tags, projects, icons, the guard — is not a
-//! setting of any client; it stays on the host, read through attache-cli.
+//! setting of any client; it stays on the host, read through attache-host.
 //! `docs/tui-remote.md` has the design.
 
 use std::path::PathBuf;
@@ -152,7 +152,7 @@ fn older_path() -> Option<PathBuf> {
     Some(home()?.join(".config/attache-tui.toml"))
 }
 
-/// The lock every writer of the file holds, attache-cli included.
+/// The lock every writer of the file holds, attache-host included.
 fn lock() -> Result<std::fs::File, String> {
     use std::os::unix::io::AsRawFd;
     let path = home().ok_or("There is no home folder.")?.join(".local/state/attache/config.lock");
@@ -634,7 +634,7 @@ mod tests {
         // these ahead of their tools and the file stopped parsing).
         assert_eq!(s.tools.iter().map(|t| (t.name.as_str(), t.program_for("two"))).collect::<Vec<_>>(), [("t", Some("/opt/t")), ("u", Some("/opt/u"))]);
         assert!(s.problems.is_empty(), "{:?}", s.problems);
-        assert!(out.contains("[[tag]]\nid = \"a1\""), "attache-cli's tables stay: {out}");
+        assert!(out.contains("[[tag]]\nid = \"a1\""), "attache-host's tables stay: {out}");
         assert!(out.contains("# note"), "a block's comment comes with it: {out}");
         // Into nothing: the older file as it was, give or take spacing.
         let s = parse(&merged("", old).unwrap());

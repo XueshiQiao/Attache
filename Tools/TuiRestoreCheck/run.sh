@@ -2,19 +2,19 @@
 # TuiRestoreCheck: the TUI's rail without sessions, end to end — the tag
 # chips, the title opening the dashboard, dragging an entry (which moves
 # nothing in tmux), the order kept on
-# attache-cli's cards so it comes back after the TUI quits outright, and
+# attache-host's cards so it comes back after the TUI quits outright, and
 # the menus that resume a conversation from before tmux restarted and open
 # a window it did not bring back (issues #49, #50).
 #
-# Everything is scratch: HOME (so the attache-cli the TUI installs from
-# cli/dist, its cards and its tags are throwaway), "this machine" is
+# Everything is scratch: HOME (so the attache-host the TUI installs from
+# host/dist, its cards and its tags are throwaway), "this machine" is
 # `-L attache-tuirestore-<pid>` (the settings' tmux_socket) and the TUI runs
 # in a pane of `-L attache-tuirestore-driver-<pid>`; every tmux command has
 # `-L` and `-f /dev/null`. No agent is started: the windows run `sleep`,
 # and the one conversation offered for resuming is checked on the menu,
 # never clicked, since a real `claude` on PATH would start.
 #
-# Build the TUI and run cli/build-all.sh first.
+# Build the TUI and run host/build-all.sh first.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 BIN="${BIN:-$ROOT/tui/target/release/attache-tui}"
@@ -25,9 +25,9 @@ LOCAL="attache-tuirestore-$$"
 DRIVER="attache-tuirestore-driver-$$"
 mkdir -p "$RUN/home/.config/attache" "$RUN/w/orph"
 local_() { "$TMUX_BIN" -u -L "$LOCAL" -f /dev/null "$@"; }
-# The attache-cli the TUI installs, run the way it is: on "this machine"'s
+# The attache-host the TUI installs, run the way it is: on "this machine"'s
 # server, in the scratch HOME, with none of this shell's agent variables.
-CLI="$ROOT/cli/dist/darwin-$(uname -m)/attache-cli"
+CLI="$ROOT/host/dist/darwin-$(uname -m)/attache-host"
 cli_() { env -i HOME="$RUN/home" PATH="$(dirname "$TMUX_BIN"):/usr/bin:/bin" ATTACHE_TMUX_SOCKET="$LOCAL" "$CLI" "$@"; }
 driver() { "$TMUX_BIN" -u -L "$DRIVER" -f /dev/null "$@"; }
 # The TUI under test by the pid it wrote itself — never by its command
@@ -73,7 +73,7 @@ mk() { # session title tags
         local_ new-session -d -s "$s" -x 120 -y 40 -c "$RUN/w" /bin/sh -c 'exec sleep 100000'
         w=$(local_ display -p -t "=$s:" '#{window_id}')
     fi
-    # Named and tagged through attache-cli, onto its cards, as the clients do
+    # Named and tagged through attache-host, onto its cards, as the clients do
     # (issue #51): tmux holds neither.
     local pane; pane=$(local_ display -p -t "$w" '#{pane_id}')
     cli_ rename "$pane" --name "$(printf %s "$title" | base64)" > /dev/null
@@ -145,7 +145,7 @@ start_tui
 [[ "$(titles)" == Truss* ]] && ok "after quitting, the order came back: $(titles)" || bad "after quitting, the order came back: $(titles)"
 
 # A card waiting to be resumed on menupeek's pane, and one closed before
-# the restart, written under the cards' lock as attache-cli does.
+# the restart, written under the cards' lock as attache-host does.
 menupeek_pane=$(local_ list-panes -a -F '#{pane_id} #{pane_title}' | awk '/menupeek/{print $1}')
 python3 - "$CARDS" "$menupeek_pane" "$RUN/w/orph" <<'PY'
 import json,sys,fcntl,os,time
@@ -183,7 +183,7 @@ screen | grep -q "Resume Previous Conversation" && ok "menupeek's menu offers it
 driver send-keys -t drv Escape
 
 # With resume_after_tmux_restart on, the TUI resumes a waiting card
-# without a click. The card names an agent attache-cli cannot resume, so
+# without a click. The card names an agent attache-host cannot resume, so
 # its refusal is what shows that the TUI asked, and nothing is started.
 quit_tui
 python3 - "$CARDS" "$menupeek_pane" <<'PY'

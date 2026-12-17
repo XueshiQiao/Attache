@@ -13,7 +13,7 @@
 # `-f /dev/null`. The tools are a stand-in script that prints its pid and
 # its folder and then counts; q ends it.
 #
-# Build the TUI and run cli/build-all.sh first.
+# Build the TUI and run host/build-all.sh first.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 BIN="${BIN:-$ROOT/tui/target/release/attache-tui}"

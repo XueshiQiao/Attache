@@ -26,7 +26,7 @@ heard() {
     n=$((n + 1))
     printf '{"type":"user","uuid":"h%s-%s","message":{"role":"user","content":"%s"}}\n' "$$" "$n" "$(esc "$1")" >> "$T"
 }
-# What Claude Code itself writes about its state, which attache-cli reads.
+# What Claude Code itself writes about its state, which attache-host reads.
 to() {
     echo "$1" > "$D/state"
     case "$1" in working) status=busy ;; menu | ask) status=waiting ;; *) status=idle ;; esac

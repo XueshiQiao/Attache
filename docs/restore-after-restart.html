@@ -31,7 +31,7 @@
 <p class="lead">Issue #49. Every time in these pictures is what happened on 2026-12-08, when the Mac rebooted; the one exception is the old pane id <code>%58</code>, an example, because nothing recorded the ids before the reboot. What is not drawn here plays no part in a restore.</p>
 
 <h2>1. The timeline: which save the rebuild used, and how a line is known to be a card</h2>
-<p class="lead">Every time comes from one clock: resurrect and attache-cli run on the same host.</p>
+<p class="lead">Every time comes from one clock: resurrect and attache-host run on the same host.</p>
 <div class="panel">
 <svg viewBox="0 0 1400 540" width="100%">
   <defs>
@@ -92,7 +92,7 @@
   <!-- cards -->
   <text x="10" y="392" font-size="14" font-weight="600">The card</text>
   <text x="10" y="410" font-size="13" fill="#6e6e73">of one pane</text>
-  <text x="10" y="426" font-size="13" fill="#6e6e73">(attache-cli)</text>
+  <text x="10" y="426" font-size="13" fill="#6e6e73">(attache-host)</text>
   <rect x="140" y="378" width="312" height="44" rx="5" fill="#e8eefc"/>
   <text x="150" y="397" font-size="13" fill="#2459c9" font-weight="600">Dev:11, conversation 7c309709, tags</text>
   <text x="150" y="414" font-size="12" fill="#2459c9">follows its pane by the old server's %58 (example)</text>
@@ -217,10 +217,10 @@
     <p>continuum asks it every 15 minutes. Each save is a <b>new file</b>, named by its local time; old files are not changed.</p>
     <p>A new save identical to the last one is deleted, so the newest save can be older than 15 minutes — and still shows the panes as they were.</p>
     <p><code>last</code> points at the newest and moves on with every save.</p>
-    <p>attache-cli only <b>reads</b> these files.</p>
+    <p>attache-host only <b>reads</b> these files.</p>
   </div>
   <div class="panel">
-    <h3>attache-cli writes the cards</h3>
+    <h3>attache-host writes the cards</h3>
     <p><code>agents --watch</code> brings them up to date after every pane list it reads (nothing new, nothing written), and writes a snapshot when resurrect's folder has been quiet for 2 s after a change.</p>
     <p>Several clients run a watch on one host, so the file is changed under a lock and replaced whole: a reader sees the old file or the new one, never half.</p>
     <p>A quiet watch starts no more processes than before: 1 in 70 s, the minute's safety net (counted with kqueue <code>NOTE_FORK</code>).</p>
@@ -251,8 +251,8 @@
   <tr><td class="k">The command</td><td>The program and flags from resurrect's saved line, with <code>--resume &lt;id&gt;</code> (Claude) or <code>--conversation=&lt;id&gt;</code> (agy) appended, run by the server's default shell as a login, interactive shell that stays when the agent ends. A saved word that would need quoting drops the saved line: then only the bare program.</td></tr>
   <tr><td class="k">The conversation id</td><td>From the card, which <code>agents --watch</code> keeps from Claude's own session file and from the presence lock agy holds open.</td></tr>
   <tr><td class="k">Never over a live conversation</td><td>Only into a pane whose agent has not had a turn (a fresh Claude has no transcript yet, a fresh agy holds no conversation) or a plain shell.</td></tr>
-  <tr><td class="k">Asked, not automatic</td><td><code>attache-cli restore resume &lt;card&gt;</code>; clients are to offer it per pane (issue #49). Until then, or until the pane's own agent has a turn, the card keeps the conversation (<code>resume_pending</code>).</td></tr>
-  <tr><td class="k">One host each</td><td>Every host has its own tmux, saves and cards, and its own attache-cli does all of this.</td></tr>
+  <tr><td class="k">Asked, not automatic</td><td><code>attache-host restore resume &lt;card&gt;</code>; clients are to offer it per pane (issue #49). Until then, or until the pane's own agent has a turn, the card keeps the conversation (<code>resume_pending</code>).</td></tr>
+  <tr><td class="k">One host each</td><td>Every host has its own tmux, saves and cards, and its own attache-host does all of this.</td></tr>
 </table>
 </main>
 </body>

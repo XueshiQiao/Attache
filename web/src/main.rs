@@ -129,7 +129,7 @@ fn find_tui(given: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 /// Kept between runs so a bookmarked address keeps working, in the same
-/// place attache-cli keeps the guard's own secrets, readable by the owner
+/// place attache-host keeps the guard's own secrets, readable by the owner
 /// alone.
 fn load_token(renew: bool) -> Result<String, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;

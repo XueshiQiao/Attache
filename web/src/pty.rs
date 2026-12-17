@@ -40,10 +40,10 @@ const OUTER_TERMINAL: [&str; 12] = [
 /// itself). Its terminal is the browser, not that pane.
 const TMUX_VARS: [&str; 2] = ["TMUX", "TMUX_PANE"];
 
-/// The variables an agent's shell sets: attache-cli's `guard reveal`
+/// The variables an agent's shell sets: attache-host's `guard reveal`
 /// refuses wherever one is present, and attache-web started from an agent's
 /// shell must not hand that refusal to the TUI. The same list as
-/// `cli/src/guard/mod.rs` and `tui/src/host.rs`.
+/// `host/src/guard/mod.rs` and `tui/src/host.rs`.
 const AGENT_MARKS: [&str; 7] =
     ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM", "_AGY_CMD", "AI_AGENT"];
 

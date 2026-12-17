@@ -5,7 +5,7 @@
 //! so its paths are ours; a relative one is taken from the agent's folder),
 //! a `data:image/…` address, a web address (fetched once by `/usr/bin/curl`,
 //! started because a reply named it, never on a timer), or — for a diagram
-//! — `attache-cli mermaid`, which draws the PNG itself: no web view, here or
+//! — `attache-host mermaid`, which draws the PNG itself: no web view, here or
 //! anywhere (AGENTS.md).
 //!
 //! How it is shown depends on the outer terminal (`outer::Graphics`): the
@@ -141,7 +141,7 @@ impl Images {
                 continue;
             }
             if matches!(source, Source::Mermaid { .. }) && cli.is_none() {
-                self.states.insert(key, State::Failed("attache-cli is not installed".into()));
+                self.states.insert(key, State::Failed("attache-host is not installed".into()));
                 continue;
             }
             self.states.insert(key.clone(), State::Loading);
@@ -385,9 +385,9 @@ fn load(source: &Source, cli: Option<&Cli>) -> Result<(RgbaImage, Vec<u8>), Stri
             if *dark {
                 args.push("--dark".into());
             }
-            let line = cli.ok_or("attache-cli is not installed")?.output(&args).ok_or("attache-cli did not answer")?;
+            let line = cli.ok_or("attache-host is not installed")?.output(&args).ok_or("attache-host did not answer")?;
             let o = crate::agents::object(line.lines().find(|l| l.contains("mermaid")).unwrap_or(""))
-                .ok_or("attache-cli did not answer")?;
+                .ok_or("attache-host did not answer")?;
             if o.get("mermaid").and_then(|v| v.as_bool()) != Some(true) {
                 return Err(crate::agents::text(&o, "why"));
             }

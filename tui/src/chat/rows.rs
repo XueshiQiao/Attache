@@ -20,7 +20,7 @@ pub struct DiffLine {
 
 #[derive(Clone, PartialEq, Debug, Hash)]
 pub enum Row {
-    /// `at`, `previous_at` and `cache_expired` (attache-cli 0.3.27): when
+    /// `at`, `previous_at` and `cache_expired` (attache-host 0.3.27): when
     /// it was sent, when the conversation last moved before it, and whether
     /// the prompt cache had lapsed by then. Absent from an older CLI.
     /// `number` and `previous_turn` (0.3.27 too): which of the person's
@@ -59,7 +59,7 @@ impl Row {
         }
     }
 
-    /// None for a row type this program does not know yet: attache-cli may
+    /// None for a row type this program does not know yet: attache-host may
     /// add one within the protocol, and an unknown row is skipped, not an
     /// error.
     pub fn parse(o: &Object) -> Option<Row> {
@@ -121,21 +121,21 @@ pub struct Status {
     pub cost_usd: Option<f64>,
     pub cache_warm: Option<bool>,
     pub cache_expires_at: Option<i64>,
-    /// The latest record's time (attache-cli 0.3.27): once the agent is
+    /// The latest record's time (attache-host 0.3.27): once the agent is
     /// done, when its last turn ended.
     pub last_at: Option<i64>,
     /// The running (or last) turn so far.
     pub turn: Option<Turn>,
 }
 
-/// What one turn cost and took, as attache-cli sums it (`cli/README.md`).
+/// What one turn cost and took, as attache-host sums it (`host/README.md`).
 #[derive(Clone, PartialEq, Debug, Default, Hash)]
 pub struct Turn {
     pub requests: u64,
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// Requests that found the prompt cache gone (attache-cli 0.3.41).
+    /// Requests that found the prompt cache gone (attache-host 0.3.41).
     pub cache_lost: u64,
     pub output: u64,
     pub thinking: u64,
@@ -147,7 +147,7 @@ pub struct Turn {
     pub added: u64,
     pub removed: u64,
     pub interrupted: bool,
-    /// The model that wrote the turn's last reply (attache-cli 0.3.46):
+    /// The model that wrote the turn's last reply (attache-host 0.3.46):
     /// agy's Orchestrator mode answers with Neon or Hydrogen, about half
     /// each, so it is read off the turn and never guessed from the mode.
     pub reply_model: Option<String>,

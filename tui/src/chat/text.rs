@@ -223,7 +223,7 @@ pub struct Ctx<'a> {
     pub blocks: bool,
 }
 
-/// `⟦kind:hash⟧`, attache-cli's placeholder shape: `[a-z0-9]{1,12}:[0-9a-f]{6,20}`.
+/// `⟦kind:hash⟧`, attache-host's placeholder shape: `[a-z0-9]{1,12}:[0-9a-f]{6,20}`.
 pub fn is_token(s: &str) -> bool {
     let Some(inner) = s.strip_prefix('⟦').and_then(|s| s.strip_suffix('⟧')) else { return false };
     let Some((kind, hash)) = inner.split_once(':') else { return false };

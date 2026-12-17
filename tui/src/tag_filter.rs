@@ -88,7 +88,7 @@ impl TagFilter {
         }
     }
 
-    /// Only words that can be tag ids get through (attache-cli makes them
+    /// Only words that can be tag ids get through (attache-host makes them
     /// from hex digits); anything else reads as All.
     pub fn decode(words: &str) -> TagFilter {
         let words: Vec<&str> = words.split(' ').filter(|w| !w.is_empty()).collect();

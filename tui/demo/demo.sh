@@ -1,7 +1,7 @@
 #!/bin/sh
 # A demonstration of attache's chat page that touches nothing real: its own
 # tmux server (`-L attache-demo`, `-f /dev/null` on every command), its own
-# HOME (so attache-cli's guard vault, tags and projects are fresh ones), and a
+# HOME (so attache-host's guard vault, tags and projects are fresh ones), and a
 # fake Claude — a signed copy of bash named `claude` — whose conversation is
 # a transcript written here.
 #
@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 D="/tmp/attache-demo-$(id -u)"
 TMUX_BIN="$(command -v tmux)"
-CLI="$HOME/.local/bin/attache-cli"
+CLI="$HOME/.local/bin/attache-host"
 ATTACHE="$ROOT/tui/target/release/attache"
 
 # Every tmux command goes through here, so none can miss -L or -f.
@@ -56,13 +56,13 @@ case "${1:-run}" in
 esac
 
 [ -x "$ATTACHE" ] || { echo "build attache first: (cd $ROOT/tui && cargo build --release)"; exit 1; }
-[ -x "$CLI" ] || { echo "attache-cli is not installed at $CLI"; exit 1; }
+[ -x "$CLI" ] || { echo "attache-host is not installed at $CLI"; exit 1; }
 [ -n "$TMUX_BIN" ] || { echo "tmux not found"; exit 1; }
 
 t kill-server 2>/dev/null || true
 rm -rf "$D"
 mkdir -p "$D/home/.local/bin" "$D/home/.claude/sessions" "$D/project" "$D/screens"
-ln -s "$CLI" "$D/home/.local/bin/attache-cli"
+ln -s "$CLI" "$D/home/.local/bin/attache-host"
 cp /bin/bash "$D/claude"
 # macOS kills a copied system binary on launch until it carries a signature.
 codesign -s - -f "$D/claude" 2>/dev/null

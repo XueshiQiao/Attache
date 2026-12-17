@@ -4,18 +4,18 @@
 
 发现时间：2026-11-17。
 
-**已修复（2026-11-23，attache-cli 0.3.21）。** 用的是下面「可以考虑的修法」里的第 1 种，具体做法：
+**已修复（2026-11-23，attache-host 0.3.21）。** 用的是下面「可以考虑的修法」里的第 1 种，具体做法：
 
 ```
 钩子（在沙箱外面）读到规则后：
     把规则写成 ~/.local/state/attache/guard/rules-<sha256>.json（0600，和保险库放在一起）
-    把命令改写成 attache-cli guard run --agent agy --rules-snapshot <sha256> --sh <原命令>
+    把命令改写成 attache-host guard run --agent agy --rules-snapshot <sha256> --sh <原命令>
 guard run（在沙箱里面）：
     按 sha256 读这份副本，不再读 ~/.config/attache-guard.toml
     如果 副本不存在，或者内容算出的 sha256 和参数对不上：拒绝执行
 ```
 
-当时查清的事实：agy 1.5.14 每条命令生成的沙箱规则禁止读整个 `~/.config`，那里只单独放开了 `~/.config/bat`；`~/.local/state` 可以读，而且这份规则允许读写整个家目录，所以副本要靠 sha256 防止被改。验证：`agy --sandbox` 下执行 `head`、`git log` 等命令都成功；在抓到的 agy 沙箱规则下执行 `git log --format=%ae`，邮箱被遮成占位符；`cli/tests/guard_sandbox.rs` 用 `sandbox-exec` 测这个场景，去掉修复后这个测试会失败。
+当时查清的事实：agy 1.5.14 每条命令生成的沙箱规则禁止读整个 `~/.config`，那里只单独放开了 `~/.config/bat`；`~/.local/state` 可以读，而且这份规则允许读写整个家目录，所以副本要靠 sha256 防止被改。验证：`agy --sandbox` 下执行 `head`、`git log` 等命令都成功；在抓到的 agy 沙箱规则下执行 `git log --format=%ae`，邮箱被遮成占位符；`host/tests/guard_sandbox.rs` 用 `sandbox-exec` 测这个场景，去掉修复后这个测试会失败。
 
 下面是发现问题时的记录。
 
@@ -40,19 +40,19 @@ Attaché privacy guard: ~/.config/attache-guard.toml: Operation not permitted (o
 
 ```
 Gemini 想执行一条命令
-    agy 先调用钩子「attache-cli guard hook agy-pre」（配置在 ~/.gemini/config/hooks.json）
+    agy 先调用钩子「attache-host guard hook agy-pre」（配置在 ~/.gemini/config/hooks.json）
         钩子运行在沙箱外面，能读到规则文件 ~/.config/attache-guard.toml
         如果 隐私防护是开启状态：
-            把命令改写成「attache-cli guard run --agent agy --sh <原命令>」
-            （cli/src/guard/hooks.rs 的 "agy-pre" 分支）
+            把命令改写成「attache-host guard run --agent agy --sh <原命令>」
+            （host/src/guard/hooks.rs 的 "agy-pre" 分支）
     agy 在自己的沙箱里执行改写后的命令
-        attache-cli guard run 启动后先调用 Engine::load()，要读规则文件
+        attache-host guard run 启动后先调用 Engine::load()，要读规则文件
         沙箱拒绝读 ~/.config/attache-guard.toml，返回 EPERM
-        Rules::load()（cli/src/guard/rules.rs）把「文件存在但读不了」当成错误返回
-        run_command()（cli/src/guard/mod.rs）打印报错，不执行原命令
+        Rules::load()（host/src/guard/rules.rs）把「文件存在但读不了」当成错误返回
+        run_command()（host/src/guard/mod.rs）打印报错，不执行原命令
 ```
 
-拒绝来自 agy 的沙箱，不是文件权限：规则文件的权限是所有人可读，在沙箱外运行 `attache-cli guard status` 能正常读到。
+拒绝来自 agy 的沙箱，不是文件权限：规则文件的权限是所有人可读，在沙箱外运行 `attache-host guard status` 能正常读到。
 
 「规则文件读不了就拒绝执行」这个行为本身是对的，不能改成读不了就放行。问题在于：钩子在沙箱外，被它包出来的命令在沙箱内，沙箱内的那一层拿不到规则文件。存放真实值的保险库如果也在沙箱不让读的位置，会遇到同样的问题。
 
@@ -60,7 +60,7 @@ Gemini 想执行一条命令
 
 - agy 的沙箱具体是哪条规则不让读 `~/.config` 下的这个文件。agy 的沙箱规则没有公开文档（当时的版本是 agy 1.5.10）。
 - agy 有没有办法在配置里给沙箱加允许读取的路径。
-- 沙箱内的 `attache-cli guard run` 除了规则文件，还需要读写哪些文件（保险库、事件记录），这些在沙箱里是否也被拒绝。
+- 沙箱内的 `attache-host guard run` 除了规则文件，还需要读写哪些文件（保险库、事件记录），这些在沙箱里是否也被拒绝。
 - Codex 的沙箱里有没有同样的问题。
 
 ### 可以考虑的修法
@@ -71,7 +71,7 @@ Gemini 想执行一条命令
 
 修好之前的临时办法（都有代价）：
 
-- `attache-cli guard uninstall agy`：Gemini 的对话里不再遮隐私信息。
+- `attache-host guard uninstall agy`：Gemini 的对话里不再遮隐私信息。
 - 让 `run.py` 不带 `--sandbox`：Gemini 的命令不再受沙箱限制，只剩 `gate.py` 把关。
 
 ### 修好后怎么验证

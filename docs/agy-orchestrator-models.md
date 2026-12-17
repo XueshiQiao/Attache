@@ -107,7 +107,7 @@ compaction between:
   notifications, reminders) and within the first minutes; the empty reads
   cluster after five minutes and more, the Hydrogen cliff.
 
-So since attache-cli 0.3.47 a request is lost only when it read nothing
+So since attache-host 0.3.47 a request is lost only when it read nothing
 at all though the same model's previous request read from the cache. On
 these transcripts that marks no Claude request and 289 agy requests. The
 one turn with 23 marks is a scheduled task that woke every 30 minutes and
@@ -141,7 +141,7 @@ the same work would have cost roughly a quarter less. Inferred, not
 measured: Neon would take the same steps and write as many tokens as
 Hydrogen did, and the owner's plan bills quota, not these prices.
 
-## What changed in attache-cli because of this
+## What changed in attache-host because of this
 
 - A request is judged against the last request on the same model, and
   the hour's grace (`CACHE_KEPT_MS`) runs from that model's last request.

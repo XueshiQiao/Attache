@@ -25,13 +25,13 @@ order, below).
 Three clients, one reader on every host:
 
 ```
-attache-cli (cli/)     on every host: reads agents, conversations, screens, tags,
+attache-host (host/)     on every host: reads agents, conversations, screens, tags,
                        projects, icons, the privacy guard; the only thing that
                        knows what an agent's screen or files mean
 attache-tui (tui/)     the desktop client: a rail of every host's windows beside a
                        plain `tmux attach` of the current one, drawn by tmux itself
 attache-web (web/)     the TUI in a browser tab; a byte carrier, not released
-the Android app        ~/Code/AttacheAndroid; reads hosts through attache-cli too
+the Android app        ~/Code/AttacheAndroid; reads hosts through attache-host too
 ```
 
 The Mac app was removed on 2026-12-09 (issue #52), in one commit;
@@ -54,38 +54,38 @@ one command a control client can send that makes tmux tell running programs
 changing any value. Not `set-option -gwa window-style ''`, which looks like the
 same thing without the read and appends a comma each time.
 
-**attache-cli is the only source of what an agent is doing.** Everything
-about agents comes from attache-cli (`cli/`, protocol in `cli/README.md`), the
+**attache-host is the only source of what an agent is doing.** Everything
+about agents comes from attache-host (`host/`, protocol in `host/README.md`), the
 same binary every client reads through: which pane runs which agent and what
 it is doing (`agents --watch`, one per host), the conversation (`follow`), and
 what is on the screen (`agents --watch --pane`). A client renders none of that
 knowledge itself — when it seems to need some, the knowledge belongs in the
 CLI, where the phone gets it too. The TUI installs the CLI on each host it
-reads agents on (`tui/src/install.rs`, `~/.local/bin/attache-cli`, never over
-a newer one), from the builds `cli/build-all.sh` puts in `cli/dist/` — so run
+reads agents on (`tui/src/install.rs`, `~/.local/bin/attache-host`, never over
+a newer one), from the builds `host/build-all.sh` puts in `host/dist/` — so run
 that script before building the TUI.
 
-**Saved projects are attache-cli's too, and they live on the host.** A
+**Saved projects are attache-host's too, and they live on the host.** A
 project is a folder and the command to start in it, kept in the host's
 `~/.config/attache/config.toml` (its `[[project]]` tables) so a window can be
 closed and made again from any client. The folder is a folder on that
-machine and the phone has to read the same list, so only attache-cli
+machine and the phone has to read the same list, so only attache-host
 touches them. One `config.toml` per machine holds everything a person
 writes — the owner's rule, 2026-12-09, issue #51 — and every program that
 writes it takes `~/.local/state/attache/config.lock`. A client names a project by id and nothing
 else — the folder and the command are the person's free text, and only
-attache-cli, on the host, hands them to tmux (`project open`). Nothing about a project is authored or kept in a client.
+attache-host, on the host, hands them to tmux (`project open`). Nothing about a project is authored or kept in a client.
 
-**Window tags live on the host, in attache-cli's files, never in a client.** A tag ("Follow
+**Window tags live on the host, in attache-host's files, never in a client.** A tag ("Follow
 up", "Daily") marks a window worth coming back to; a window with none is one
 that can be closed when it is done. The owner's "session" means an agent
 conversation, which is a tmux *window*, so tags are on windows, not on tmux
-sessions. Which tags exist (id, name, colour) is attache-cli's, in the
+sessions. Which tags exist (id, name, colour) is attache-host's, in the
 host's `~/.config/attache/config.toml` (`[[tag]]`), so the phone lists the same ones.
-Which window carries which is on attache-cli's cards, every card of the
+Which window carries which is on attache-host's cards, every card of the
 window (0.3.36, issue #51): it has to survive a restart of tmux, and the
 owner's rule is that nothing which must survive one is kept in tmux. A
-client sets it with `attache-cli tag window @N <ids>` and reads it, and
+client sets it with `attache-host tag window @N <ids>` and reads it, and
 the tag list, from the `cards` and `tags` lines its `agents --watch`
 sends whenever either file changes — so a change on the phone arrives
 without anything asking on a timer and without a tmux option to
@@ -101,7 +101,7 @@ drawn exactly as without them. The TUI's rail has no sessions at all
 whichever tmux session holds it, in an order that is the TUI's own
 (`HostState::order`) — dragging reorders that list and sends tmux
 nothing, so tmux's sessions and indexes stay whatever the person made
-them. The order is written onto attache-cli's cards (`restore order`,
+them. The order is written onto attache-host's cards (`restore order`,
 `rail_order`) after every drag and read back from them (`restore`'s
 `order`) when the TUI starts, so it survives the TUI quitting and tmux
 restarting. A window made from the rail goes into the current window's
@@ -111,13 +111,13 @@ the owner's word.
 
 **A window's name is its pane's title, by one rule on every client.** The
 rail does not show the tmux window name (the owner's rule, 2026-12-04): the
-TUI and the phone both name a window by `cli/README.md`'s "A
+TUI and the phone both name a window by `host/README.md`'s "A
 window's name" — the name a person gave the pane (on its card, sent in
 the `cards` line), else the agent's `topic`, else its
 `label`, else the program running — so one window reads the same
 everywhere. What a title *means* (Claude's `✳`, `Claude Code` meaning
-"untitled", a shell's `user@host:folder`) is decided in attache-cli and
-nowhere else; `WindowName` only orders the answers. Rename is `attache-cli
+"untitled", a shell's `user@host:folder`) is decided in attache-host and
+nowhere else; `WindowName` only orders the answers. Rename is `attache-host
 rename` on the agent's pane, else the active one, and Restore Title gives
 it back; Return on an unchanged name renames nothing, because a rename also
 stops the agent ever retitling the pane.
@@ -125,15 +125,15 @@ stops the agent ever retitling the pane.
 **Project icons are chosen by the person, never found.** The picture
 beside a window comes from the `[[icon]]` tables of `~/.config/attache/config.toml` on the host
 (folder → image, emoji or letters and colour; the deepest folder wins),
-read through `attache-cli icons` and written by hand or by an agent
+read through `attache-host icons` and written by hand or by an agent
 following [docs/project-icons.md](docs/project-icons.md). Neither the
-apps nor attache-cli search a repository for an icon — the owner ruled
+apps nor attache-host search a repository for an icon — the owner ruled
 that out on 2026-12-03: which picture a project gets is theirs to choose.
 A folder with no entry gets its repository's initials on a colour worked
 out from the name.
 
-**A repository's pull requests and issues are attache-cli's too.** `attache-cli
-github` (0.3.24, protocol in `cli/README.md`) lists them for the repository a
+**A repository's pull requests and issues are attache-host's too.** `attache-host
+github` (0.3.24, protocol in `host/README.md`) lists them for the repository a
 window's folder is in and reads one of them, through `gh` on that host with
 that host's login — the folder and the login are both the host's, and the
 TUI (`tui/src/github.rs`, the first client to show them) and the phone
@@ -142,12 +142,12 @@ names commands; it does not call GitHub, parse `gh` or keep a token. There is
 no watch on purpose: each ask starts a `gh`, so a client asks when the person
 opens the list, filters, opens an item or asks again, and never on a timer.
 
-**What survives a restart of tmux is attache-cli's cards, not tmux.**
+**What survives a restart of tmux is attache-host's cards, not tmux.**
 tmux keeps every option in the server's memory and starts its ids again
 with a new server, so a reboot took every window's tags, every renamed
 title, the Files pins, the rail's session order — and, because
 tmux-resurrect re-runs `claude …` as a new conversation, which
-conversation each pane held (2026-12-08, issue #49). attache-cli keeps a
+conversation each pane held (2026-12-08, issue #49). attache-host keeps a
 card per pane in `~/.local/state/attache/restore/cards.json` (JSON,
 unknown keys kept), refreshed by `agents --watch` with every pane list it
 reads; when resurrect writes a save, the watch writes down which line is
@@ -168,30 +168,30 @@ TUI offers both: "Resume Previous Conversation" on a window's menu, and on
 the rail's own menu "Resume Conversations From Before the Restart" and
 "Reopen From Before the Restart". The cards are the source, not a copy:
 tmux holds none of it. Nothing is configured:
-resurrect's files are only read, no hook is installed. `cli/README.md` has
+resurrect's files are only read, no hook is installed. `host/README.md` has
 the file format and every rule; `docs/restore-after-restart.html` walks
 through the real timeline.
 
-**The privacy guard is attache-cli's too, per host.** It keeps IP
+**The privacy guard is attache-host's too, per host.** It keeps IP
 addresses, email addresses, keys and words the owner names out of every
 agent's conversation: values become placeholders (`⟦ip:7f3a9c⟧`) before a
 model sees them and are put back only when a command runs or a file is
 written, on that host (issue #43). The rules, the vault of real values,
 the events and the agents' hooks or mod all live on the host and only
-attache-cli touches them; a client's settings and its placeholder display
+attache-host touches them; a client's settings and its placeholder display
 only name commands. Every view of a conversation — chat
 rows, tool steps, docks, the rail — shows the real value on a tint where
 the model saw a placeholder, with the placeholder in the tooltip, and
 copying copies the value (the owner's choice, 2026-11-16). Values come
 from `guard reveal` on the conversation's own host, are held in memory
 only, and are never logged. `guard reveal` refuses inside an agent's
-environment — so a client starts attache-cli without those variables, in
+environment — so a client starts attache-host without those variables, in
 case it was itself started from an agent's shell. And since a client draws
 real values, an agent's screenshot of a chat page carries
 them into that agent's conversation: check before taking one.
 
 **No key reaches an agent on the strength of what this app was shown.** Every
-key and message goes through `attache-cli input`, which names the screen it is
+key and message goes through `attache-host input`, which names the screen it is
 for (`--if approval:<fp>`, `--if panel[:<fp>]`, `--if working`) and reads the
 screen again holding the pane before pressing anything. A key in the wrong
 place can cost the session its prompt cache — an Esc on the idle prompt is
@@ -223,10 +223,10 @@ and it was built natively on purpose — so a web view will not come in through
 the side door for a diagram, a table, a preview or anything else. A feature
 that can only be had with one is a feature this app does not have. What
 prompted the ruling is the worked example: Mermaid diagrams were first drawn
-by loading attache-cli's SVG into a web view, because AppKit's `NSImage`
-ignores the SVG's `<style>` element; that was thrown out and attache-cli
+by loading attache-host's SVG into a web view, because AppKit's `NSImage`
+ignores the SVG's `<style>` element; that was thrown out and attache-host
 draws the PNG itself. When native drawing cannot show something, move the
-rendering to attache-cli and ship pixels, or leave the content as text. The
+rendering to attache-host and ship pixels, or leave the content as text. The
 same rule holds in the Android app.
 
 **Nothing long-running starts processes on a timer; it waits to be told.**
@@ -236,7 +236,7 @@ fork and every exec advances the kernel's boot-wide 32-bit pidversion
 counter, and when it passes 2^31 launchd refuses every new process its
 service lookups ("Sandbox restriction") until a reboot — which happened on
 2026-11-20 after 46 days up, with `agents --watch` running `ps`, `list-panes`
-and `capture-pane` every 0.5 s for each of 21 chat pages. `cli/src/watch.rs`
+and `capture-pane` every 0.5 s for each of 21 chat pages. `host/src/watch.rs`
 is the pattern: kqueue on the pane's tty, `/dev`, the processes and the
 agents' own files, and tmux asked only after one of them spoke. A safety-net
 pass may run, once a minute, and must say why it exists. Measure a change
@@ -246,9 +246,9 @@ here by counting the processes a quiet watch starts in a minute (kqueue
 **The TUI refreshes usage itself** (the owner's
 requirement, 2026-11-30): it refreshes through AIUsageKit's Rust crate itself, in its
 own process. It installs
-attache-cli itself, on this machine and on every host (`tui/src/install.rs`).
+attache-host itself, on this machine and on every host (`tui/src/install.rs`).
 
-**The phone's usage needs a program in the desktop login: the TUI.** attache-cli on the phone's SSH channel cannot read the keychain, so
+**The phone's usage needs a program in the desktop login: the TUI.** attache-host on the phone's SSH channel cannot read the keychain, so
 it asks over `~/.local/state/attache/desktop.sock` for a refresh
 (`usage.refresh`; the numbers travel through AIUsageKit's cache), and the
 TUI's `tui/src/desktop.rs` answers; whichever TUI is there first listens,
@@ -289,7 +289,7 @@ may have an agent mid-run; there is no undo.
 ## Building and running
 
 ```sh
-(cd cli && cargo build --release && ./build-all.sh)   # attache-cli, and the builds for remote hosts
+(cd host && cargo build --release && ./build-all.sh)   # attache-host, and the builds for remote hosts
 (cd tui && cargo build --release)
 tui/target/release/attache-tui                        # outside the tmux server it shows
 ```
@@ -300,8 +300,8 @@ tui/target/release/attache-tui                        # outside the tmux server 
 Say "the TUI" for it, never "the terminal version" or plain `attache`
 (the owner's naming, 2026-11-30). It is a client of its own — its own crate
 (`tui/`), binary and process — beside the phone, and like
-it it reads the host through attache-cli, which it starts by full path as
-child processes; it links none of attache-cli's code.
+it it reads the host through attache-host, which it starts by full path as
+child processes; it links none of attache-host's code.
 
 **The TUI is put in front of the owner with
 `tui/reload.sh`, not by asking them to restart it.** It builds and makes
@@ -327,7 +327,7 @@ job, not a TLS listener's.
 Reading the code is not verification. These actually work:
 
 **`restore` has one, and it reboots a tmux server of its own.**
-`cli/tests/step8_restore.rs` starts an `-L` server with fake agents (bash
+`host/tests/step8_restore.rs` starts an `-L` server with fake agents (bash
 copies named `claude` and `agy`, made-up conversation ids, a throwaway
 HOME), sets tags, titles, a Files pin and a session order, lets
 `agents --watch` write the cards and snapshot a save written the way
@@ -340,16 +340,16 @@ whose agent has had a turn. Every tmux command in it carries `-L` and
 `-f /dev/null`. Mutation, measured 2026-12-08: reading the newest save
 instead of the one before the server started fails it, so does dropping
 the `resume_pending` guard, moving the line→pane base by one, or dropping
-the trailing-`;` escape. Run after touching `cli/src/restore.rs`, the
+the trailing-`;` escape. Run after touching `host/src/restore.rs`, the
 pane list in `host.rs`, or the recorder in `watch.rs`:
 
 ```sh
-(cd cli && cargo test --test step8_restore)
+(cd host && cargo test --test step8_restore)
 ```
 
 **The TUI's rail without sessions has one, and it drives the real TUI.**
 `Tools/TuiRestoreCheck/run.sh` runs the TUI in a pane of one `-L` server
-against another (`tmux_socket`), with a scratch HOME so the attache-cli it
+against another (`tmux_socket`), with a scratch HOME so the attache-host it
 installs, the cards and the tags are throwaway, and windows that run
 `sleep`. It holds that the rail has no session headings; that the chips
 list Dev's windows, then Dev's and Daily's together, then all of them;
@@ -361,11 +361,11 @@ its tag, title and folder; and that a window's menu offers its waiting
 conversation — checked on the menu and never clicked, since a real
 `claude` on PATH would start, which is also why `resume_after_tmux_restart`
 is off for all of that. Last, with it on, a waiting card is resumed without
-a click: the card names an agent attache-cli cannot resume, so the "Resumed
+a click: the card names an agent attache-host cannot resume, so the "Resumed
 0 of 1" its refusal leaves shows the TUI asked, and nothing starts.
 Mutation, measured 2026-12-08: not reading the order back from the cards
 fails the "came back" case. Build the TUI
-and run `cli/build-all.sh` first; run it after touching the rail's rows,
+and run `host/build-all.sh` first; run it after touching the rail's rows,
 `tag_filter.rs`, the drag, or the restore menus:
 
 ```sh
@@ -413,8 +413,8 @@ folder case; dropping the `relayout` before the event loop fails the
 side-by-side cases (tmux stayed sized from a guessed rail width);
 dropping `claim_size` (and the always-sent `switch-client` in `select`)
 fails the two take-back cases; not dropping a late Kitty reply in
-`outer::Replies` puts `Gi=31` in the composer case. Splitting into an agent is `attache-cli split`, covered by
-`cli/tests/step10_split.rs`. Run after touching the pane menu, the
+`outer::Replies` puts `Gi=31` in the composer case. Splitting into an agent is `attache-host split`, covered by
+`host/tests/step10_split.rs`. Run after touching the pane menu, the
 split/zoom/close keys or `Action::Split`:
 
 ```sh

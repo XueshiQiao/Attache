@@ -17,7 +17,7 @@
 # (`-L attache-tuisignal-<pid>`, the settings' tmux_socket) and the one
 # whose pane it runs in; every tmux command has `-L` and `-f /dev/null`.
 #
-# Build the TUI and run cli/build-all.sh first.
+# Build the TUI and run host/build-all.sh first.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 BIN="${BIN:-$ROOT/tui/target/release/attache-tui}"

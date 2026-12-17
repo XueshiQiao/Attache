@@ -1,5 +1,5 @@
 //! The rail: sessions and their windows, the usage block under them and the
-//! footer. Everything it lists is what tmux or attache-cli last said; the only
+//! footer. Everything it lists is what tmux or attache-host last said; the only
 //! things it keeps of its own are which sessions are folded and which windows
 //! are hidden.
 
@@ -670,7 +670,7 @@ impl App {
 
     /// The usage block's lines: a message, or one bar per window — each with
     /// the provider it is about, for its tooltip. Empty when there is no
-    /// attache-cli to ask.
+    /// attache-host to ask.
     pub(crate) fn usage_block(&self) -> Vec<UsageLine> {
         if self.usage_child.is_none() {
             return Vec::new();
@@ -1157,10 +1157,10 @@ impl App {
     }
 
     /// The window's heading, by the rule every client follows
-    /// (`cli/README.md`, "A window's name"; the owner's, 2026-12-04): the
+    /// (`host/README.md`, "A window's name"; the owner's, 2026-12-04): the
     /// pane's title when tmux says a person renamed it, else the agent's
     /// `topic`, else its `label`, else the program running. Nothing here
-    /// reads meaning into a title — attache-cli does, so the phone and the
+    /// reads meaning into a title — attache-host does, so the phone and the
     /// Mac app draw the same words. The tmux window name is not used.
     pub fn heading(&self, window: &Window) -> String {
         // Several agents: none of them names the window, so its folder
@@ -1249,7 +1249,7 @@ impl App {
     /// The picture, four cells wide and two rows tall, with the agent's mark
     /// under it on the third line. What it shows, first that applies:
     ///
-    /// - the icon the person chose for the folder (`attache-cli icons`):
+    /// - the icon the person chose for the folder (`attache-host icons`):
     ///   an image placed over blank cells (kitty, iTerm2) — or, where the
     ///   terminal shows no pictures, its letters on the image's own average
     ///   colour; an emoji; letters and a colour of their choosing;
@@ -1722,7 +1722,7 @@ impl App {
         let Some(part) = parts.get(line) else { return };
         // A window with agents in several panes: the entry is the window's
         // own — its folder, how many agents, the most urgent state (first
-        // in attache-cli's order) — and each agent is a child line below.
+        // in attache-host's order) — and each agent is a child line below.
         let children = self.child_panes(window).len();
         let agent = if children > 1 {
             self.h.chat.agents.iter().find(|a| a.window == window.id)
@@ -2214,7 +2214,7 @@ fn phase_colour(phase: crate::agents::Phase) -> Option<Color> {
     }
 }
 
-/// attache-cli's word for what the agent is doing, nothing worked out here.
+/// attache-host's word for what the agent is doing, nothing worked out here.
 fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
     match agent.phase {
         crate::agents::Phase::NeedsYou => ("needs you", Color::Indexed(214)),
@@ -2226,8 +2226,8 @@ fn phase_word(agent: &crate::agents::AgentRow) -> (&'static str, Color) {
 }
 
 /// What the program in the pane reported about itself with OSC 7501, as
-/// tmux keeps it and attache-cli passed it on, in tmux's own words and
-/// marked as tmux's: `tmux:blocked`. Drawn beside attache-cli's word so the
+/// tmux keeps it and attache-host passed it on, in tmux's own words and
+/// marked as tmux's: `tmux:blocked`. Drawn beside attache-host's word so the
 /// two can be compared (issue #46); None when tmux keeps no report. A
 /// blocked report that says what it waits for shows that instead
 /// (`tmux:question`), but only for the protocol's three words: tmux passes

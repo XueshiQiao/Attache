@@ -153,7 +153,7 @@ tui/demo/demo.sh state panel     # 面板：方向键、Tab、Esc
 tui/demo/demo.sh state idle      # 回到空闲
 ```
 
-在下面的输入框里打字按 Enter，消息会经 `attache-cli input` 送到这个假 Claude，它两秒后回复。Shift+Enter 换行。`Ctrl-] t` 切到终端再切回来。"""}])
+在下面的输入框里打字按 Enter，消息会经 `attache-host input` 送到这个假 Claude，它两秒后回复。Shift+Enter 换行。`Ctrl-] t` 切到终端再切回来。"""}])
 
 user("再给我看看图片和流程图")
 agent([{"type": "text", "text": f"""## 图片
