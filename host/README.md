@@ -65,7 +65,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `connect` | clients over SSH | joins its stdin and stdout to the daemon, starting it first, or replacing an older build |
 | `device list` | people, agents | the devices connected to the daemon now, one JSON array |
 | `device logs [--device ID] [-n N] [--follow]` | people, agents | a device's log as kept on this host, the last N lines (200), then with `--follow` each line as it arrives; no `--device`: the one that logged last |
-| `device call <kind> [--args JSON] [--device ID]` | people, agents | asks a device; prints what it answers, exits with its code |
+| `device timings [--device ID] [-n N] [--follow]` | people, agents | the interactions a device timed (opening a host, a chat page, sending a message, moving a file), step by step with each step's share, the last N (20) |
+| `device call <kind> [--args JSON] [--device ID]` | people, agents | asks a device; prints what it answers, exits with its code (the phone answers `state`, and `logs` with its full log, `{"n":300,"level":"V"}`) |
 
 ## What other programs read
 
@@ -545,7 +546,11 @@ left"}`. A device's data on a stream no call waits on is let go.
 What the host keeps: `log` posts from a device, `{lines: [{t, l, tag,
 msg}]}` (t in ms, l a level letter), appended to
 `~/.local/state/attache/devices/<id>/log` as `MM-DD HH:MM:SS.mmm L tag:
-msg` in this host's time, moved to `log.1` at 8 MB.
+msg` in this host's time, moved to `log.1` at 8 MB; and `timing` posts,
+`{flows: [{name, label?, start, outcome, total_ms, steps: [{step, ms}],
+attrs?}]}`, one flow a line in `devices/<id>/timing.jsonl`, moved aside
+the same way. The phone sends only its warnings and errors as `log`; the
+rest of its log it keeps, for `device call logs`.
 
 ## Files
 

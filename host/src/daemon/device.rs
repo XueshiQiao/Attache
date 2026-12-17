@@ -5,6 +5,8 @@
 //! device list                                    the devices connected now, one JSON line
 //! device logs [--device ID] [-n N] [--follow]    a device's log, the last N lines (200);
 //!                                                --follow: then each line as it arrives
+//! device timings [--device ID] [-n N] [--follow] the interactions a device timed, step by
+//!                                                step, the last N (20); --follow as logs
 //! device call <kind> [--args JSON] [--device ID] asks a device; prints what it answers
 //! ```
 //!
@@ -19,7 +21,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
-const USAGE: &str = "Usage: attache-host device list\n       attache-host device logs [--device ID] [-n N] [--follow]\n       attache-host device call <kind> [--args JSON] [--device ID]";
+const USAGE: &str = "Usage: attache-host device list\n       attache-host device logs [--device ID] [-n N] [--follow]\n       attache-host device timings [--device ID] [-n N] [--follow]\n       attache-host device call <kind> [--args JSON] [--device ID]";
 
 pub fn run(args: &[String]) -> i32 {
     let rest = &args[args.len().min(1)..];
@@ -27,6 +29,7 @@ pub fn run(args: &[String]) -> i32 {
     match (args.first().map(String::as_str), parsed) {
         (Some("list"), Ok(o)) if o.is_empty() => list(),
         (Some("logs"), Ok(o)) if o.kind.is_none() && o.args.is_none() => logs(&o),
+        (Some("timings"), Ok(o)) if o.kind.is_none() && o.args.is_none() => timings(&o),
         (Some("call"), Ok(o)) if o.kind.is_some() && o.lines.is_none() && !o.follow => call(&o),
         (_, Err(why)) => usage(&why),
         _ => usage(""),
@@ -116,13 +119,44 @@ fn fail(why: &str) -> i32 {
     1
 }
 
-/// The device whose log was written last, when none is named.
-fn latest_logged_device() -> Option<String> {
+/// What `logs` and `timings` read: one file per device, and the posts
+/// that add to it, each turned into the text a person reads.
+struct Feed {
+    kind: &'static str,
+    path: fn(&str) -> std::path::PathBuf,
+    /// The items written already, from the file's text.
+    items: fn(&str) -> Vec<String>,
+    /// The items a post brings.
+    posted: fn(&Value) -> Vec<String>,
+    default_n: usize,
+    nothing: &'static str,
+}
+
+const LOGS: Feed = Feed {
+    kind: "log",
+    path: kinds::log_path,
+    items: |text| text.lines().map(str::to_owned).collect(),
+    posted: |body| body.get("lines").and_then(Value::as_array).into_iter().flatten().map(kinds::log_line).collect(),
+    default_n: 200,
+    nothing: "no device has sent a log to this host",
+};
+
+const TIMINGS: Feed = Feed {
+    kind: "timing",
+    path: kinds::timing_path,
+    items: |text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).map(|f| kinds::timing_lines(&f)).collect(),
+    posted: |body| body.get("flows").and_then(Value::as_array).into_iter().flatten().map(kinds::timing_lines).collect(),
+    default_n: 20,
+    nothing: "no device has sent timings to this host",
+};
+
+/// The device that wrote to this feed last, when none is named.
+fn latest_device(feed: &Feed) -> Option<String> {
     let dirs = std::fs::read_dir(kinds::devices_dir()).ok()?;
     dirs.flatten()
         .filter_map(|e| {
             let id = e.file_name().into_string().ok()?;
-            let t = std::fs::metadata(kinds::log_path(&id)).ok()?.modified().ok()?;
+            let t = std::fs::metadata((feed.path)(&id)).ok()?.modified().ok()?;
             Some((t, id))
         })
         .max()
@@ -130,70 +164,82 @@ fn latest_logged_device() -> Option<String> {
 }
 
 fn logs(o: &Options) -> i32 {
-    let Some(device) = o.device.clone().or_else(latest_logged_device) else {
+    show(&LOGS, o)
+}
+
+fn timings(o: &Options) -> i32 {
+    show(&TIMINGS, o)
+}
+
+/// The last N items of a device's feed, then with --follow each as it
+/// arrives.
+fn show(feed: &Feed, o: &Options) -> i32 {
+    let Some(device) = o.device.clone().or_else(|| latest_device(feed)) else {
         if !o.follow {
-            return fail("no device has sent a log to this host");
+            return fail(feed.nothing);
         }
-        return follow(None);
+        return follow(feed, None);
     };
     if !kinds::valid_device_id(&device) {
         return fail("not a device id");
     }
-    // Subscribed before the file is read, so no line falls between the two;
-    // a line may come twice instead.
+    // Subscribed before the file is read, so nothing falls between the two;
+    // an item may come twice instead.
     let conn = if o.follow {
-        match reach() {
-            Ok(Some(mut s)) => match send(&mut s, &Frame::control(0, &json!({"op": "subscribe", "kinds": ["log"], "device": device}))) {
-                Ok(()) => Some(s),
-                Err(why) => return fail(&why),
-            },
-            Ok(None) => return fail("no daemon is running, so no device is connected"),
+        match subscribe(feed, Some(&device)) {
+            Ok(s) => Some(s),
             Err(why) => return fail(&why),
         }
     } else {
         None
     };
-    let path = kinds::log_path(&device);
-    let mut text = std::fs::read_to_string(path.with_file_name("log.1")).unwrap_or_default();
+    let path = (feed.path)(&device);
+    let mut text = std::fs::read_to_string(kinds::older(&path)).unwrap_or_default();
     text.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
-    let all: Vec<&str> = text.lines().collect();
-    let n = o.lines.unwrap_or(200);
+    let all = (feed.items)(&text);
+    let n = o.lines.unwrap_or(feed.default_n);
     let mut out = std::io::stdout().lock();
-    for line in &all[all.len().saturating_sub(n)..] {
-        if writeln!(out, "{line}").is_err() {
+    for item in &all[all.len().saturating_sub(n)..] {
+        if writeln!(out, "{}", item.trim_end()).is_err() {
             return 0;
         }
     }
     let _ = out.flush();
     drop(out);
     match conn {
-        Some(s) => print_posts(s),
+        Some(s) => print_posts(feed, s),
         None => 0,
     }
 }
 
-fn follow(device: Option<String>) -> i32 {
-    match reach() {
-        Ok(Some(mut s)) => match send(&mut s, &Frame::control(0, &json!({"op": "subscribe", "kinds": ["log"], "device": device}))) {
-            Ok(()) => print_posts(s),
-            Err(why) => fail(&why),
-        },
-        Ok(None) => fail("no daemon is running, so no device is connected"),
+fn subscribe(feed: &Feed, device: Option<&str>) -> Result<UnixStream, String> {
+    match reach()? {
+        Some(mut s) => {
+            send(&mut s, &Frame::control(0, &json!({"op": "subscribe", "kinds": [feed.kind], "device": device})))?;
+            Ok(s)
+        }
+        None => Err("no daemon is running, so no device is connected".into()),
+    }
+}
+
+fn follow(feed: &Feed, device: Option<&str>) -> i32 {
+    match subscribe(feed, device) {
+        Ok(s) => print_posts(feed, s),
         Err(why) => fail(&why),
     }
 }
 
-/// Prints the log lines of each post as it arrives, until the daemon or
-/// whoever reads this output goes.
-fn print_posts(mut s: UnixStream) -> i32 {
+/// Prints the items of each post as it arrives, until the daemon or whoever
+/// reads this output goes.
+fn print_posts(feed: &Feed, mut s: UnixStream) -> i32 {
     let mut out = std::io::stdout().lock();
     while let Ok(Some(f)) = read_frame(&mut s) {
         let Some(m) = f.message() else { continue };
         if m.get("op") != Some(&json!("post")) {
             continue;
         }
-        for entry in m.get("body").and_then(|b| b.get("lines")).and_then(Value::as_array).into_iter().flatten() {
-            if writeln!(out, "{}", kinds::log_line(entry)).is_err() {
+        for item in (feed.posted)(m.get("body").unwrap_or(&Value::Null)) {
+            if writeln!(out, "{}", item.trim_end()).is_err() {
                 return 0;
             }
         }

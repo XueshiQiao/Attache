@@ -1132,3 +1132,37 @@ fn logs_follow_before_any_device_logged_waits_for_the_first() {
     home.stop();
     assert!(follow.wait().unwrap().success());
 }
+
+#[test]
+fn timings_are_kept_and_shown_step_by_step() {
+    let home = Home::new();
+    let out = home.device_cli(&["timings"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no device has sent timings"));
+    let mut phone = home.device("p1", "Pixel");
+    let flow = |name: &str| json!({"name": name, "start": 1_700_000_000_000i64, "outcome": "done", "total_ms": 1500,
+        "steps": [{"step": "dialling", "ms": 500}, {"step": "list drawn", "ms": 1500}], "attrs": {"agents": 19}});
+    phone.send(Frame::control(0, json!({"op": "post", "kind": "timing", "body": {"flows": [flow("open host"), flow("open chat")]}})));
+    phone.sync();
+    let out = home.device_cli(&["timings", "-n", "1"]);
+    assert!(out.status.success());
+    let text = stdout_of(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].ends_with(" open chat — 1.50 s, done"), "{text}");
+    assert_eq!(&lines[1..], ["    0.50 s    +0.50 s  dialling", "    1.50 s    +1.00 s  list drawn", "  agents=19"]);
+
+    let mut follow = home.command(Path::new(BIN), &["device", "timings", "--follow", "-n", "0"]);
+    let mut follow = follow.stdout(Stdio::piped()).spawn().unwrap();
+    let lines = lines_of(&mut follow);
+    let deadline = Instant::now() + WAIT;
+    let mut seen = false;
+    while !seen && Instant::now() < deadline {
+        phone.send(Frame::control(0, json!({"op": "post", "kind": "timing", "body": {"flows": [flow("send file")]}})));
+        while let Ok(line) = lines.recv_timeout(Duration::from_millis(200)) {
+            seen |= line.ends_with(" send file — 1.50 s, done");
+        }
+    }
+    assert!(seen, "the new flow was printed as it came");
+    home.stop();
+    assert!(follow.wait().unwrap().success());
+}
