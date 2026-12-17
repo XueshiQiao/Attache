@@ -1066,6 +1066,26 @@ fn a_caller_leaving_cancels_its_calls_on_the_device() {
 }
 
 #[test]
+fn a_device_connecting_again_sends_its_older_connection_away() {
+    let home = Home::new();
+    let mut old = home.device("p1", "Pixel");
+    old.sync();
+    let mut other = home.device("t1", "Tab");
+    other.sync();
+    let mut new = home.device("p1", "Pixel");
+    new.sync();
+    ends_with_bye(&mut old, "the device connected again");
+    let list: Value = serde_json::from_slice(&home.device_cli(&["list"]).stdout).unwrap();
+    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["p1", "t1"], "{list}");
+    // Calls go to the new connection.
+    let caller = home.command(Path::new(BIN), &["device", "call", "state", "--device", "p1"]).stdout(Stdio::piped()).spawn().unwrap();
+    let call = new.next_op("call");
+    new.send(Frame::control(call.stream, json!({"op": "exit", "code": 0})));
+    assert!(caller.wait_with_output().unwrap().status.success());
+}
+
+#[test]
 fn a_device_id_that_cannot_be_a_folder_name_is_a_bye() {
     let home = Home::new();
     let mut c = home.connect();

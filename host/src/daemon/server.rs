@@ -382,6 +382,7 @@ impl Daemon {
                     Some(_) => {
                         if let Some(d) = m.get("device") {
                             let Some(device) = self.device_from(d) else { return c.bye("device id") };
+                            self.replace_device(c, &device.id);
                             *lock(&c.device) = Some(device);
                         }
                         c.greeted.store(true, Ordering::SeqCst)
@@ -541,6 +542,23 @@ impl Daemon {
             since: now_ms(),
             order: self.devices_seen.fetch_add(1, Ordering::SeqCst),
         })
+    }
+
+    /// A device that connects again while its last connection is still
+    /// open here — the app was killed, and nothing has told this end the
+    /// connection is gone — is one device: the older connection is sent
+    /// away. Measured on the owner's phone (2026-12-17): three builds
+    /// installed one after another left three entries in `devices`.
+    fn replace_device(&self, c: &Arc<Client>, id: &str) {
+        let older: Vec<Arc<Client>> = lock(&self.clients)
+            .values()
+            .filter(|o| !Arc::ptr_eq(o, c) && lock(&o.device).as_ref().is_some_and(|d| d.id == id))
+            .cloned()
+            .collect();
+        for o in older {
+            *lock(&o.device) = None;
+            o.bye("the device connected again");
+        }
     }
 
     /// The devices connected now, the one that connected last first.
