@@ -384,7 +384,7 @@ fn a_newer_file_of_the_same_version_replaces_the_daemon() {
     let mut new = home.connect_with(&newer, &[]);
     new.send(Frame::control(0, json!({"op": "hello", "protocol": [1, 1]})));
     assert_ne!(new.instance(), old.instance());
-    assert!(!alive(old_pid), "the old daemon is gone once the new one answers");
+    wait_for(|| !alive(old_pid), "the old daemon to be gone once the new one answers");
     // The old daemon's client sees its connection end, and reconnects.
     old.ended();
     let (_, exit) = new.run(1, &["version"]);
@@ -476,7 +476,9 @@ fn daemon_stop_ends_it_and_says_so() {
     let mut c = home.client();
     let pid = c.pid();
     assert_eq!(home.stop(), json!({"stopped": true}));
-    assert!(!alive(pid));
+    // Its lock goes while the process is being torn down, which ps can
+    // still show for a moment.
+    wait_for(|| !alive(pid), "the daemon to be gone");
     c.ended();
     assert_eq!(home.stop(), json!({"stopped": false, "why": "not running"}));
 }
@@ -756,13 +758,20 @@ fn breaking_the_protocol_ends_only_that_connection() {
     c.open(3, &["version"]);
     ends_with_bye(&mut c, "stream in use");
 
+    // Data on a stream no call is waiting on (one cancelled while the
+    // answer was on its way) is let go; the connection goes on.
     let mut c = home.client();
     c.send(Frame { kind: 2, stream: 1, bytes: b"typed".to_vec() });
-    ends_with_bye(&mut c, "only control frames are read from a client");
+    c.send(Frame::control(0, json!({"op": "ping", "n": 1})));
+    assert_eq!(c.recv().json(), json!({"op": "pong", "n": 1}));
 
     let mut c = home.client();
     c.send(Frame { kind: 1, stream: 0, bytes: b"not json".to_vec() });
-    ends_with_bye(&mut c, "only control frames are read from a client");
+    ends_with_bye(&mut c, "bad frame");
+
+    let mut c = home.client();
+    c.open(0x8000_0000, &["version"]);
+    ends_with_bye(&mut c, "stream numbers from 2^31 are the daemon's");
 
     let mut c = home.client();
     c.send_bytes(&[0, 0, 0, 5, 7, 0, 0, 0, 0]);
@@ -776,4 +785,330 @@ fn breaking_the_protocol_ends_only_that_connection() {
     wait_for(|| children(other.pid()).len() == 1, "only the good client's follow to remain");
     other.send(Frame::control(1, json!({"op": "cancel"})));
     other.until_exit(1);
+}
+
+// --- devices: posts, subscriptions, calls -----------------------------------
+
+impl Home {
+    /// A connection that said hello as a device.
+    fn device(&self, id: &str, name: &str) -> Conn {
+        let mut c = self.connect();
+        c.send(Frame::control(0, json!({"op": "hello", "protocol": [1, 1], "device": {"id": id, "name": name, "app": "test 1"}})));
+        c
+    }
+
+    fn device_cli(&self, args: &[&str]) -> std::process::Output {
+        let mut all = vec!["device"];
+        all.extend(args);
+        self.command(Path::new(BIN), &all).output().unwrap()
+    }
+
+    fn log_of(&self, device: &str) -> String {
+        fs::read_to_string(self.state().join("devices").join(device).join("log")).unwrap_or_default()
+    }
+}
+
+impl Conn {
+    fn post_log(&mut self, msgs: &[&str]) {
+        let lines: Vec<Value> = msgs.iter().map(|m| json!({"t": 1_700_000_000_000i64, "l": "I", "tag": "T", "msg": m})).collect();
+        self.send(Frame::control(0, json!({"op": "post", "kind": "log", "body": {"lines": lines}})));
+    }
+
+    /// The next frame that is not a pong or a post of another kind.
+    fn next_op(&self, op: &str) -> Frame {
+        loop {
+            let f = self.recv();
+            if f.op() == op {
+                return f;
+            }
+        }
+    }
+
+    fn sync(&mut self) {
+        self.send(Frame::control(0, json!({"op": "ping", "n": 99})));
+        self.next_op("pong");
+    }
+}
+
+/// The lines `child` prints, read on a thread of their own, so a test can
+/// wait for one with a time limit.
+fn lines_of(child: &mut Child) -> Receiver<String> {
+    use std::io::BufRead;
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        for line in out.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// Posts `msg` until a line ending with it is printed: the follow may not
+/// have subscribed when the first post goes, and that one is then only in
+/// the file.
+fn post_until_printed(phone: &mut Conn, lines: &Receiver<String>, msg: &str) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        phone.post_log(&[msg]);
+        while let Ok(line) = lines.recv_timeout(Duration::from_millis(200)) {
+            if line.ends_with(&format!("I T: {msg}")) {
+                return;
+            }
+        }
+    }
+    panic!("{msg} was never printed");
+}
+
+fn stdout_of(o: &std::process::Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn a_device_is_listed_and_its_log_is_kept_on_the_host() {
+    let home = Home::new();
+    assert_eq!(home.device_cli(&["list"]).stdout, b"[]\n", "no daemon: no device");
+    let out = home.device_cli(&["logs"]);
+    assert_eq!(out.status.code(), Some(1));
+
+    let mut phone = home.device("p1", "Pixel");
+    phone.sync();
+    let list: Value = serde_json::from_slice(&home.device_cli(&["list"]).stdout).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!((list[0]["id"].as_str(), list[0]["name"].as_str(), list[0]["app"].as_str()), (Some("p1"), Some("Pixel"), Some("test 1")));
+
+    phone.post_log(&["one", "two"]);
+    phone.post_log(&["three"]);
+    phone.sync();
+    let got: Vec<String> = home.log_of("p1").lines().map(|l| l[19..].to_owned()).collect();
+    assert_eq!(got, ["I T: one", "I T: two", "I T: three"]);
+    // Without --device: the device that logged last.
+    let out = home.device_cli(&["logs", "-n", "2"]);
+    assert!(out.status.success());
+    let tail: Vec<String> = stdout_of(&out).lines().map(|l| l[19..].to_owned()).collect();
+    assert_eq!(tail, ["I T: two", "I T: three"]);
+
+    drop(phone);
+    wait_for(|| home.device_cli(&["list"]).stdout == b"[]\n", "the device to leave the list");
+}
+
+#[test]
+fn posts_reach_the_clients_subscribed_to_their_kind_and_device() {
+    let home = Home::new();
+    let mut phone = home.device("p1", "Pixel");
+    let mut tablet = home.device("t1", "Tab");
+    let mut all = home.client();
+    all.send(Frame::control(0, json!({"op": "subscribe", "kinds": "*"})));
+    let mut logs_of_tablet = home.client();
+    logs_of_tablet.send(Frame::control(0, json!({"op": "subscribe", "kinds": ["log"], "device": "t1"})));
+    let mut nothing = home.client();
+    for c in [&mut all, &mut logs_of_tablet, &mut nothing, &mut phone, &mut tablet] {
+        c.sync();
+    }
+
+    phone.post_log(&["from the phone"]);
+    phone.send(Frame::control(0, json!({"op": "post", "kind": "event", "body": {"x": 1}})));
+    tablet.post_log(&["from the tablet"]);
+    tablet.sync();
+    phone.sync();
+
+    // One device's posts keep their order; two devices' may interleave.
+    let mut got: Vec<(String, String)> = Vec::new();
+    for _ in 0..3 {
+        let p = all.next_op("post").json();
+        assert!(p["at"].as_u64().unwrap() > 0, "{p}");
+        if p["kind"] == "log" && p["from"] == "p1" {
+            assert_eq!(p["body"]["lines"][0]["msg"], "from the phone");
+            assert!(!got.iter().any(|(k, _)| k == "event"), "the phone's log came before its event");
+        }
+        got.push((p["kind"].as_str().unwrap().to_owned(), p["from"].as_str().unwrap().to_owned()));
+    }
+    got.sort();
+    let want = [("event", "p1"), ("log", "p1"), ("log", "t1")].map(|(k, f)| (k.to_owned(), f.to_owned()));
+    assert_eq!(got, want);
+
+    let p = logs_of_tablet.next_op("post").json();
+    assert_eq!(p["body"]["lines"][0]["msg"], "from the tablet");
+    logs_of_tablet.send(Frame::control(0, json!({"op": "ping", "n": 5})));
+    assert_eq!(logs_of_tablet.recv().op(), "pong", "nothing else came before the pong");
+
+    nothing.send(Frame::control(0, json!({"op": "ping", "n": 5})));
+    assert_eq!(nothing.recv().op(), "pong");
+    // A poster does not get its own posts back.
+    phone.send(Frame::control(0, json!({"op": "subscribe"})));
+    phone.post_log(&["mine"]);
+    phone.send(Frame::control(0, json!({"op": "ping", "n": 5})));
+    assert_eq!(phone.recv().op(), "pong");
+}
+
+#[test]
+fn a_call_goes_to_the_device_and_its_answer_comes_back() {
+    let home = Home::new();
+    let mut phone = home.device("p1", "Pixel");
+    phone.sync();
+    let caller = {
+        let mut c = home.command(Path::new(BIN), &["device", "call", "state", "--args", "{\"full\":true}"]);
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.spawn().unwrap()
+    };
+    let call = phone.next_op("call");
+    assert!(call.stream >= 0x8000_0000, "{call:?}");
+    assert_eq!(call.json(), json!({"op": "call", "kind": "state", "args": {"full": true}}));
+    phone.send(Frame { kind: 2, stream: call.stream, bytes: b"{\"screen\":".to_vec() });
+    phone.send(Frame { kind: 2, stream: call.stream, bytes: b"\"chat\"}\n".to_vec() });
+    phone.send(Frame::control(call.stream, json!({"op": "exit", "code": 0})));
+    let out = caller.wait_with_output().unwrap();
+    assert_eq!(stdout_of(&out), "{\"screen\":\"chat\"}\n");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // The device's failure is the command's.
+    let caller = home.command(Path::new(BIN), &["device", "call", "state", "--device", "p1"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let call = phone.next_op("call");
+    phone.send(Frame::control(call.stream, json!({"op": "exit", "why": "unknown kind"})));
+    let out = caller.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown kind"));
+}
+
+#[test]
+fn a_call_with_no_device_or_no_kind_ends_at_once() {
+    let home = Home::new();
+    let out = home.device_cli(&["call", "state"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no daemon is running"));
+
+    let mut c = home.client();
+    c.send(Frame::control(1, json!({"op": "call", "kind": "state"})));
+    assert_eq!(c.until_exit(1).1, json!({"op": "exit", "why": "no device"}));
+    let _phone = home.device("p1", "Pixel");
+    c.send(Frame::control(2, json!({"op": "call", "kind": "state", "to": "nobody"})));
+    assert_eq!(c.until_exit(2).1, json!({"op": "exit", "why": "no device"}));
+    c.send(Frame::control(3, json!({"op": "call"})));
+    assert_eq!(c.until_exit(3).1, json!({"op": "exit", "why": "a call needs a kind"}));
+    c.send(Frame::control(0, json!({"op": "call", "kind": "state"})));
+    ends_with_bye(&mut c, "call on stream 0");
+    let mut c = home.client();
+    c.send(Frame::control(0x8000_0001, json!({"op": "call", "kind": "state"})));
+    ends_with_bye(&mut c, "stream numbers from 2^31 are the daemon's");
+    let mut c = home.client();
+    c.send(Frame::control(1, json!({"op": "call", "kind": "state"})));
+    c.send(Frame::control(1, json!({"op": "call", "kind": "state"})));
+    ends_with_bye(&mut c, "stream in use");
+}
+
+#[test]
+fn a_call_goes_to_the_named_device_else_the_newest() {
+    let home = Home::new();
+    let mut first = home.device("p1", "Pixel");
+    first.sync();
+    let mut second = home.device("t1", "Tab");
+    second.sync();
+    let mut c = home.client();
+    c.send(Frame::control(1, json!({"op": "call", "kind": "state"})));
+    let call = second.next_op("call");
+    second.send(Frame::control(call.stream, json!({"op": "exit", "code": 0})));
+    assert_eq!(c.until_exit(1).1["code"], 0);
+    c.send(Frame::control(2, json!({"op": "call", "kind": "state", "to": "p1"})));
+    let call = first.next_op("call");
+    first.send(Frame::control(call.stream, json!({"op": "exit", "code": 3})));
+    assert_eq!(c.until_exit(2).1, json!({"op": "exit", "code": 3}));
+    // Its streams are the daemon's own: each call a new one.
+    c.send(Frame::control(3, json!({"op": "call", "kind": "state", "to": "p1"})));
+    let again = first.next_op("call");
+    assert_ne!(again.stream, call.stream);
+}
+
+#[test]
+fn cancelling_a_call_tells_the_device_and_a_device_leaving_ends_its_calls() {
+    let home = Home::new();
+    let mut phone = home.device("p1", "Pixel");
+    phone.sync();
+    let mut c = home.client();
+    c.send(Frame::control(1, json!({"op": "call", "kind": "logs"})));
+    let call = phone.next_op("call");
+    phone.send(Frame { kind: 2, stream: call.stream, bytes: b"line\n".to_vec() });
+    let f = c.recv();
+    assert_eq!((f.kind, f.stream, f.bytes.as_slice()), (2, 1, b"line\n".as_slice()));
+    c.send(Frame::control(1, json!({"op": "cancel"})));
+    let cancel = phone.next_op("cancel");
+    assert_eq!(cancel.stream, call.stream);
+    phone.send(Frame::control(call.stream, json!({"op": "exit", "signal": 15})));
+    assert_eq!(c.until_exit(1).1, json!({"op": "exit", "signal": 15}));
+    // The stream is free again once its exit came.
+    c.send(Frame::control(1, json!({"op": "call", "kind": "logs"})));
+    phone.next_op("call");
+    c.send(Frame::control(1, json!({"op": "open", "args": ["version"]})));
+    ends_with_bye(&mut c, "stream in use");
+
+    let mut c = home.client();
+    c.send(Frame::control(4, json!({"op": "call", "kind": "logs"})));
+    phone.next_op("call");
+    drop(phone);
+    assert_eq!(c.until_exit(4).1, json!({"op": "exit", "why": "the device left"}));
+}
+
+#[test]
+fn a_caller_leaving_cancels_its_calls_on_the_device() {
+    let home = Home::new();
+    let mut phone = home.device("p1", "Pixel");
+    phone.sync();
+    let mut c = home.client();
+    c.send(Frame::control(1, json!({"op": "call", "kind": "logs"})));
+    let call = phone.next_op("call");
+    drop(c);
+    assert_eq!(phone.next_op("cancel").stream, call.stream);
+    // Its answer, still on the way, is let go.
+    phone.send(Frame { kind: 2, stream: call.stream, bytes: b"late".to_vec() });
+    phone.send(Frame::control(call.stream, json!({"op": "exit", "code": 0})));
+    phone.sync();
+}
+
+#[test]
+fn a_device_id_that_cannot_be_a_folder_name_is_a_bye() {
+    let home = Home::new();
+    let mut c = home.connect();
+    c.send(Frame::control(0, json!({"op": "hello", "protocol": [1, 1], "device": {"id": "../x"}})));
+    ends_with_bye(&mut c, "device id");
+    let mut c = home.connect();
+    c.send(Frame::control(0, json!({"op": "hello", "protocol": [1, 1], "device": {}})));
+    ends_with_bye(&mut c, "device id");
+}
+
+#[test]
+fn logs_follow_prints_what_is_written_and_then_what_arrives() {
+    let home = Home::new();
+    let mut phone = home.device("p1", "Pixel");
+    phone.post_log(&["before"]);
+    phone.sync();
+    let mut follow = home.command(Path::new(BIN), &["device", "logs", "--follow", "--device", "p1"]);
+    let mut follow = follow.stdout(Stdio::piped()).spawn().unwrap();
+    let lines = lines_of(&mut follow);
+    let first = lines.recv_timeout(WAIT).unwrap();
+    assert!(first.ends_with("I T: before"), "{first}");
+    // Subscribed before the file was read: a post now arrives.
+    post_until_printed(&mut phone, &lines, "after");
+    // The daemon going ends the follow, which says nothing more.
+    home.stop();
+    wait_for(|| follow.try_wait().unwrap().is_some(), "the follow to end with the daemon");
+    assert!(follow.wait().unwrap().success());
+    let out = home.device_cli(&["logs", "--device", "../p1"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a device id"));
+}
+
+#[test]
+fn logs_follow_before_any_device_logged_waits_for_the_first() {
+    let home = Home::new();
+    let out = home.device_cli(&["logs", "--follow"]);
+    assert_eq!(out.status.code(), Some(1), "no daemon to follow through");
+    let mut phone = home.device("p1", "Pixel");
+    phone.sync();
+    let mut follow = home.command(Path::new(BIN), &["device", "logs", "--follow"]);
+    let mut follow = follow.stdout(Stdio::piped()).spawn().unwrap();
+    let lines = lines_of(&mut follow);
+    post_until_printed(&mut phone, &lines, "first");
+    home.stop();
+    assert!(follow.wait().unwrap().success());
 }

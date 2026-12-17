@@ -142,11 +142,13 @@ fn greet() -> Result<Option<(UnixStream, Frame, Build)>, String> {
         // place: a daemon started now removes it, or says it is busy.
         Err(_) => return Ok(None),
     };
-    socket.set_read_timeout(Some(HELLO_WAIT)).map_err(|e| e.to_string())?;
+    // macOS refuses the option (EINVAL) on a socket whose other end has
+    // already gone; the read below then says so in words.
+    let _ = socket.set_read_timeout(Some(HELLO_WAIT));
     let hello = read_frame(&mut &socket)
         .map_err(|e| format!("the daemon did not say hello: {e}"))?
         .ok_or("the daemon closed the connection before saying hello")?;
-    socket.set_read_timeout(None).map_err(|e| e.to_string())?;
+    let _ = socket.set_read_timeout(None);
     let build = hello
         .message()
         .filter(|m| m.get("op").and_then(|o| o.as_str()) == Some("hello"))

@@ -3,7 +3,9 @@
 //! speaks: `host/README.md`, "The daemon".
 
 mod connect;
+mod device;
 pub mod frame;
+mod kinds;
 pub mod outbox;
 pub mod proto;
 mod server;
@@ -27,4 +29,9 @@ pub fn run_connect(args: &[String]) -> i32 {
         return 2;
     }
     connect::run()
+}
+
+/// `attache-host device …`.
+pub fn run_device(args: &[String]) -> i32 {
+    device::run(args)
 }

@@ -32,13 +32,31 @@
 //! the daemon dies however it dies:
 //!     its children's stdin pipes close with it, and they end
 //! ```
+//!
+//! Beside commands, the daemon routes messages by kind between devices (a
+//! phone that names itself in its hello) and the programs on the host
+//! (`docs/phone-connection.md`, "Kinds"):
+//!
+//! ```text
+//! post {kind, body}            stamped with from and at; the host's handler
+//!                              for the kind gets it (kinds.rs); so does every
+//!                              client subscribed to it, unless that one is
+//!                              more than LIMIT behind, which misses it
+//! subscribe {kinds, device?}   which posts this client gets
+//! call {to?, kind, args?} (N)  sent to the device on a stream M the daemon
+//!                              picks (high bit set, never one a client
+//!                              picks); its data and exit on M come back
+//!                              on N; cancel on N goes to M
+//! devices                      answered with the devices connected now
+//! ```
 
-use super::frame::{read_frame, Frame, CHUNK};
-use super::outbox::Outbox;
+use super::frame::{read_frame, Frame, Kind, CHUNK};
+use super::kinds;
+use super::outbox::{Outbox, LIMIT};
 use super::proto::{self, Build};
 use crate::paths;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, Write};
@@ -48,7 +66,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// How much of a command's stderr its `exit` carries: the end of it.
@@ -80,6 +98,9 @@ struct Daemon {
     instance: String,
     env: Vec<(OsString, OsString)>,
     clients: Mutex<HashMap<u64, Arc<Client>>>,
+    /// Counts devices saying hello, so "the one that connected last" is
+    /// the one with the highest number.
+    devices_seen: AtomicU64,
 }
 
 struct Client {
@@ -88,6 +109,42 @@ struct Client {
     /// The agent mark `connect` reported from its environment.
     agent: Mutex<Option<String>>,
     greeted: AtomicBool,
+    device: Mutex<Option<Device>>,
+    subscription: Mutex<Option<Subscription>>,
+    /// This client's calls: its stream → the device and the stream there.
+    calls_out: Mutex<HashMap<u32, (Arc<Client>, u32)>>,
+    /// Calls this device is answering: its stream → the caller and theirs.
+    calls_in: Mutex<HashMap<u32, (Arc<Client>, u32)>>,
+    next_call: AtomicU32,
+}
+
+#[derive(Clone)]
+struct Device {
+    id: String,
+    name: String,
+    app: String,
+    since: u64,
+    order: u64,
+}
+
+struct Subscription {
+    /// None: every kind.
+    kinds: Option<HashSet<String>>,
+    device: Option<String>,
+}
+
+impl Subscription {
+    fn wants(&self, kind: &str, from: Option<&str>) -> bool {
+        self.kinds.as_ref().is_none_or(|k| k.contains(kind)) && self.device.as_deref().is_none_or(|d| Some(d) == from)
+    }
+}
+
+/// Streams the daemon opens on a device's connection have the high bit
+/// set; a client picks its own below it.
+const CALL_STREAMS: u32 = 0x8000_0000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 struct Running {
@@ -111,6 +168,20 @@ impl Client {
     fn cancel_all(&self) {
         for r in lock(&self.streams).values_mut() {
             r.cancel();
+        }
+        // Each table is emptied before the other side is touched: no
+        // thread holds two clients' tables at once.
+        let out: Vec<_> = lock(&self.calls_out).drain().collect();
+        for (_, (device, theirs)) in out {
+            lock(&device.calls_in).remove(&theirs);
+            device.outbox.with(|q| q.push_urgent(Frame::control(theirs, &json!({"op": "cancel"}))));
+        }
+        let answering: Vec<_> = lock(&self.calls_in).drain().collect();
+        for (_, (caller, theirs)) in answering {
+            if lock(&caller.calls_out).remove(&theirs).is_some() {
+                let exit = json!({"op": "exit", "why": "the device left"});
+                caller.outbox.with(|q| q.finish(theirs, Frame::control(theirs, &exit)));
+            }
         }
     }
 
@@ -152,6 +223,7 @@ pub fn serve() -> i32 {
         instance: proto::instance_id(),
         env: proto::clean_env(std::env::vars_os()),
         clients: Mutex::new(HashMap::new()),
+        devices_seen: AtomicU64::new(0),
     });
     let info = json!({"pid": std::process::id(), "instance": daemon.instance, "version": daemon.build.version});
     let _ = lock_file.set_len(0);
@@ -249,6 +321,11 @@ impl Daemon {
             streams: Mutex::new(HashMap::new()),
             agent: Mutex::new(None),
             greeted: AtomicBool::new(false),
+            device: Mutex::new(None),
+            subscription: Mutex::new(None),
+            calls_out: Mutex::new(HashMap::new()),
+            calls_in: Mutex::new(HashMap::new()),
+            next_call: AtomicU32::new(CALL_STREAMS),
         });
         client.outbox.with(|q| q.push_urgent(Frame::control(0, &self.hello())));
         lock(&self.clients).insert(id, client.clone());
@@ -289,10 +366,26 @@ impl Daemon {
                 Ok(None) => return,
                 Err(_) => return c.bye("bad frame"),
             };
-            let Some(m) = f.message() else { return c.bye("only control frames are read from a client") };
+            if f.kind == Kind::Data {
+                // A device answering a call; anything else is data on a
+                // stream nobody asked about (one cancelled while it was on
+                // its way, say) and is let go.
+                let route = lock(&c.calls_in).get(&f.stream).map(|(caller, n)| (caller.clone(), *n));
+                if let Some((caller, n)) = route {
+                    caller.outbox.push_data(n, Frame::data(n, &f.bytes));
+                }
+                continue;
+            }
+            let Some(m) = f.message() else { return c.bye("bad frame") };
             match m.get("op").and_then(Value::as_str).unwrap_or("") {
                 "hello" => match proto::revisions(m.get("protocol")).and_then(|t| proto::agree(t, proto::REVISIONS)) {
-                    Some(_) => c.greeted.store(true, Ordering::SeqCst),
+                    Some(_) => {
+                        if let Some(d) = m.get("device") {
+                            let Some(device) = self.device_from(d) else { return c.bye("device id") };
+                            *lock(&c.device) = Some(device);
+                        }
+                        c.greeted.store(true, Ordering::SeqCst)
+                    }
                     None => return c.bye("protocol"),
                 },
                 "origin" => {
@@ -315,6 +408,39 @@ impl Daemon {
                     if let Some(r) = lock(&c.streams).get_mut(&f.stream) {
                         r.cancel();
                     }
+                    let route = lock(&c.calls_out).get(&f.stream).map(|(d, m)| (d.clone(), *m));
+                    if let Some((device, theirs)) = route {
+                        device.outbox.with(|q| q.push_urgent(Frame::control(theirs, &json!({"op": "cancel"}))));
+                    }
+                }
+                "exit" => {
+                    // A device's call ends: its exit goes to the caller.
+                    let route = lock(&c.calls_in).remove(&f.stream);
+                    if let Some((caller, n)) = route {
+                        if lock(&caller.calls_out).remove(&n).is_some() {
+                            let mut exit = m.clone();
+                            exit.insert("op".into(), json!("exit"));
+                            caller.outbox.with(|q| q.finish(n, Frame::control(n, &Value::Object(exit))));
+                        }
+                    }
+                }
+                "post" => self.post(c, &m),
+                "subscribe" => {
+                    let kinds = match m.get("kinds") {
+                        Some(Value::Array(a)) => Some(a.iter().filter_map(Value::as_str).map(str::to_owned).collect()),
+                        _ => None,
+                    };
+                    let device = m.get("device").and_then(Value::as_str).map(str::to_owned);
+                    *lock(&c.subscription) = Some(Subscription { kinds, device });
+                }
+                "devices" => {
+                    let list = json!({"op": "devices", "list": self.devices().iter().map(|d| json!({"id": d.id, "name": d.name, "app": d.app, "since": d.since})).collect::<Vec<_>>()});
+                    c.outbox.with(|q| q.push_urgent(Frame::control(0, &list)));
+                }
+                "call" => {
+                    if let Err(why) = self.call(c, f.stream, &m) {
+                        return c.bye(why);
+                    }
                 }
                 // An op of a revision this build does not know.
                 _ => {}
@@ -330,7 +456,10 @@ impl Daemon {
             return Err("open on stream 0");
         }
         let mut streams = lock(&c.streams);
-        if streams.contains_key(&stream) || c.outbox.with(|q| q.pending(stream) > 0) {
+        if stream >= CALL_STREAMS {
+            return Err("stream numbers from 2^31 are the daemon's");
+        }
+        if streams.contains_key(&stream) || lock(&c.calls_out).contains_key(&stream) || c.outbox.with(|q| q.pending(stream) > 0) {
             return Err("stream in use");
         }
         let bulk = m.get("bulk").and_then(Value::as_bool).unwrap_or(false);
@@ -399,6 +528,90 @@ impl Daemon {
             let status = child.wait();
             c.outbox.with(|q| q.finish(stream, Frame::control(stream, &exit_message(status, &tail))));
         });
+        Ok(())
+    }
+
+    fn device_from(&self, d: &Value) -> Option<Device> {
+        let id = d.get("id").and_then(Value::as_str).filter(|id| kinds::valid_device_id(id))?;
+        let text = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        Some(Device {
+            id: id.to_owned(),
+            name: text("name"),
+            app: text("app"),
+            since: now_ms(),
+            order: self.devices_seen.fetch_add(1, Ordering::SeqCst),
+        })
+    }
+
+    /// The devices connected now, the one that connected last first.
+    fn devices(&self) -> Vec<Device> {
+        let mut list: Vec<Device> = lock(&self.clients).values().filter_map(|c| lock(&c.device).clone()).collect();
+        list.sort_by_key(|d| std::cmp::Reverse(d.order));
+        list
+    }
+
+    fn device_client(&self, id: Option<&str>) -> Option<Arc<Client>> {
+        let clients = lock(&self.clients);
+        let mut best: Option<(u64, Arc<Client>)> = None;
+        for c in clients.values() {
+            let Some(d) = lock(&c.device).clone() else { continue };
+            if id.is_some_and(|id| id != d.id) {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(o, _)| d.order > *o) {
+                best = Some((d.order, c.clone()));
+            }
+        }
+        best.map(|(_, c)| c)
+    }
+
+    fn post(&self, c: &Arc<Client>, m: &Map<String, Value>) {
+        let Some(kind) = m.get("kind").and_then(Value::as_str) else { return };
+        let from = lock(&c.device).as_ref().map(|d| d.id.clone());
+        let post = json!({"op": "post", "kind": kind, "from": from, "at": now_ms(), "body": m.get("body").cloned().unwrap_or(Value::Null)});
+        kinds::handle(&post);
+        let frame = Frame::control(0, &post);
+        let others: Vec<Arc<Client>> = lock(&self.clients).values().filter(|o| !Arc::ptr_eq(o, c)).cloned().collect();
+        for o in others {
+            let wants = lock(&o.subscription).as_ref().is_some_and(|s| s.wants(kind, from.as_deref()));
+            if wants {
+                o.outbox.with(|q| {
+                    if q.pending(0) < LIMIT {
+                        q.push(0, frame.clone());
+                    }
+                });
+            }
+        }
+    }
+
+    /// Sends a call on to a device. An Err is the caller breaking the
+    /// protocol; no device is an `exit` on the stream.
+    fn call(&self, c: &Arc<Client>, stream: u32, m: &Map<String, Value>) -> Result<(), &'static str> {
+        if stream == 0 {
+            return Err("call on stream 0");
+        }
+        if stream >= CALL_STREAMS {
+            return Err("stream numbers from 2^31 are the daemon's");
+        }
+        if lock(&c.streams).contains_key(&stream) || lock(&c.calls_out).contains_key(&stream) || c.outbox.with(|q| q.pending(stream) > 0) {
+            return Err("stream in use");
+        }
+        c.outbox.with(|q| q.open(stream, false));
+        let exit = |why: &str| c.outbox.with(|q| q.finish(stream, Frame::control(stream, &json!({"op": "exit", "why": why}))));
+        let Some(kind) = m.get("kind").and_then(Value::as_str) else {
+            exit("a call needs a kind");
+            return Ok(());
+        };
+        let to = m.get("to").and_then(Value::as_str);
+        let Some(device) = self.device_client(to) else {
+            exit("no device");
+            return Ok(());
+        };
+        let theirs = device.next_call.fetch_add(1, Ordering::SeqCst) | CALL_STREAMS;
+        lock(&c.calls_out).insert(stream, (device.clone(), theirs));
+        lock(&device.calls_in).insert(theirs, (c.clone(), stream));
+        let call = json!({"op": "call", "kind": kind, "args": m.get("args").cloned().unwrap_or(Value::Null)});
+        device.outbox.with(|q| q.push_urgent(Frame::control(theirs, &call)));
         Ok(())
     }
 

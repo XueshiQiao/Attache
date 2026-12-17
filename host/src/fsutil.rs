@@ -132,7 +132,9 @@ mod tests {
             .is_none());
         assert!(started.elapsed() >= Duration::from_millis(50));
         drop(first);
-        assert!(Lock::acquire(&p, Duration::ZERO).unwrap().is_some());
+        // Not ZERO: a test forking at this moment holds a copy of the
+        // descriptor, and so the lock, until its child execs.
+        assert!(Lock::acquire(&p, Duration::from_millis(500)).unwrap().is_some());
     }
 
     #[test]

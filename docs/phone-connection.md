@@ -233,14 +233,14 @@ What each of today's channels and tricks becomes:
 | short commands: run-shell, load-buffer, show-buffer, delete-buffer — 3 round trips | one `run`, 1 round trip |
 | the check and install on connect, about 4 channels | the command that opens the channel is the check: `connect` runs only if attache-host there is new enough; only if not is a new one uploaded and the channel opened again |
 
-On the host this is also fewer processes: each subscription is a thread in
-one daemon, not a process of its own.
+On the host the processes stay as they are now: each subscription is a
+child of the daemon (see "What was built for step 1").
 
 The terminal keeps its own channel. ConnectBot draws the terminal straight
 from an SSH shell channel, and putting those bytes inside the protocol
 would mean rewriting that layer for no gain. It is opened when the
-terminal mode is first used, not on connect. Downloads keep their second
-connection.
+terminal mode is first used, not on connect. Files go on the second
+connection (below).
 
 ### What gets faster
 
@@ -321,6 +321,24 @@ the desktop login (keychain):
     which does need the login, stays with the TUI over desktop.sock
 ```
 
+### What was built for step 1 (attache-host 0.4.0)
+
+`host/README.md` ("The daemon") has every field; in short:
+
+```
+a frame:   u32 length (of what follows) · u8 kind (1 control JSON, 2 data) · u32 stream · bytes
+           over a WebSocket, later: one frame per message, without the length
+streams:   the client picks the number; 0 is the connection itself
+a stream:  `open {args, bulk?}` runs `attache-host <args>` as the daemon's child,
+           its stdout comes back as data on that stream, then `exit`
+```
+
+Each stream is a child process, not a thread: every command the daemon
+serves is then one already tested on its own, and a command that hangs or
+crashes takes nothing else with it. Every watch ends when its stdin
+closes, so a daemon that dies, however it dies, takes its children with
+it.
+
 ### Steps
 
 Each step ships on its own.
@@ -342,6 +360,107 @@ limit.
 Each step is checked on both sides: attache-host against a `-L` tmux server
 in its own tests, and on the phone by counting the channels actually open
 and timing "open a new chat page" and "tap +" before and after.
+
+## The second connection: a long-lived lane beside the first
+
+Decided with the owner on 2026-12-17. A file being sent must never delay
+the chat, and only a second TCP connection keeps it out of the chat's
+queue (channels of one SSH connection share one TCP stream, so whatever
+is already in its buffers goes first). The owner then asked for more than
+a transfer pipe: a lane that stays open and carries many kinds of things,
+the phone's own log being the first, so that on the computer the app's
+behaviour can be read as it happens, during development and after.
+
+```
+connection A (interactive, must be fast):
+    the terminal, tmux -C, attache-host connect for the chat
+connection B (background, may be slow), opened right after A, kept as
+long as A is, opened again when it drops:
+    one channel: attache-host connect, the same daemon and protocol
+    a channel for a file only while one is moving (SFTP, below)
+```
+
+B signs in the way the transfer connection already does: with the keys
+already loaded and the saved password, never asking, and only to a host
+key already saved for that host.
+
+### Kinds: one mechanism for everything that is not a command
+
+The daemon routes messages by their `kind`, a name. A new kind needs a
+handler on whichever side does something with it, and nothing else: no
+new connection, no change to the frame, the daemon or the other kinds.
+
+```
+a device:   a client that says who it is in its hello:
+            hello {protocol, device: {id, name, app}}
+            id is the phone's own random id, kept across restarts
+
+post {kind, body}                        one-way, on stream 0, from anyone
+    the daemon stamps it with from (the device's id) and at (ms)
+    if the host has a handler for the kind: the handler gets it
+        log: appended to ~/.local/state/attache/devices/<id>/log
+    every client subscribed to the kind gets it as it came
+    a subscriber more than 256 KB behind misses posts rather than
+    holding up the device
+
+subscribe {kinds: [..] | "*", device?}   on stream 0; replaces the last one
+
+call {to?, kind, args?}                  on stream N, from a client on the host
+    to a device (by id, else the one that connected last)
+    the daemon opens a stream of its own on that device's connection
+    and sends call {kind, args} on it; what the device sends on that
+    stream comes back on N, data and then exit, like a command's output
+    cancel on N reaches the device; the device leaving ends N with
+    exit {why: "the device left"}; no device: exit {why: "no device"}
+
+devices                                  on stream 0
+    answered with devices {list: [{id, name, app, since}]}
+```
+
+Kinds the phone has at first:
+
+| kind | direction | what |
+|---|---|---|
+| `log` | phone → host, post | the app's log lines (its own `logcat`, so system messages and crashes too), from a buffer kept since the app started, so what happened before B was up arrives too |
+| `state` | host → phone, call | what the app is doing: version, hosts and their connections, the screen shown |
+
+On the computer, for a person or an agent:
+
+```
+attache-host device list                       the devices connected now
+attache-host device logs [--device ID] [-n N] [--follow]
+attache-host device call <kind> [--args JSON] [--device ID]
+```
+
+A log can hold addresses and host names. It is written only on that
+person's own host, and an agent reading it through these commands is
+under the privacy guard like any other command's output.
+
+### Files on B: the SFTP protocol, answered by attache-host
+
+A file goes on its own channel of B, speaking SFTP (version 3, what
+OpenSSH speaks), answered by `attache-host sftp` started as a command, not
+by sshd's SFTP subsystem: a host whose sshd has SFTP switched off, or no
+`sftp-server`, or one in an odd place, still works, and a failure is ours
+to read. The phone uses the SFTP client in its SSH library on that
+channel (`SftpClientImpl.create` takes an open session; the library's own
+`openSftp` is that plus asking for the subsystem). Reads and writes are
+by offset, so a transfer resumes where it stopped, and the client keeps
+several requests in flight, matched to their answers by id.
+
+Giving way to the chat, measured before it is built: download 50 MB while
+pinging the chat's daemon, and see how much the round trip grows. Only if
+it grows by more than a few hundred milliseconds does the phone limit
+what is in flight, LEDBAT's way:
+
+```
+queueing = this request's round trip − the smallest seen lately
+window   = requests in flight, 32 KB each, at least 1, at most 64
+each answer: queueing < 100 ms → window grows by about one per round trip
+             else             → window shrinks in proportion
+the chat doing something (a message sent, a page opened): window to 1
+             for a few seconds, then it grows back as above
+```
 
 ## How others do it
 

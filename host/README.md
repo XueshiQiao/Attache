@@ -61,6 +61,11 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `guard hook <name>` | agents' hooks | one JSON event in, the agent's answer out (`claude-pre`, `claude-post`, `codex-pre`, `codex-post`, `codex-prompt`, `agy-pre`) |
 | `statusline claude` | Claude Code | keeps the status line snapshot, draws the old status line |
 | `send <file>...` | people, agents | hands files to the phone's inbox (the name `attache-send` was dropped in 0.3.36) |
+| `daemon [stop]` | `connect` | the daemon: one per host, on `~/.local/state/attache/daemon.sock` ("The daemon" below); `stop` ends it and prints `{"stopped":true}` or `{"stopped":false,"why"}` |
+| `connect` | clients over SSH | joins its stdin and stdout to the daemon, starting it first, or replacing an older build |
+| `device list` | people, agents | the devices connected to the daemon now, one JSON array |
+| `device logs [--device ID] [-n N] [--follow]` | people, agents | a device's log as kept on this host, the last N lines (200), then with `--follow` each line as it arrives; no `--device`: the one that logged last |
+| `device call <kind> [--args JSON] [--device ID]` | people, agents | asks a device; prints what it answers, exits with its code |
 
 ## What other programs read
 
@@ -464,6 +469,83 @@ host or this login cannot see), `no_folder`, `not_found` (no such number),
 `network`, `timeout`, or `failed`; `detail` is gh's own words. An
 attache-host from before 0.3.24 prints its usage on stderr and nothing else.
 `ATTACHE_GH` names another `gh` (a test's stand-in).
+
+## The daemon
+
+0.4.0. One `attache-host daemon` per host, listening on
+`~/.local/state/attache/daemon.sock` (0600, peers checked to be this user),
+holding `daemon.lock` (flock) for as long as it runs. A client reaches it
+by running `attache-host connect` on an SSH channel; `connect` starts it
+when there is none (under `daemon-start.lock`, so clients arriving
+together start one), and asks an older build to stop first (newer
+version, or the same version from a newer file). Why, and what comes
+next: `docs/phone-connection.md`.
+
+### Frames
+
+```
+u32 length (big-endian, of what follows, 5 .. 1 MiB) · u8 kind · u32 stream · bytes
+kind 1: control, the bytes are one JSON object with "op"
+kind 2: data, the bytes as they are
+```
+
+Stream 0 is the connection itself. A client picks its own stream numbers
+below 2^31; the daemon's own (calls to a device) have the high bit set.
+Anything that is not a frame, a control frame that is not JSON, or a
+protocol rule broken below ends the connection with `bye {why, protocol}`.
+
+### Saying hello
+
+The daemon speaks first: `hello {protocol: [oldest, newest], instance,
+pid, cli_protocol, version, modified_ns, inode}`. `instance` changes
+every time a daemon starts: a client seeing a new one subscribes again.
+The client answers `hello {protocol: [oldest, newest], device?}` before
+anything but `ping`; no revision in common is `bye {why: "protocol"}`.
+`device: {id, name, app}` makes the connection a device (an id of
+letters, digits, `-` and `_`, at most 64; anything else is a bye).
+
+### Commands as streams
+
+```
+open {args, bulk?}   on N: runs `attache-host <args>` as the daemon's child, cwd
+                     HOME, without the agents' environment marks
+                     data on N: its stdout, in pieces of at most 16 KB
+                     exit {code | signal | why, stderr?} on N: it ended
+                     (stderr: the last 4 KB)
+cancel               on N: closes the child's stdin (every watch ends on that)
+                     and sends its process group SIGTERM; exit still comes
+```
+
+Refused with an `exit {why}` and nothing run: `daemon` and `connect`, no
+command, args that are not strings, a 65th stream, `guard reveal` on a
+connection whose `connect` ran inside an agent (it says so with `origin
+{agent}`). Output goes out urgent first (hello, pong, bye, calls to a
+device), then streams that are not `bulk` in turn, then bulk ones in turn,
+a stream holding at most 256 KB before its command waits.
+
+### Kinds: posts, subscriptions, calls
+
+```
+post {kind, body}            on 0; passed on as post {kind, from, at, body}
+                             (from: the device's id, else null; at: ms)
+subscribe {kinds, device?}   on 0; kinds a list, or anything else for every kind;
+                             replaces the one before; a subscriber more than
+                             256 KB behind misses posts
+call {to?, kind, args?}      on N; to the device named, else the one that
+                             connected last; no device: exit {why: "no device"}
+devices                      on 0; answered devices {list: [{id, name, app, since}]}
+```
+
+A device gets a call as `call {kind, args}` on a stream of the daemon's
+(≥ 2^31), answers with data on it and then `exit {code | why}`, and gets
+`cancel` on it when the caller cancels or goes. The caller sees the
+answer on N; the device going ends N with `exit {why: "the device
+left"}`. A device's data on a stream no call waits on is let go.
+
+What the host keeps: `log` posts from a device, `{lines: [{t, l, tag,
+msg}]}` (t in ms, l a level letter), appended to
+`~/.local/state/attache/devices/<id>/log` as `MM-DD HH:MM:SS.mmm L tag:
+msg` in this host's time, moved to `log.1` at 8 MB.
 
 ## Files
 
