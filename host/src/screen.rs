@@ -906,6 +906,16 @@ impl Approval {
 /// above it, and a question ending in `?` directly above those. Anything
 /// else, Claude's multi-question form included, is left to the terminal.
 ///
+/// A dialog taller than the pane is cut by Claude itself, not scrolled: the
+/// top of it (the rule, `Bash command`, the start of the command) is gone,
+/// an `↑ 121 more lines` row sits between the options and the footer, and
+/// the footer reads `tab to amend · esc to cancel` (seen on the phone with
+/// Claude Code 2.1.349, 2026-12-17: a 130-line heredoc on a narrow pane).
+/// That menu used to be left to the terminal. It is read now, with the
+/// subject taken from the rows just above the question and led by the
+/// `↑` row, and every Yes asks twice: the part of the command that is not
+/// on screen cannot be checked for risk.
+///
 /// ```text
 ///  Bash command
 ///  Create empty file x.txt
@@ -922,14 +932,25 @@ impl Approval {
 pub fn approval(rows: &[String]) -> Option<Approval> {
     const SUBJECT_LIMIT: usize = 14;
     let lines = trimmed(rows);
-    if !lines.last()?.contains("Esc to cancel") {
+    // Either case: 2.1.345 lowered it. The question form's footer also ends
+    // in `esc to cancel`, and it names `navigate`, which this one never does.
+    let footer = lines.last()?.to_lowercase();
+    if !footer.contains("esc to cancel") || footer.contains("navigate") {
         return None;
     }
 
-    // Options sit directly above the footer, optionally after one blank.
+    // Options sit directly above the footer, optionally after one blank,
+    // or after the row that says the dialog was cut.
     let mut i = lines.len() as isize - 2;
     while i >= 0 && lines[i as usize].trim().is_empty() {
         i -= 1;
+    }
+    let cut = if i >= 0 { cut_row(lines[i as usize]) } else { None };
+    if cut.is_some() {
+        i -= 1;
+        while i >= 0 && lines[i as usize].trim().is_empty() {
+            i -= 1;
+        }
     }
     // Read bottom-up; a wrapped option line (`(shift+tab)` under its label)
     // comes before the option it belongs to and is marked with None.
@@ -990,7 +1011,15 @@ pub fn approval(rows: &[String]) -> Option<Approval> {
         }
         j -= 1;
     }
-    let command_risk = risky_command(&subject);
+    let mut command_risk = risky_command(&subject);
+    if let Some(cut) = cut {
+        // Without the dialog's top there is no rule to stop at: keep the
+        // rows nearest the question, where Claude's description and its
+        // own warning are, and say first that more is hidden.
+        let tail = subject.split_off(subject.len().saturating_sub(SUBJECT_LIMIT - 1));
+        subject = std::iter::once(cut).chain(tail).collect();
+        command_risk = command_risk.or(Some("part of the command is not on the screen"));
+    }
     let shown = if subject.len() > SUBJECT_LIMIT {
         let mut s: Vec<String> = subject[..SUBJECT_LIMIT].to_vec();
         s.push("…".into());
@@ -1020,6 +1049,15 @@ pub fn approval(rows: &[String]) -> Option<Approval> {
             })
             .collect(),
     })
+}
+
+/// `↑ 121 more lines`, the row Claude puts under a dialog it had to cut.
+fn cut_row(line: &str) -> Option<String> {
+    let t = line.trim();
+    let rest = t.strip_prefix('↑').or_else(|| t.strip_prefix('↓'))?.trim_start();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let words = rest[digits..].trim();
+    (digits > 0 && (words == "more lines" || words == "more line")).then(|| t.to_owned())
 }
 
 /// `❯ 1. Yes` or `  2. No`: the number (one or two digits) and the label.
@@ -1427,6 +1465,34 @@ mod tests {
         assert_eq!(p.options.len(), 3);
         assert_eq!(p.options[1].label, "Yes, and switch to accept edits (auto-approve file edits) for this session (shift+tab)");
         assert!(p.options[1].risk.is_some());
+    }
+
+    /// The menu as Claude Code 2.1.349 drew it on the phone (2026-12-17):
+    /// a heredoc too long for the pane, so the dialog's top is cut off.
+    #[test]
+    fn a_dialog_cut_by_claude_is_still_a_menu() {
+        let dash = "╌".repeat(60);
+        let mut s = v(&["⏺ Swap the helper:", ""]);
+        for k in 0..20 {
+            s.push(format!("  val x{k} = a.split('.').map {{ it.toIntOrNull() ?: 0 }}"));
+        }
+        s.extend(v(&["EOF", "grep -n 'probe' app/src/main/java/Finder.kt | head -8", &dash,
+            " Dangerous rm operation not ruled out — the shell may read this command differently than it was parsed",
+            "", "Do you want to proceed?", "❯ 1. Yes", "  2. No", "↑ 121 more lines", "tab to amend · esc to cancel", ""]));
+        let p = approval(&s).unwrap();
+        assert_eq!(p.question, "Do you want to proceed?");
+        assert_eq!(p.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Yes", "No"]);
+        assert_eq!(p.subject.len(), 14);
+        assert_eq!(p.subject[0], "↑ 121 more lines");
+        assert!(p.subject.last().unwrap().starts_with("Dangerous rm operation"));
+        assert!(p.options[0].risk.is_some() && p.options[1].risk.is_none());
+        // The hidden part makes Yes ask twice even when what shows is harmless.
+        let mut calm = v(&["  echo hello", "Do you want to proceed?", "❯ 1. Yes", "  2. No"]);
+        calm.extend(v(&["↑ 3 more lines", "tab to amend · esc to cancel"]));
+        assert_eq!(approval(&calm).unwrap().options[0].risk, Some("part of the command is not on the screen"));
+        // A row that only looks like the cut row is not skipped.
+        let odd = v(&["Do you want to proceed?", "❯ 1. Yes", "  2. No", "↑ more", "tab to amend · esc to cancel"]);
+        assert!(approval(&odd).is_none());
     }
 
     #[test]
