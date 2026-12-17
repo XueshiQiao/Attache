@@ -63,6 +63,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `send <file>...` | people, agents | hands files to the phone's inbox (the name `attache-send` was dropped in 0.3.36) |
 | `daemon [stop]` | `connect` | the daemon: one per host, on `~/.local/state/attache/daemon.sock` ("The daemon" below); `stop` ends it and prints `{"stopped":true}` or `{"stopped":false,"why"}` |
 | `connect` | clients over SSH | joins its stdin and stdout to the daemon, starting it first, or replacing an older build |
+| `sftp` | the phone | an SFTP server (version 3) on stdin and stdout, for files on the phone's second connection; ours, so a host's sshd needs no SFTP subsystem (0.5.0; `host/src/sftp.rs`) |
 | `device list` | people, agents | the devices connected to the daemon now, one JSON array |
 | `device logs [--device ID] [-n N] [--follow]` | people, agents | a device's log as kept on this host, the last N lines (200), then with `--follow` each line as it arrives; no `--device`: the one that logged last |
 | `device timings [--device ID] [-n N] [--follow]` | people, agents | the interactions a device timed (opening a host, a chat page, sending a message, moving a file), step by step with each step's share, the last N (20) |

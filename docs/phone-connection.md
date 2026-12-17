@@ -343,6 +343,18 @@ it.
 
 Each step ships on its own.
 
+**Done, 2026-12-17 (attache-host 0.5.0, the app's b160):** step 1. The
+phone opens `attache-host connect` on its main connection as soon as it has
+found attache-host, and every watch (the list, notifications, usage, a chat
+page's screen and conversation) is a stream of it, a conversation as bulk;
+every question (`input`, projects, tags, renames…) is one request and one
+answer instead of tmux's run-shell and two buffer round trips. While the
+link is being opened a caller waits up to 3 s for it; if it cannot be had
+the old ways serve. Checked on the emulator (`scripts/emulator-check.sh`):
+the chat's watches are the daemon's children, not SSH channels of their
+own. Files moved to the second connection over SFTP at the same time
+(below).
+
 | step | what | channels after it |
 |---|---|---|
 | 1 | `attache-host daemon` and `attache-host connect`; the protocol (hello, watch, follow from a row, run, cancel, heartbeat, resume); the phone's list, notifications, usage, chat pages and project list use it; leaving a chat page cancels its subscriptions | terminal + `tmux -C` + connect = 3, no longer growing with pages opened |
@@ -437,6 +449,19 @@ person's own host, and an agent reading it through these commands is
 under the privacy guard like any other command's output.
 
 ### Files on B: the SFTP protocol, answered by attache-host
+
+**Done, 2026-12-17 (attache-host 0.5.0, b160).** The second connection is
+kept for as long as the main one (it was opened per download before); a
+file opens a channel on it running `attache-host sftp`. The SSH library's
+SFTP client is internal to it and its public entry asks sshd for the
+subsystem, so the app has its own small client (`SftpChannel`: open, read,
+write, fstat, close). 16 requests of 32 KB in flight; a session that drops
+is replaced and the transfer carries on from the last byte confirmed,
+giving up only after 3 failures in a row that moved nothing. The old ways
+(a `cat` connection, a perl upload on the main connection) are used only
+when SFTP cannot start at all. Giving way to the chat is not built: the
+file is no longer on the chat's connection, which was the main conflict;
+whether the two connections still crowd each other is to be measured.
 
 A file goes on its own channel of B, speaking SFTP (version 3, what
 OpenSSH speaks), answered by `attache-host sftp` started as a command, not
