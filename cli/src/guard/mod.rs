@@ -285,7 +285,7 @@ fn events(args: &[String]) -> i32 {
 /// Codex, agy. `reveal` refuses there. A speed bump, not a wall — an agent
 /// can unset a variable — which is fine because whatever an agent's command
 /// prints passes through the guard on its way back to the model.
-const AGENT_MARKS: [&str; 7] = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM", "_AGY_CMD", "AI_AGENT"];
+pub(crate) const AGENT_MARKS: [&str; 7] = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM", "_AGY_CMD", "AI_AGENT"];
 
 fn reveal(args: &[String]) -> i32 {
     if let Some(mark) = AGENT_MARKS.iter().find(|m| std::env::var_os(m).is_some()) {

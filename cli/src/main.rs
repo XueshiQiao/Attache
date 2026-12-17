@@ -9,6 +9,7 @@ mod agents;
 mod agy_transcript;
 mod chat;
 mod config;
+mod daemon;
 mod claude_transcript;
 mod follow;
 mod fsutil;
@@ -67,6 +68,8 @@ fn dispatch(args: &[String]) -> i32 {
             0
         }
         "send" => send::run(rest),
+        "daemon" => daemon::run(rest),
+        "connect" => daemon::run_connect(rest),
         "agents" => agents::run(rest, &host::RealHost),
         "seen" => agents::run_seen(rest),
         "rename" => agents::run_rename(rest),
