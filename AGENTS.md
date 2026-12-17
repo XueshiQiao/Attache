@@ -34,6 +34,23 @@ attache-web (web/)     the TUI in a browser tab; a byte carrier, not released
 the Android app        ~/Code/AttacheAndroid; reads hosts through attache-host too
 ```
 
+**The phone works only beside the TUI.** The owner's rule, 2026-12-17:
+the Android app is not used on its own; the computers it reads have
+Attaché's TUI installed, and installing the TUI installs attache-host
+(Homebrew's `attache` has both; the TUI puts attache-host on every remote
+host it reads, `tui/src/install.rs`). So the APK carries no attache-host
+builds and the phone installs nothing on a host: it looks for attache-host
+where the TUI or Homebrew put it, checks the version is at least the one
+the phone needs, and otherwise says to install the TUI. The TUI and attache-host
+ship and install together, whatever the way in — Homebrew, a TUI built
+from source (it installs its own on start), any installer added later —
+so a computer with the TUI has the attache-host the TUI came with. Later,
+perhaps: the phone, once in over SSH, installs the TUI on a computer that
+has none (not done yet). This replaces the
+earlier rule that the phone must install everything it relies on itself;
+before it, the APK carried a build for every platform (59 MB of a 60 MB
+APK) and uploaded 12 MB to a host whenever the phone's was newer.
+
 The Mac app was removed on 2026-12-09 (issue #52), in one commit;
 `git log` before that date has it, its Swift checks and its design notes, if
 it is ever wanted again.
