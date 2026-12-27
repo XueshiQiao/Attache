@@ -69,7 +69,11 @@ impl App {
 
     fn window_menu(&self, session: &str, window: &str, pane: Option<&str>) -> Vec<MenuItem> {
         let Some(w) = self.window(window) else { return vec![MenuItem::disabled("This window is gone")] };
-        let mut tags = MenuItem::submenu("Tags", self.tags_menu(window, &w.tags)).with_glyph("◆");
+        let mut tag_rows = self.tags_menu(window, &w.tags);
+        // The tag rows are told apart by their colour dots; a symbol on each
+        // would only add to them, so they keep the space and show none.
+        crate::overlay::without_symbols(&mut tag_rows);
+        let mut tags = MenuItem::submenu("Tags", tag_rows).with_glyph("◆");
         tags.dots = w
             .tags
             .iter()

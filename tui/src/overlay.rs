@@ -71,6 +71,15 @@ pub struct MenuItem {
     pub danger: bool,
 }
 
+/// Clears the symbol of every row in `items` and of their submenus. The
+/// space stays, so the labels still start in the same column.
+pub fn without_symbols(items: &mut [MenuItem]) {
+    for item in items {
+        item.glyph = Some("");
+        without_symbols(&mut item.sub);
+    }
+}
+
 /// The colour of a destructive row, the same one a dialog's destructive
 /// button uses.
 const DANGER: Color = Color::Indexed(1);
@@ -1108,6 +1117,21 @@ mod tests {
         menu.draw(&root, &mut buf, screen, Highlight(None));
         assert_eq!((buf[(6, 4)].fg, buf[(6, 4)].bg), (Color::Rgb(255, 255, 255), DANGER));
         assert_eq!(buf[(6, 3)].bg, Color::Reset);
+    }
+
+    #[test]
+    fn rows_without_symbols_keep_their_label_column() {
+        let mut root = vec![MenuItem::action("Rename…", Action::RenameWindow { window: "@1".into(), pane: None })];
+        root.push(MenuItem::submenu("Tags", vec![MenuItem::action("New Tag…", Action::NewTag { window: None })]));
+        without_symbols(&mut root);
+        let screen = Rect::new(0, 0, 60, 10);
+        let mut buf = Buffer::empty(screen);
+        Menu::new(Position::new(2, 2)).draw(&root, &mut buf, screen, Highlight(None));
+        assert_eq!(buf[(4, 3)].symbol(), " ");
+        assert_eq!(buf[(6, 3)].symbol(), "R");
+        assert_eq!(buf[(6, 4)].symbol(), "T");
+        // The submenu's rows are cleared too.
+        assert_eq!(root[1].sub[0].symbol(), "");
     }
 
     #[test]
