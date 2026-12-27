@@ -71,8 +71,8 @@ pub struct MenuItem {
     pub danger: bool,
 }
 
-/// Clears the symbol of every row in `items` and of their submenus. The
-/// space stays, so the labels still start in the same column.
+/// Clears the symbol of every row in `items` and of their submenus. A list
+/// left with none gives up the room for them too (`has_slot`).
 pub fn without_symbols(items: &mut [MenuItem]) {
     for item in items {
         item.glyph = Some("");
@@ -193,7 +193,7 @@ impl Menu {
         let mut x = self.anchor.x;
         let mut y = self.anchor.y;
         for (level, items) in levels.iter().enumerate() {
-            let width = (items.iter().map(item_width).max().unwrap_or(10) + 2).min(screen.width);
+            let width = (items.iter().map(|i| item_width(i, has_slot(items))).max().unwrap_or(10) + 2).min(screen.width);
             let height = (items.len() as u16 + 2).min(screen.height);
             if level > 0 {
                 let parent: &MenuBox = &boxes[level - 1];
@@ -259,7 +259,7 @@ impl Menu {
                 let mut x = inner.x + 1;
                 // Every row has a two-cell slot before its label: the picture
                 // or the symbol. Labels therefore start in one column whichever
-                // row they are on.
+                // row they are on. A list where no row has either has no slot.
                 let slot = x;
                 let picture = |pic: &MenuPic, x: &mut u16, buf: &mut Buffer, pictures: &mut Vec<(usize, MenuPlacement)>| match pic {
                     MenuPic::Picture(key) => {
@@ -275,11 +275,13 @@ impl Menu {
                         put(buf, x, y, inner.right(), text, mark);
                     }
                 };
-                match &item.icon {
-                    Some(icon) => picture(icon, &mut x, buf, &mut pictures),
-                    None => put(buf, &mut x, y, inner.right(), item.symbol(), label_style),
+                if has_slot(items) {
+                    match &item.icon {
+                        Some(icon) => picture(icon, &mut x, buf, &mut pictures),
+                        None => put(buf, &mut x, y, inner.right(), item.symbol(), label_style),
+                    }
+                    x = x.max(slot + 2);
                 }
-                x = x.max(slot + 2);
                 if let Some(checked) = item.check {
                     put(buf, &mut x, y, inner.right(), if checked { "✓ " } else { "  " }, style);
                 }
@@ -412,12 +414,18 @@ impl Menu {
     }
 }
 
-fn item_width(item: &MenuItem) -> u16 {
+/// Whether any row of one list has a picture or a symbol, and so whether its
+/// rows leave room for one.
+fn has_slot(items: &[MenuItem]) -> bool {
+    items.iter().any(|i| !i.separator && (i.icon.is_some() || !i.symbol().is_empty()))
+}
+
+fn item_width(item: &MenuItem, slot: bool) -> u16 {
     if item.separator {
         return 4;
     }
     // Padding, the two-cell slot before the label, then the label itself.
-    let mut w = 2 + 2 + item.label.width();
+    let mut w = 2 + if slot { 2 } else { 0 } + item.label.width();
     if let Some(icon) = &item.icon {
         w += icon.width().saturating_sub(2);
     }
@@ -1073,7 +1081,7 @@ mod tests {
         // and the text stand-in drawn in cells.
         assert_eq!((placed[0].key.as_str(), placed[0].x, placed[0].y), ("icon:a", 4, 3));
         assert_eq!(placed[1].key, "badge:claude");
-        let right = 2 + item_width(&root[0]).max(item_width(&root[1])) + 2;
+        let right = 2 + item_width(&root[0], true).max(item_width(&root[1], true)) + 2;
         assert_eq!(placed[1].x, right - 1 - 3 - 2);
         assert_eq!(buf[(4, 4)].symbol(), "S");
         // A submenu with no room to the right opens to the left, over the
@@ -1120,18 +1128,21 @@ mod tests {
     }
 
     #[test]
-    fn rows_without_symbols_keep_their_label_column() {
-        let mut root = vec![MenuItem::action("Rename…", Action::RenameWindow { window: "@1".into(), pane: None })];
-        root.push(MenuItem::submenu("Tags", vec![MenuItem::action("New Tag…", Action::NewTag { window: None })]));
+    fn a_list_without_symbols_leaves_no_room_for_them() {
+        let mut root = vec![
+            MenuItem::action("New Tag…", Action::NewTag { window: None }),
+            MenuItem::separator(),
+            MenuItem::submenu("Edit Tags", vec![MenuItem::action("Rename…", Action::RenameTag { tag: "t".into() })]),
+        ];
+        let with = item_width(&root[0], has_slot(&root));
         without_symbols(&mut root);
+        assert!(!has_slot(&root) && !has_slot(&root[2].sub));
+        assert_eq!(item_width(&root[0], has_slot(&root)), with - 2);
         let screen = Rect::new(0, 0, 60, 10);
         let mut buf = Buffer::empty(screen);
         Menu::new(Position::new(2, 2)).draw(&root, &mut buf, screen, Highlight(None));
-        assert_eq!(buf[(4, 3)].symbol(), " ");
-        assert_eq!(buf[(6, 3)].symbol(), "R");
-        assert_eq!(buf[(6, 4)].symbol(), "T");
-        // The submenu's rows are cleared too.
-        assert_eq!(root[1].sub[0].symbol(), "");
+        assert_eq!(buf[(4, 3)].symbol(), "N");
+        assert_eq!(buf[(4, 5)].symbol(), "E");
     }
 
     #[test]
