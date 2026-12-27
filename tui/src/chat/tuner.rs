@@ -201,10 +201,11 @@ impl Tuner {
         let (dim, faint) = (Style::new().fg(paint.dim()), Style::new().fg(paint.faint()));
         let accent = Style::new().fg(paint.accent());
         let bold = Style::new().add_modifier(Modifier::BOLD);
-        // The rest of a row takes the ground of its last run.
+        // The rest of a row takes the ground of its last run, and a model's is
+        // the model's too, so the pointer lights it as far as the choice does.
         let row = |mut runs: Vec<Run>| {
             let ground = runs.last().and_then(|r| r.style.bg).unwrap_or(paint.card());
-            let target = runs.last().filter(|_| ground != paint.card()).and_then(|r| r.target.clone());
+            let target = runs.last().and_then(|r| r.target.clone()).filter(|t| matches!(t, Target::Tune(Tune::Row(_))));
             runs.insert(0, Run::decor("  ", Style::new()));
             let mut left = width;
             for r in &mut runs {
@@ -335,11 +336,14 @@ impl Tuner {
             };
             let word = cut_to(level, slot - 1);
             let pad = (slot - 1).saturating_sub(str_width(&word));
-            let mut run = Run::new(format!("{}{word}{} ", " ".repeat(pad / 2), " ".repeat(pad - pad / 2)), style);
+            let mut run = Run::new(format!("{}{word}{}", " ".repeat(pad / 2), " ".repeat(pad - pad / 2)), style);
             if has(level) {
                 run = run.on(Target::Tune(Tune::Level(level)));
             }
             names.push(run);
+            // Not the level's, as it is not under a bar: the pointer's tint
+            // would be a cell wider here than above.
+            names.push(Run::new(" ", Style::new()));
         }
         out.push(row(names));
     }
@@ -620,6 +624,35 @@ mod tests {
         let text: Vec<String> = t.lines(100, 30, paint, later).iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect()).collect();
         assert!(text[1].contains("❯ Opus 5.6") && text[1].contains("● now"));
         assert!(text.iter().any(|l| l.contains("████████")), "the tallest bar is whole: {text:#?}");
+    }
+
+    #[test]
+    fn what_the_pointer_lights_is_a_whole_block() {
+        let paint = Paint::new(Rgb { r: 220, g: 220, b: 220 }, Rgb { r: 20, g: 20, b: 24 }, true);
+        for width in [100, 60, 32] {
+            let lines = tuner().lines(width, 30, paint, Instant::now() + Duration::from_secs(1));
+            // The cells of a row that answer for `what`, first and past the last.
+            let span = |l: &Line, what: &Target| {
+                let (mut x, mut at) = (0, None);
+                for r in &l.runs {
+                    let end = x + str_width(&r.text);
+                    if r.target.as_ref() == Some(what) && end > x {
+                        at = Some((at.map_or(x, |(from, _)| from), end));
+                    }
+                    x = end;
+                }
+                at
+            };
+            for level in ["low", "medium", "high", "xhigh", "max"] {
+                let spans: Vec<_> = lines.iter().filter_map(|l| span(l, &Target::Tune(Tune::Level(level)))).collect();
+                assert_eq!(spans.len(), 4, "three rows of bar and the name");
+                assert!(spans.iter().all(|s| *s == spans[0]), "{level} at {width}: {spans:?}");
+            }
+            for i in 0..3 {
+                let spans: Vec<_> = lines.iter().filter_map(|l| span(l, &Target::Tune(Tune::Row(i)))).collect();
+                assert_eq!(spans, [(2, width)], "model {i}");
+            }
+        }
     }
 
     #[test]

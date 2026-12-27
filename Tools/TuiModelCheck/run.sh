@@ -53,13 +53,17 @@ sees() { local i; for i in $(seq 1 60); do screen | grep -qE -- "$1" && return 0
 gone() { local i; for i in $(seq 1 60); do screen | grep -qE -- "$1" || return 0; sleep 0.1; done; return 1; }
 keys() { local k; for k in "$@"; do driver send-keys -t drv "$k"; sleep 0.15; done; }
 card() { keys C-] e; sees "this session only"; }
-click() { # the first place this text is
+find_text() { # X and Y of the first place this text is
     read -r X Y < <(screen | python3 -I -c '
 import sys, unicodedata
 w = lambda s: sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
 for y, line in enumerate(sys.stdin.read().split("\n")):
     i = line.find(sys.argv[1])
     if i >= 0: print(w(line[:i]) + 2, y + 1); break' "$1")
+}
+hover() { find_text "$1"; driver send-keys -t drv -l $'\e[<35;'"$X;$Y"'M'; sleep 0.3; }
+click() {
+    find_text "$1"
     driver send-keys -t drv -l $'\e[<0;'"$X;$Y"$'M\e[<0;'"$X;$Y"'m'; sleep 0.3
 }
 printf 'tmux_socket = "%s"\n' "$LOCAL" > "$RUN/home/.config/attache/config.toml"
@@ -80,6 +84,7 @@ check "the status line says the model and effort" 'sees "Opus 5.6 .{5} high"'
 card; check "Ctrl-] e opens the card on the current model" 'sees "❯ Opus 5.6 +● now"'
 sleep 0.4; shot open
 keys Down Down Right; sleep 0.4; shot picked
+if [ -n "${SHOTS:-}" ]; then hover " medium "; shot hover-effort; hover "Fable 5.2"; shot hover-model; fi
 echo 1.5 > "$SLOW"; keys Enter
 check "it waits for the agent" 'sees "waiting for the agent to say so"'; sleep 0.4; shot switching
 check "and shows what the agent then said" 'sees "Sonnet 5.6 .{5} xhigh" && gone "this session only"'; shot landed
