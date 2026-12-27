@@ -236,10 +236,14 @@ impl Menu {
                 if lit && item.enabled {
                     style = hl.base(style);
                 }
-                // A destructive row is red on a lit row only when the
-                // highlight keeps the row's own colours; reverse video would
-                // turn the red into a red block.
-                let label_style = if item.danger && item.enabled && !(lit && hl.0.is_none()) { style.fg(DANGER) } else { style };
+                // A destructive row is red text, and when it is lit a red
+                // bar with white text, so the label stays readable on the
+                // highlight; the highlight's own colours would put red text
+                // on a dark bar.
+                if lit && item.danger && item.enabled {
+                    style = Style::new().fg(Color::White).bg(DANGER);
+                }
+                let label_style = if item.danger && item.enabled && !lit { style.fg(DANGER) } else { style };
                 fill(buf, inner, style);
                 let mut x = inner.x + 1;
                 // Every row has a two-cell slot before its label: the picture
@@ -1095,13 +1099,13 @@ mod tests {
         assert_eq!(buf[(6, 4)].fg, DANGER);
         assert_eq!(buf[(4, 4)].fg, DANGER);
         assert_eq!(buf[(6, 3)].fg, Color::Reset);
-        // On a lit row in reverse video the red would be a red block, so the
-        // row keeps the reverse video and no red.
+        // Lit, the destructive row is a red bar with white text instead.
         let mut buf = Buffer::empty(screen);
         let mut menu = Menu::new(Position::new(2, 2));
         menu.hover = vec![Some(1)];
         menu.draw(&root, &mut buf, screen, Highlight(None));
-        assert_eq!(buf[(6, 4)].fg, Color::Reset);
+        assert_eq!((buf[(6, 4)].fg, buf[(6, 4)].bg), (Color::White, DANGER));
+        assert_eq!(buf[(6, 3)].bg, Color::Reset);
     }
 
     #[test]
