@@ -239,9 +239,11 @@ impl Menu {
                 // A destructive row is red text, and when it is lit a red
                 // bar with white text, so the label stays readable on the
                 // highlight; the highlight's own colours would put red text
-                // on a dark bar.
+                // on a dark bar. White is given as RGB: ANSI white is whatever
+                // the person's terminal palette makes it, and in a light
+                // theme that came out dark.
                 if lit && item.danger && item.enabled {
-                    style = Style::new().fg(Color::White).bg(DANGER);
+                    style = Style::new().fg(Color::Rgb(255, 255, 255)).bg(DANGER);
                 }
                 let label_style = if item.danger && item.enabled && !lit { style.fg(DANGER) } else { style };
                 fill(buf, inner, style);
@@ -1104,7 +1106,7 @@ mod tests {
         let mut menu = Menu::new(Position::new(2, 2));
         menu.hover = vec![Some(1)];
         menu.draw(&root, &mut buf, screen, Highlight(None));
-        assert_eq!((buf[(6, 4)].fg, buf[(6, 4)].bg), (Color::White, DANGER));
+        assert_eq!((buf[(6, 4)].fg, buf[(6, 4)].bg), (Color::Rgb(255, 255, 255), DANGER));
         assert_eq!(buf[(6, 3)].bg, Color::Reset);
     }
 
