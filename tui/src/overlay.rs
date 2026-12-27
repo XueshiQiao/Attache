@@ -55,11 +55,25 @@ pub struct MenuItem {
     pub separator: bool,
     /// Dim text after the label.
     pub hint: Option<String>,
-    /// A picture before the label (a project's icon).
+    /// Keys that do the same thing, drawn in brackets after the label.
+    pub keys: Option<String>,
+    /// A picture before the label (a project's icon). It takes the place of
+    /// the symbol.
     pub icon: Option<MenuPic>,
+    /// The symbol before the label when the row has no `icon`. Rows with an
+    /// action take their symbol from the action (`Action::symbol`); this is
+    /// for submenus and rows with nothing to do.
+    pub glyph: Option<&'static str>,
     /// A picture at the row's right end (the agent a project starts).
     pub badge: Option<MenuPic>,
+    /// The row ends or removes something: its label and symbol are drawn in
+    /// red, the same red as a dialog's destructive button.
+    pub danger: bool,
 }
+
+/// The colour of a destructive row, the same one a dialog's destructive
+/// button uses.
+const DANGER: Color = Color::Indexed(1);
 
 /// What a menu row shows in a picture's place. Which one is chosen when
 /// the menu is made, by whether pictures can be shown over a menu at all
@@ -93,13 +107,24 @@ pub struct MenuPlacement {
 
 impl MenuItem {
     pub fn action(label: impl Into<String>, action: Action) -> Self {
-        MenuItem { label: label.into(), enabled: true, action: Some(action), ..Default::default() }
+        let danger = action.destructive();
+        MenuItem { label: label.into(), enabled: true, danger, action: Some(action), ..Default::default() }
     }
     pub fn submenu(label: impl Into<String>, sub: Vec<MenuItem>) -> Self {
         MenuItem { label: label.into(), enabled: true, sub, ..Default::default() }
     }
     pub fn disabled(label: impl Into<String>) -> Self {
         MenuItem { label: label.into(), enabled: false, ..Default::default() }
+    }
+    pub fn with_glyph(mut self, glyph: &'static str) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+    /// The symbol drawn before the label: the picture's place is taken by
+    /// `icon` instead. A row with neither (a disabled note) shows a dot, so
+    /// every row still has one.
+    fn symbol(&self) -> &'static str {
+        self.glyph.or(self.action.as_ref().map(Action::symbol)).unwrap_or("·")
     }
     pub fn separator() -> Self {
         MenuItem { separator: true, ..Default::default() }
@@ -211,14 +236,16 @@ impl Menu {
                 if lit && item.enabled {
                     style = hl.base(style);
                 }
+                // A destructive row is red on a lit row only when the
+                // highlight keeps the row's own colours; reverse video would
+                // turn the red into a red block.
+                let label_style = if item.danger && item.enabled && !(lit && hl.0.is_none()) { style.fg(DANGER) } else { style };
                 fill(buf, inner, style);
                 let mut x = inner.x + 1;
-                if let Some(checked) = item.check {
-                    put(buf, &mut x, y, inner.right(), if checked { "✓ " } else { "  " }, style);
-                }
-                if let Some(color) = item.swatch {
-                    put(buf, &mut x, y, inner.right(), "● ", hl.mark(style, color));
-                }
+                // Every row has a two-cell slot before its label: the picture
+                // or the symbol. Labels therefore start in one column whichever
+                // row they are on.
+                let slot = x;
                 let picture = |pic: &MenuPic, x: &mut u16, buf: &mut Buffer, pictures: &mut Vec<(usize, MenuPlacement)>| match pic {
                     MenuPic::Picture(key) => {
                         if *x + 2 <= inner.right() {
@@ -233,11 +260,18 @@ impl Menu {
                         put(buf, x, y, inner.right(), text, mark);
                     }
                 };
-                if let Some(icon) = &item.icon {
-                    picture(icon, &mut x, buf, &mut pictures);
-                    put(buf, &mut x, y, inner.right(), " ", style);
+                match &item.icon {
+                    Some(icon) => picture(icon, &mut x, buf, &mut pictures),
+                    None => put(buf, &mut x, y, inner.right(), item.symbol(), label_style),
                 }
-                put(buf, &mut x, y, inner.right(), &item.label, style);
+                x = x.max(slot + 2);
+                if let Some(checked) = item.check {
+                    put(buf, &mut x, y, inner.right(), if checked { "✓ " } else { "  " }, style);
+                }
+                if let Some(color) = item.swatch {
+                    put(buf, &mut x, y, inner.right(), "● ", hl.mark(style, color));
+                }
+                put(buf, &mut x, y, inner.right(), &item.label, label_style);
                 if !item.dots.is_empty() {
                     put(buf, &mut x, y, inner.right(), " ", style);
                     for color in &item.dots {
@@ -246,6 +280,9 @@ impl Menu {
                 }
                 if let Some(hint) = &item.hint {
                     put(buf, &mut x, y, inner.right(), &format!("  {hint}"), style.add_modifier(Modifier::DIM));
+                }
+                if let Some(keys) = &item.keys {
+                    put(buf, &mut x, y, inner.right(), &format!("  [{keys}]"), style.add_modifier(Modifier::DIM));
                 }
                 // At the row's right end, before a submenu's ▸, so the
                 // badges of a list stand in one column.
@@ -364,15 +401,16 @@ fn item_width(item: &MenuItem) -> u16 {
     if item.separator {
         return 4;
     }
-    let mut w = 2 + item.label.width();
+    // Padding, the two-cell slot before the label, then the label itself.
+    let mut w = 2 + 2 + item.label.width();
+    if let Some(icon) = &item.icon {
+        w += icon.width().saturating_sub(2);
+    }
     if item.check.is_some() {
         w += 2;
     }
     if item.swatch.is_some() {
         w += 2;
-    }
-    if let Some(icon) = &item.icon {
-        w += icon.width() + 1;
     }
     if let Some(badge) = &item.badge {
         w += 2 + badge.width();
@@ -382,6 +420,9 @@ fn item_width(item: &MenuItem) -> u16 {
     }
     if let Some(hint) = &item.hint {
         w += 2 + hint.width();
+    }
+    if let Some(keys) = &item.keys {
+        w += 4 + keys.width();
     }
     if !item.sub.is_empty() {
         w += 3;
@@ -1029,6 +1070,49 @@ mod tests {
         let keys: Vec<&str> = placed.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys, ["badge:claude"]);
     }
+    #[test]
+    fn every_row_has_a_symbol_and_its_label_starts_in_one_column() {
+        // A row with an action takes that action's symbol, a row with none a
+        // dot; the label starts two cells after the symbol on every row, and
+        // a destructive row's label and symbol are red.
+        let root = vec![
+            MenuItem::action("Rename…", Action::RenameWindow { window: "@1".into(), pane: None }),
+            MenuItem::action("Kill This tmux Window…", Action::Kill { window: "@1".into() }),
+            MenuItem::disabled("Note"),
+        ];
+        let screen = Rect::new(0, 0, 60, 10);
+        let mut buf = Buffer::empty(screen);
+        Menu::new(Position::new(2, 2)).draw(&root, &mut buf, screen, Highlight(None));
+        // The frame is at x = 2, y = 2, so the rows are at y = 3, 4, 5 and
+        // the slot is at x = 4..6.
+        assert_eq!(buf[(4, 3)].symbol(), "✎");
+        assert_eq!(buf[(6, 3)].symbol(), "R");
+        assert_eq!(buf[(4, 4)].symbol(), "⚠");
+        assert_eq!(buf[(6, 4)].symbol(), "K");
+        assert_eq!(buf[(4, 5)].symbol(), "·");
+        assert_eq!(buf[(6, 5)].symbol(), "N");
+        assert_eq!(buf[(6, 4)].fg, DANGER);
+        assert_eq!(buf[(4, 4)].fg, DANGER);
+        assert_eq!(buf[(6, 3)].fg, Color::Reset);
+        // On a lit row in reverse video the red would be a red block, so the
+        // row keeps the reverse video and no red.
+        let mut buf = Buffer::empty(screen);
+        let mut menu = Menu::new(Position::new(2, 2));
+        menu.hover = vec![Some(1)];
+        menu.draw(&root, &mut buf, screen, Highlight(None));
+        assert_eq!(buf[(6, 4)].fg, Color::Reset);
+    }
+
+    #[test]
+    fn every_symbol_is_one_cell_wide() {
+        use unicode_width::UnicodeWidthStr;
+        for symbol in [
+            "✎", "↺", "◆", "+", "◉", "✕", "⌂", "⎘", "✦", "⊟", "⚠", "▤", "◌", "⊡", "⌨", "▾", "↗", "⇄", "↻", "⊕", "⊞", "⤢", "⊗", "·",
+        ] {
+            assert_eq!(symbol.width(), 1, "{symbol} must be one cell");
+        }
+    }
+
     use ratatui::backend::{Backend, CrosstermBackend};
 
     struct TermSize {

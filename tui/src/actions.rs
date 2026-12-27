@@ -69,7 +69,7 @@ impl App {
 
     fn window_menu(&self, session: &str, window: &str, pane: Option<&str>) -> Vec<MenuItem> {
         let Some(w) = self.window(window) else { return vec![MenuItem::disabled("This window is gone")] };
-        let mut tags = MenuItem::submenu("Tags", self.tags_menu(window, &w.tags));
+        let mut tags = MenuItem::submenu("Tags", self.tags_menu(window, &w.tags)).with_glyph("◆");
         tags.dots = w
             .tags
             .iter()
@@ -178,23 +178,23 @@ impl App {
         let agent_first = !agent_rows.is_empty() && !self.split_makes_shell(&pane);
         let (mut first, second) = if agent_first { (agent_rows, shell_rows) } else { (shell_rows, agent_rows) };
         for (item, key) in first.iter_mut().zip(["Ctrl-] %", "Ctrl-] \""]) {
-            item.hint.get_or_insert_with(|| key.into());
+            item.keys.get_or_insert_with(|| key.into());
         }
         let mut sub = first;
         if !second.is_empty() {
             sub.push(MenuItem::separator());
             sub.extend(second);
         }
-        let mut items = vec![MenuItem::submenu("Split", sub)];
+        let mut items = vec![MenuItem::submenu("Split", sub).with_glyph("⊞")];
         if self.pane_count(window) > 1 {
             let mut zoom = MenuItem::action(
                 if self.window_zoomed(window) { "Restore Panes" } else { "Zoom Pane" },
                 Action::Zoom { pane: pane.clone() },
             );
-            zoom.hint = Some("Ctrl-] z".into());
+            zoom.keys = Some("Ctrl-] z".into());
             items.push(zoom);
             let mut close = MenuItem::action("Close Pane…", Action::ClosePane { pane });
-            close.hint = Some("Ctrl-] X".into());
+            close.keys = Some("Ctrl-] X".into());
             items.push(close);
         }
         items
@@ -255,16 +255,17 @@ impl App {
                         &tag.name,
                         vec![
                             MenuItem::action("Rename…", Action::RenameTag { tag: tag.id.clone() }),
-                            MenuItem::submenu("Color", colors),
+                            MenuItem::submenu("Color", colors).with_glyph("◉"),
                             MenuItem::separator(),
                             MenuItem::action("Delete Tag…", Action::DeleteTag { tag: tag.id.clone() }),
                         ],
                     );
+                    row = row.with_glyph("◆");
                     row.swatch = Some(host::tag_color(&tag.color));
                     row
                 })
                 .collect();
-            items.push(MenuItem::submenu("Edit Tags", edit));
+            items.push(MenuItem::submenu("Edit Tags", edit).with_glyph("◆"));
         }
         items
     }
@@ -294,6 +295,7 @@ impl App {
                         MenuItem::action("Remove…", Action::RemoveProject { project: p.id.clone() }),
                     ],
                 );
+                    row = row.with_glyph("▤");
                 // The row itself opens the project, as in the Mac app.
                 if p.exists {
                     row.action = Some(open);
@@ -308,7 +310,7 @@ impl App {
             projects.push(MenuItem::disabled("No Saved Projects"));
             projects.push(MenuItem::disabled("Save one from a window's menu, or New Project… on the rail"));
         }
-        MenuItem::submenu("Open Project", projects)
+        MenuItem::submenu("Open Project", projects).with_glyph("▤")
     }
 
     fn rail_menu(&self) -> Vec<MenuItem> {
@@ -334,7 +336,7 @@ impl App {
             hidden.hint = Some(self.h.hidden.len().to_string());
         }
         items.push(hidden);
-        items.push(MenuItem::submenu("Tools", self.tools_menu()));
+        items.push(MenuItem::submenu("Tools", self.tools_menu()).with_glyph("⊡"));
         items.push(MenuItem::separator());
         items.push(MenuItem::action("Add Host…", Action::AddHost));
         items.push(MenuItem::action("Keyboard Commands…", Action::ShowKeys));
@@ -871,7 +873,7 @@ impl App {
             })
             .collect();
         if !orphans.is_empty() {
-            items.push(MenuItem::submenu("Reopen From Before the Restart", orphans));
+            items.push(MenuItem::submenu("Reopen From Before the Restart", orphans).with_glyph("⊕"));
         }
         items
     }

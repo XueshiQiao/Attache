@@ -163,6 +163,51 @@ pub enum Action {
     ClosePane { pane: String },
 }
 
+impl Action {
+    /// The symbol a menu row shows before its label. Every row of every menu
+    /// has one, so the labels line up and a row can be recognised at a
+    /// glance. Every symbol is one cell wide (`overlay::tests`), because a
+    /// wider one would push its label out of line with the rest.
+    pub fn symbol(&self) -> &'static str {
+        match self {
+            Action::RenameWindow { .. } | Action::RenameSession { .. } | Action::RenameTag { .. } => "✎",
+            Action::RenameHost { .. } | Action::EditProject { .. } => "✎",
+            Action::RestoreTitle { .. } => "↺",
+            Action::ToggleTag { .. } => "◆",
+            Action::NewTag { .. } | Action::NewWindow { .. } | Action::NewProject | Action::NewSession => "+",
+            Action::AddTool | Action::AddHost => "+",
+            Action::TagColor { .. } => "◉",
+            Action::DeleteTag { .. } | Action::RemoveProject { .. } => "✕",
+            Action::OpenPath { .. } => "⌂",
+            Action::CopyPath { .. } | Action::CopySelection { .. } | Action::CopyText { .. } => "⎘",
+            Action::SaveProject { .. } => "✦",
+            Action::Hide { .. } => "⊟",
+            Action::Kill { .. } => "⚠",
+            Action::OpenProject { .. } => "▤",
+            Action::ShowHidden => "◌",
+            Action::ShowTool(_) => "⊡",
+            Action::ShowKeys => "⌨",
+            Action::FoldHost { .. } => "▾",
+            Action::PassRightClick { .. } => "↗",
+            Action::ToggleChat { .. } => "⇄",
+            Action::ResumeCard { .. } | Action::ResumeAll => "↻",
+            Action::Reopen { .. } => "⊕",
+            Action::Split { .. } => "⊞",
+            Action::Zoom { .. } => "⤢",
+            Action::ClosePane { .. } => "⊗",
+        }
+    }
+
+    /// Ends or removes something, so its row is drawn in red. Each such
+    /// action asks first; the red is a warning on top of that, not a guard.
+    pub fn destructive(&self) -> bool {
+        matches!(
+            self,
+            Action::DeleteTag { .. } | Action::RemoveProject { .. } | Action::Kill { .. } | Action::ClosePane { .. }
+        )
+    }
+}
+
 /// What a dialog's confirm button does.
 #[derive(Clone, Debug)]
 pub enum Purpose {
