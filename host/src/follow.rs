@@ -436,9 +436,14 @@ fn claude_status(said: &Said, transcript: &Path) -> Value {
     }
     json!({
         "source": "claude",
-        "model": snap("/model/display_name").or_else(|| model_id.as_deref().map(|m| json!(display_model(m)))),
+        "model": said.switched_model.clone().map(Value::from).or_else(|| snap("/model/display_name")).or_else(|| model_id.as_deref().map(|m| json!(display_model(m)))),
         "model_id": model_id,
-        "effort": said.effort.clone().map(Value::from).or_else(|| snap("/effort/level")),
+        // Switched without a word of the effort: the last reply's was the
+        // other model's.
+        "effort": said.switched_effort.clone()
+            .or_else(|| said.effort.clone().filter(|_| said.switched_model.is_none()))
+            .map(Value::from)
+            .or_else(|| snap("/effort/level")),
         "context_tokens": tokens,
         "context_window": window,
         "context_percent": percent,
@@ -456,14 +461,24 @@ fn claude_status(said: &Said, transcript: &Path) -> Value {
     })
 }
 
-/// agy writes no model into its transcript; its settings have it, with the
-/// effort in brackets (`Gemini 4 Argon (Medium)`).
+/// This conversation's model, from its last step (`gemini-4-neon-high`).
+/// agy's settings, which are one for every agy on the host and were all this
+/// read until 0.5.1, stand in for a conversation that names none yet, with
+/// the effort in brackets (`Gemini 4 Argon (Medium)`).
 fn agy_status(said: &Said) -> Value {
-    let model = agy_model();
-    let effort = model.as_deref().and_then(|m| {
-        let open = m.rfind('(')?;
-        m[open + 1..].strip_suffix(')').map(str::to_lowercase)
-    });
+    let (model, effort) = match said.model.as_deref() {
+        Some(slug) => (Some(crate::model::agy_label(slug)), crate::model::agy_level(slug).1.map(str::to_owned)),
+        None => {
+            let model = agy_model();
+            let effort = model.as_deref().and_then(|m| {
+                let open = m.rfind('(')?;
+                let level = m[open + 1..].strip_suffix(')')?.to_lowercase();
+                // `Orchestrator (Neon)` has none there.
+                crate::model::LEVELS.contains(&level.as_str()).then_some(level)
+            });
+            (model, effort)
+        }
+    };
     json!({
         "source": "agy",
         "model": model,

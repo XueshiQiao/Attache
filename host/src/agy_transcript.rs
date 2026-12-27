@@ -51,6 +51,13 @@ pub struct AgyTranscript {
     /// The running turn. agy writes no time a request went out, so it has
     /// no model time and no rate.
     turn: Turn,
+    /// The model of the last step that named one, as agy's slug.
+    last_model: Option<String>,
+    /// Every model that answered in the running (or last) turn: more than
+    /// one is Orchestrator mode, a planner and an executor sharing the turn
+    /// (docs/agy-orchestrator-models.md), since a person cannot switch
+    /// inside one.
+    turn_models: std::collections::HashSet<String>,
     /// Each model's last request, which its next is judged against
     /// (`chat::judge_cache`): Orchestrator mode alternates two models, each
     /// with a cache of its own.
@@ -71,6 +78,7 @@ impl AgyTranscript {
         self.spoke = false;
         self.last_at = None;
         self.people = self.people_before;
+        self.turn_models.clear();
         self.turn = Turn::default();
         self.before.clear();
         self.files.clear();
@@ -155,6 +163,10 @@ impl AgyTranscript {
                 // Which model answered: since about 2026-11-26 every step
                 // says; older transcripts say nothing, and count as one.
                 let model = str_of(step, "model").unwrap_or("");
+                if !model.is_empty() {
+                    self.last_model = Some(model.to_owned());
+                    self.turn_models.insert(model.to_owned());
+                }
                 if !content.trim().is_empty() && !model.is_empty() {
                     self.turn.reply_model = Some(model.to_owned());
                 }
@@ -306,10 +318,12 @@ impl Transcript for AgyTranscript {
     }
 
     fn said(&self) -> Said {
-        // agy writes no model into this file; its settings supply that.
+        // The model of the last step that named one. An older transcript
+        // names none, and agy's settings supply that.
         let mut turn = self.turn.clone();
         turn.files = self.files.len() as u64;
         Said {
+            model: if self.turn_models.len() > 1 { Some(crate::model::AGY_BOTH.into()) } else { self.last_model.clone() },
             context_tokens: self.context_tokens,
             last_at: self.last_at,
             turn: (turn.requests > 0).then_some(turn),

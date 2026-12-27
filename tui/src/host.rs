@@ -44,6 +44,10 @@ pub enum Request {
     Rename,
     /// `input` into a chat page's pane; `pending` is the message it typed.
     Input { pane: String, pending: Option<u64> },
+    /// `models`: what this pane's agent offers.
+    Models { pane: String },
+    /// `model`: a switch to this one.
+    Model { pane: String, model: String, level: Option<String> },
     Reveal(Vec<String>),
     Seen,
     /// A page of the repository's pull requests or issues; `append` when it

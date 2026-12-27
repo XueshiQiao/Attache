@@ -329,6 +329,14 @@ fn agy_status_comes_from_its_settings_and_its_transcript() {
         ),
         (Some("Gemini 4 Argon (Medium)"), Some("medium"), Some(1000))
     );
+    // A step that names its model is this conversation's own word, and the
+    // settings are every agy's.
+    append(
+        &path,
+        &[json!({ "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "ok", "model": "gemini-4-neon-high", "input_tokens": 100, "cache_read_tokens": 900 }).to_string()],
+    );
+    let s = f.next_of("status");
+    assert_eq!((s["model"].as_str(), s["effort"].as_str()), (Some("Gemini 4 Neon (High)"), Some("high")));
 }
 
 #[test]

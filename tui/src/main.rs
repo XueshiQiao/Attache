@@ -92,6 +92,8 @@ pub enum AppEvent {
     OuterColour(u8, alacritty_terminal::vte::ansi::Rgb),
     /// A second has passed while a turn's clock is on screen.
     Tick,
+    /// The next step of something moving on the chat page.
+    Moving,
     /// Time to redraw the rail's ages ("2m" → "3m").
     RailTick,
     /// Work that could wait, done on a thread (`App::off_main`), and what
@@ -1213,6 +1215,17 @@ impl App {
                     let _ = events.send(AppEvent::Tick);
                 });
             }
+            // The model card's bars glide, and pulse while a switch is under
+            // way: the same sleeping thread, 25 wakes a second, and only
+            // while a frame has something mid-movement.
+            if self.chat.moving && !self.chat.moving_armed {
+                self.chat.moving_armed = true;
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    let _ = events.send(AppEvent::Moving);
+                });
+            }
             // The rail's ages count minutes: one wake every half minute while
             // any is shown, by the same kind of sleeping thread — no process.
             if self.rail_shows_ages() && !self.rail_tick_armed {
@@ -1268,6 +1281,7 @@ impl App {
             AppEvent::HostReady(name, result) => self.host_ready(&name, result),
             AppEvent::Usage(line) => self.usage.apply(&line),
             AppEvent::Tick => self.chat.tick_armed = false,
+            AppEvent::Moving => self.chat.moving_armed = false,
             AppEvent::RailTick => self.rail_tick_armed = false,
             AppEvent::Then(then) => then(self),
             AppEvent::AiUsage(event) => {
@@ -2038,6 +2052,22 @@ impl App {
                     self.run_action(Action::Hide { session, window });
                 }
             }
+            KeyCode::Char('e') => {
+                let shown = match self.tiles() {
+                    Some(tiles) => {
+                        let active = self.current_window().map(|w| w.pane.clone());
+                        tiles.into_iter().find(|t| t.chat && Some(&t.pane) == active.as_ref()).map(|t| t.pane)
+                    }
+                    None => self.chat_pane(),
+                };
+                match shown {
+                    Some(pane) => {
+                        self.focus = Focus::Tmux;
+                        self.tune(&pane, chat::tuner::Tune::Open);
+                    }
+                    None => self.status = Some(("The model is switched on an agent's chat page (Ctrl-] t)".into(), true)),
+                }
+            }
             KeyCode::Char('x') => {
                 if let Some((_, window)) = current {
                     self.run_action(Action::Kill { window });
@@ -2292,6 +2322,7 @@ impl App {
         self.chat.hits.clear();
         // Set again by the chat page if this frame draws a running clock.
         self.chat.tick = false;
+        self.chat.moving = false;
         self.draw_frame(screen);
         let hidden = self.pictures_hidden();
         // iTerm2: a tooltip drawn over a picture replaced those cells; once

@@ -453,6 +453,26 @@ case. Run after touching `chat/composer.rs` or the draft's clicks in
 (cd tui && cargo build --release) && Tools/TuiComposerCheck/run.sh
 ```
 
+**Switching the model has two.** `Tools/TuiModelCheck/run.sh` runs the TUI
+against a `-L` server with a scratch HOME and a stand-in Claude that draws
+the `/model` picker as captured from 2.1.358, and logs every key it gets. It
+holds that the card opens from the status line, `Ctrl-] e` and a bare
+`/model`, waits for the agent's word, asks about a cached conversation and
+leaves the agent at its prompt on Esc, reaches a model under "More models",
+and that no key saved a default or put an Esc on the idle prompt.
+`Tools/ModelSwitchCheck/run.sh` does the switch itself against the real
+Claude and agy (one short Haiku message), with both settings files copied
+first and put back. **Never probe either agent's `/model` without that
+copy**: typed with a name, or ended with Enter, it changes the owner's
+default, which happened on 2026-12-27. Run the first after touching
+`tui/src/chat/tuner.rs`, both after `host/src/model.rs`, the second also when
+a new Claude Code or agy changes its picker:
+
+```sh
+(cd host && cargo build --release) && (cd tui && cargo build --release) && Tools/TuiModelCheck/run.sh
+(cd host && cargo build) && Tools/ModelSwitchCheck/run.sh
+```
+
 **The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
 runs the TUI in a shell that stays when it has gone, as a terminal tab
 does, against a `-L` server with a scratch HOME, and sends it SIGTERM and

@@ -37,6 +37,8 @@ pub enum Target {
     Submit,
     PanelKey(&'static str),
     Send,
+    /// The model and effort card, and what opens it.
+    Tune(super::tuner::Tune),
 }
 
 #[derive(Clone, Debug)]

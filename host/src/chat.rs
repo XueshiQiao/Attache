@@ -150,6 +150,11 @@ impl Item {
 pub struct Said {
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The model and effort the agent said it was switched to since its last
+    /// reply, in its own words (`Sonnet 5.6`, `high`): what the next request
+    /// runs on, where `model` is what the last one did.
+    pub switched_model: Option<String>,
+    pub switched_effort: Option<String>,
     /// What the latest request put in the window.
     pub context_tokens: Option<u64>,
     pub version: Option<String>,

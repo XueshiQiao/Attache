@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Sonnet 5.6 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/Code/Attache
+
+
+❯ /model                                                                                                      
+  ⎿  Kept model as Haiku 5.5
+
+❯ /model                                                                                                      
+  ⎿  Set model to Haiku 5.5 for this session only with low effort
+
+❯ /model                                                                                                      
+  ⎿  Set model to Sonnet 5.6 for this session only with medium effort
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended)  Opus 5.6 · For complex work and everyday tasks
+    2.  Opus 5.6               For complex work and everyday tasks
+    3.  Fable 5.2              For your toughest challenges
+    4.  Sonnet 5.6 ✔           Most efficient for simpler tasks
+    5.  Haiku 5.5              Fastest for quick answers
+  ❯ ▾   More models
+    6.  Opus 5.5               For complex work and everyday tasks                                            
+    7.  Sonnet 5.5             Most efficient for simpler tasks
+    8.  Fable 5.1              For your toughest challenges                
+    9.  Haiku 4.5              Fastest for quick answers
+    10. Sonnet 5               Most efficient for simpler tasks                    
+    11. Opus 5                 For complex work and everyday tasks                    
+    12. Fable 5                For your toughest challenges                 
+    13. Opus 4.8               For complex work and everyday tasks                                        
+    14. Opus 4.7               For complex work and everyday tasks                                          
+    15. Opus 4.6               For complex work and everyday tasks                                            
+
+
+
+  ↑/↓ to navigate · enter to collapse · esc to cancel                         

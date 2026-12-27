@@ -17,6 +17,7 @@ pub mod images;
 pub mod markdown;
 pub mod rows;
 pub mod text;
+pub mod tuner;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -147,6 +148,10 @@ pub struct Page {
     /// The last press in the draft: when, at which character, and how many
     /// in a row (a double click takes the word, a triple the line).
     pub composer_press: Option<(std::time::Instant, usize, u8)>,
+    /// The card that switches the model and effort, while it is open; and
+    /// the last switch the agent confirmed, until its status says so itself.
+    pub tuner: Option<tuner::Tuner>,
+    pub picked: Option<tuner::Picked>,
 }
 
 impl Page {
@@ -195,6 +200,8 @@ impl Page {
             composer_area: None,
             composer_selecting: false,
             composer_press: None,
+            tuner: None,
+            picked: None,
         }
     }
 
@@ -225,6 +232,11 @@ impl Page {
         self.activity().is_some() && self.agent.as_ref().is_some_and(|a| a.kind == "claude")
     }
     pub fn panel(&self) -> Option<&Vec<String>> {
+        // A switch goes through Claude's own picker, which is on its screen
+        // for that moment: attache-host's to answer, nothing for the person.
+        if self.tuner.as_ref().is_some_and(|t| t.switching()) {
+            return None;
+        }
         match self.phase() {
             Some(Phase::NeedsYou | Phase::Working) | None => None,
             _ => self.screen.panel.as_ref(),
@@ -314,6 +326,10 @@ pub struct Chat {
     /// second; and whether a one-second wake is already on its way.
     pub tick: bool,
     pub tick_armed: bool,
+    /// The last frame drew something mid-movement (the model card's bars),
+    /// and whether the wake for the next step is on its way.
+    pub moving: bool,
+    pub moving_armed: bool,
 }
 
 /// Pages kept following their conversation while not in front: switching
@@ -728,6 +744,7 @@ impl App {
             page.earlier = false;
             page.loading_earlier = false;
             page.status = None;
+            page.picked = None;
             page.transcript = Transcript::Loading;
             page.open.clear();
             page.scroll = 0;
@@ -795,7 +812,13 @@ impl App {
                 page.loading_earlier = false;
                 page.publish();
             }
-            Some("status") => page.status = Some(Status::parse(&o)),
+            Some("status") => {
+                let status = Status::parse(&o);
+                if page.picked.as_ref().is_some_and(|p| p.was != (status.model.clone(), status.effort.clone())) {
+                    page.picked = None;
+                }
+                page.status = Some(status);
+            }
             Some("plan") => {
                 page.plan = o
                     .get("steps")
@@ -840,6 +863,12 @@ impl App {
         let words = page.composer.text.replace("\r\n", "\n").trim().to_string();
         if words.is_empty() {
             return;
+        }
+        // Bare, these two open the agent's own picker in its terminal; here
+        // they open this page's.
+        if matches!(words.as_str(), "/model" | "/effort") && page.agent.as_ref().is_some_and(|a| a.kind == "claude" || a.kind == "agy") {
+            page.composer.clear();
+            return self.open_tuner(pane);
         }
         if page.phase() == Some(Phase::NeedsYou) {
             page.notice = Some("Answer the question first".into());

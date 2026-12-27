@@ -892,6 +892,8 @@ impl App {
     pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
         let request = match request {
             Request::Input { pane, pending } => return self.on_input_result(pane, pending, result),
+            Request::Models { pane } => return self.on_models(&pane, result),
+            Request::Model { pane, model, level } => return self.on_model_set(&pane, model, level, result),
             Request::Reveal(_) => return self.on_reveal(result),
             Request::Seen => return,
             Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
@@ -1054,6 +1056,8 @@ impl App {
                 }
             },
             Request::Input { .. }
+            | Request::Models { .. }
+            | Request::Model { .. }
             | Request::Reveal(_)
             | Request::Seen
             | Request::GitHubList { .. }

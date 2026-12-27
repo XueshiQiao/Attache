@@ -242,16 +242,23 @@ pub fn suggestion(styled: &[String]) -> Option<String> {
     Some(text.to_string())
 }
 
-/// A styled row as characters, each with whether it is drawn faint. Only
-/// SGR is understood; colours' own parameters (`38;5;n`, `38;2;r;g;b`) are
-/// skipped so their numbers are not read as attributes.
+/// A styled row as characters, each with whether it is drawn faint.
 fn faint_chars(row: &str) -> Vec<(char, bool)> {
+    styled_chars(row).into_iter().map(|(c, faint, _)| (c, faint)).collect()
+}
+
+/// A styled row as characters, each with whether it is drawn faint and
+/// whether in a colour of its own. Only SGR is understood; colours' own
+/// parameters (`38;5;n`, `38;2;r;g;b`) are skipped so their numbers are not
+/// read as attributes.
+fn styled_chars(row: &str) -> Vec<(char, bool, bool)> {
     let mut out = Vec::new();
     let mut faint = false;
+    let mut coloured = false;
     let mut chars = row.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\x1b' {
-            out.push((c, faint));
+            out.push((c, faint, coloured));
             continue;
         }
         if chars.peek() != Some(&'[') {
@@ -275,9 +282,14 @@ fn faint_chars(row: &str) -> Vec<(char, bool)> {
         let mut i = 0;
         while i < ps.len() {
             match ps[i] {
-                "" | "0" | "22" => faint = false,
+                "" | "0" => (faint, coloured) = (false, false),
+                "22" => faint = false,
                 "2" => faint = true,
+                "39" => coloured = false,
+                "30" | "31" | "32" | "33" | "34" | "35" | "36" | "37" | "90" | "91" | "92" | "93" | "94" | "95" | "96"
+                | "97" => coloured = true,
                 "38" | "48" | "58" => {
+                    coloured |= ps[i] == "38";
                     i += match ps.get(i + 1) {
                         Some(&"5") => 2,
                         Some(&"2") => 4,
@@ -1157,6 +1169,193 @@ fn risk_of(label: &str, command_risk: Option<&'static str>) -> Option<&'static s
     command_risk
 }
 
+// ---------------------------------------------------------------- /model
+
+/// Claude's `/model` picker, as captured from Claude Code 2.1.358
+/// (2026-12-27; `tests/fixtures/model-*.txt`).
+#[derive(Debug, PartialEq)]
+pub struct Picker {
+    pub rows: Vec<PickerRow>,
+    /// The level on the `● High effort ←/→ to adjust` line, lower case; none
+    /// for a model without one.
+    pub effort: Option<String>,
+    /// The footer names `s` as the key for this session only.
+    pub session_key: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PickerRow {
+    pub label: String,
+    pub cursor: bool,
+    /// "More models", shut (`▸`) or open (`▾`).
+    pub folded: Option<bool>,
+}
+
+impl Picker {
+    pub fn cursor_label(&self) -> Option<&str> {
+        self.rows.iter().find(|r| r.cursor).map(|r| r.label.as_str())
+    }
+}
+
+fn is_overlay_rule(line: &str) -> bool {
+    line.trim().chars().take_while(|&c| c == '▔').count() >= 20
+}
+
+/// What is under the last `▔▔▔` rule when its first line is `title`: the
+/// place Claude draws the picker and its question in. An agent's own output
+/// can hold every word of either, but not under that rule at the bottom of
+/// a screen with no input box.
+fn overlay<'a>(lines: &'a [&'a str], title: &str) -> Option<&'a [&'a str]> {
+    if input_box(lines).is_some() {
+        return None;
+    }
+    let rule = lines.iter().rposition(|l| is_overlay_rule(l))?;
+    let body = &lines[rule + 1..];
+    (body.iter().find(|l| !l.trim().is_empty())?.trim() == title).then_some(body)
+}
+
+pub fn picker(rows: &[String]) -> Option<Picker> {
+    let lines = trimmed(rows);
+    let body = overlay(&lines, "Select model")?;
+    let footer = body.last()?.trim();
+    if !footer.contains("esc to cancel") {
+        return None;
+    }
+    let mut out = Picker { rows: Vec::new(), effort: None, session_key: footer.contains("s to use this session only") };
+    for line in &body[..body.len() - 1] {
+        let text = line.trim();
+        let (cursor, text) = match text.strip_prefix('❯') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, text),
+        };
+        if let Some(rest) = text.strip_prefix(['▸', '▾']).map(str::trim) {
+            if rest == "More models" {
+                out.rows.push(PickerRow { label: rest.into(), cursor, folded: Some(text.starts_with('▸')) });
+            }
+            continue;
+        }
+        if let Some((n, rest)) = text.split_once(". ") {
+            if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+                // The name, a tick on the current one, then two spaces or
+                // more and what the model is for.
+                let name = rest.trim_start().split("  ").next().unwrap_or("");
+                let label = name.trim().trim_end_matches('✔').trim().to_owned();
+                out.rows.push(PickerRow { label, cursor, folded: None });
+                continue;
+            }
+        }
+        if let Some((level, _)) = text.strip_prefix(['○', '◐', '●', '◉', '◈']).and_then(|r| r.trim().split_once(" effort")) {
+            out.effort = Some(level.to_lowercase());
+        }
+    }
+    (out.rows.iter().filter(|r| r.cursor).count() == 1).then_some(out)
+}
+
+/// "Switch model?", which Claude asks while the conversation is still in
+/// the current model's cache: its words, and the row under the cursor.
+fn switch_dialog(rows: &[String]) -> Option<(String, String)> {
+    let lines = trimmed(rows);
+    let body = overlay(&lines, "Switch model?")?;
+    if !body.last()?.trim().starts_with("enter to confirm") {
+        return None;
+    }
+    let text: Vec<&str> = body.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).skip(1).collect();
+    let choices = text.iter().position(|l| l.trim_start_matches('❯').trim_start().starts_with("1. "))?;
+    let cursor = text[choices..].iter().find_map(|l| l.strip_prefix('❯'))?.trim();
+    // Its first line is a sentence without its full stop.
+    let (first, rest) = text[..choices].split_first()?;
+    Some((format!("{first}. {}", rest.join(" ")).trim().to_owned(), cursor.to_owned()))
+}
+
+/// The question when it is about switching to `label` and its cursor is on
+/// yes, so that an Enter means that and nothing else.
+pub fn switch_question(rows: &[String], label: &str) -> Option<String> {
+    let (words, cursor) = switch_dialog(rows)?;
+    (cursor == format!("1. Yes, switch to {label}")).then_some(words)
+}
+
+pub fn any_switch_question(rows: &[String]) -> Option<String> {
+    switch_dialog(rows).map(|(words, _)| words)
+}
+
+/// What each `/model` on the screen was answered with, oldest first:
+/// `❯ /model` (`>` in agy) and the `⎿` under it, wrapped lines joined.
+fn model_answers(lines: &[&str], prompt: char) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim().strip_prefix(prompt).map(str::trim) != Some("/model") {
+            continue;
+        }
+        let Some(first) = lines.get(i + 1).and_then(|l| l.trim().strip_prefix('⎿')) else { continue };
+        let mut said = first.trim().to_owned();
+        for more in lines[i + 2..].iter().take_while(|l| l.starts_with("     ") && !l.trim().is_empty()) {
+            said = format!("{said} {}", more.trim());
+        }
+        out.push(said);
+    }
+    out
+}
+
+pub fn claude_model_answers(rows: &[String]) -> Vec<String> {
+    model_answers(&trimmed(rows), '❯')
+}
+
+pub fn agy_model_answers(rows: &[String]) -> Vec<String> {
+    model_answers(&trimmed(rows), '>')
+}
+
+/// agy's input box: a row that starts with `>` between two rules.
+fn agy_box(lines: &[&str]) -> Option<(usize, usize)> {
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_box_rule(lines[i])).collect();
+    rules.windows(2).rev().map(|p| (p[0], p[1])).find(|(top, _)| lines.get(top + 1).is_some_and(|l| l.starts_with('>')))
+}
+
+/// The one row in a box, without its prompt; none for no box or a draft of
+/// several rows.
+fn box_text(lines: &[&str], (top, bottom): (usize, usize), prompt: char) -> Option<String> {
+    (bottom == top + 2).then(|| lines[top + 1].trim_start().strip_prefix(prompt)).flatten().map(|t| t.trim().to_owned())
+}
+
+pub fn claude_box_text(rows: &[String]) -> Option<String> {
+    let lines = trimmed(rows);
+    box_text(&lines, input_box(&lines)?, '❯')
+}
+
+pub fn agy_box_text(rows: &[String]) -> Option<String> {
+    let lines = trimmed(rows);
+    box_text(&lines, agy_box(&lines)?, '>')
+}
+
+/// Whether nothing of the person's is in Claude's box, from a styled
+/// capture: what Claude puts there itself is faint.
+pub fn claude_box_is_empty(styled: &[String]) -> bool {
+    box_is_empty(styled, '❯', input_box, |faint, _| faint).unwrap_or(false)
+}
+
+/// The same for agy, whose own words in the box have a colour; none when
+/// there is no box. A `/command` typed there could have one too, so what
+/// `model` types is read back before its Enter.
+pub fn agy_box_is_empty(styled: &[String]) -> Option<bool> {
+    box_is_empty(styled, '>', agy_box, |faint, coloured| faint || coloured)
+}
+
+fn box_is_empty(
+    styled: &[String],
+    prompt: char,
+    find: impl Fn(&[&str]) -> Option<(usize, usize)>,
+    theirs: impl Fn(bool, bool) -> bool,
+) -> Option<bool> {
+    let rows: Vec<Vec<(char, bool, bool)>> = styled.iter().map(|r| styled_chars(r)).collect();
+    let plain: Vec<String> = rows.iter().map(|r| r.iter().map(|(c, ..)| *c).collect()).collect();
+    let lines = trimmed(&plain);
+    let (top, bottom) = find(&lines)?;
+    let mut inside = rows[top + 1..bottom].iter().flatten().filter(|(c, ..)| !c.is_whitespace());
+    if inside.next().is_none_or(|(c, ..)| *c != prompt) {
+        return Some(false);
+    }
+    Some(inside.all(|(_, faint, coloured)| theirs(*faint, *coloured)))
+}
+
 /// FNV-1a, 64 bits, as hex: short enough for a command line, and only ever
 /// compared with itself.
 fn fnv(s: &str) -> String {
@@ -1193,6 +1392,86 @@ mod tests {
     /// A styled box as tmux's `capture-pane -e` gives it, `row` inside.
     fn styled_box(row: &str) -> Vec<String> {
         rows(&format!("● Done.\n\n\x1b[38;5;244m{RULE}\x1b[39m\n{row}\n\x1b[38;5;244m{RULE}\x1b[39m\n  ? for shortcuts\n"))
+    }
+
+    const PICKER: &str = include_str!("../tests/fixtures/model-picker.txt");
+    const PICKER_OPEN: &str = include_str!("../tests/fixtures/model-picker-open.txt");
+    const PICKER_SHORT: &str = include_str!("../tests/fixtures/model-picker-short.txt");
+    const SWITCH: &str = include_str!("../tests/fixtures/model-switch.txt");
+    const SWITCH_NARROW: &str = include_str!("../tests/fixtures/model-switch-narrow.txt");
+    const MODEL_SET: &str = include_str!("../tests/fixtures/model-set.txt");
+    const AGY_MODEL: &str = include_str!("../tests/fixtures/model-agy.txt");
+
+    #[test]
+    fn a_real_picker_is_read() {
+        let p = picker(&rows(PICKER)).unwrap();
+        let labels: Vec<&str> = p.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Default (recommended)", "Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5", "More models"]);
+        assert_eq!(p.cursor_label(), Some("Haiku 5.5"));
+        assert_eq!(p.rows[5].folded, Some(true));
+        assert_eq!(p.effort.as_deref(), Some("medium"));
+        assert!(p.session_key);
+    }
+
+    #[test]
+    fn a_real_picker_opened_out_and_in_a_short_pane() {
+        let p = picker(&rows(PICKER_OPEN)).unwrap();
+        assert_eq!(p.rows.len(), 16);
+        assert_eq!((p.rows[5].folded, p.rows[5].cursor), (Some(false), true));
+        assert!(p.rows.iter().any(|r| r.label == "Opus 4.6"));
+        assert_eq!(p.effort, None);
+        // Descriptions wrap there; the rows below the edge are not drawn.
+        let p = picker(&rows(PICKER_SHORT)).unwrap();
+        assert_eq!(p.rows.len(), 6);
+        assert_eq!(p.cursor_label(), Some("More models"));
+    }
+
+    #[test]
+    fn the_question_names_the_model_it_is_about() {
+        for text in [SWITCH, SWITCH_NARROW] {
+            let words = switch_question(&rows(text), "Opus 5.6").unwrap();
+            assert_eq!(words, "Your next response will be slower and use more tokens. This conversation is cached for the current model. Switching to Opus 5.6 means the full history gets re-read.");
+            assert_eq!(switch_question(&rows(text), "Sonnet 5.6"), None);
+            assert!(picker(&rows(text)).is_none());
+            let no = text.replace("❯ 1. Yes", "  1. Yes").replace("  2. No", "❯ 2. No");
+            assert_eq!(switch_question(&rows(&no), "Opus 5.6"), None);
+            assert!(any_switch_question(&rows(&no)).is_some());
+        }
+    }
+
+    #[test]
+    fn a_picker_quoted_in_the_conversation_is_not_one() {
+        assert!(picker(&rows(&format!("{PICKER}\n{RULE}\n❯ \n{RULE}\n  ? for shortcuts\n"))).is_none());
+    }
+
+    #[test]
+    fn what_model_was_answered_with() {
+        let said = claude_model_answers(&rows(MODEL_SET));
+        assert_eq!(said.last().unwrap(), "Set model to Sonnet 5.6 for this session only with medium effort");
+        assert_eq!(said.len(), 3);
+        let said = agy_model_answers(&rows(AGY_MODEL));
+        assert_eq!(said[..2], ["Model set to Gemini Neon (Low)", "Model already set to Gemini Neon (Medium)"]);
+        assert!(said[2].starts_with("Invalid model \"no-such-model\"") && said[2].ends_with("claude-sonnet-5-5-high)"));
+    }
+
+    #[test]
+    fn a_box_with_the_persons_words_is_not_empty() {
+        for (row, empty) in [
+            ("\x1b[39m❯\u{a0}", true),
+            ("\x1b[39m❯\u{a0}\x1b[2mTry \"fix lint errors\"\x1b[0m", true),
+            ("\x1b[39m❯\u{a0}hello", false),
+            ("!\u{a0}", false),
+        ] {
+            assert_eq!(claude_box_is_empty(&styled_box(row)), empty, "{row}");
+        }
+        for (row, empty) in [
+            ("\x1b[94m>\x1b[39m", true),
+            ("\x1b[94m>\x1b[39m \x1b[90mAuto mode: edits\x1b[39m", true),
+            ("\x1b[94m>\x1b[39m draft words", false),
+        ] {
+            assert_eq!(agy_box_is_empty(&styled_box(row)), Some(empty), "{row}");
+        }
+        assert_eq!(agy_box_is_empty(&rows("no box")), None);
     }
 
     #[test]

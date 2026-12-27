@@ -120,6 +120,7 @@ one are gone the children go too, and the entry is that agent's again.
 | `r` / `h` / `x` | rename / hide / kill (asks) the current window |
 | `m` | the current window's menu, driven by the arrow keys |
 | `t` | the current window's chat page / its terminal; in a window split into panes, the active pane's alone |
+| `e` | the model and effort of the agent whose chat page is in front (below) |
 | `%` / `"` | split the pane in front: beside it / below it. Its agent again, as a new conversation (`attache-host split`), when its chat page is showing; the shell in its folder when its terminal is |
 | `z` | tmux's zoom: the pane in front alone, or every pane back |
 | `X` | close the pane in front (asks first; a window's last pane is closed by killing the window) |
@@ -130,6 +131,15 @@ one are gone the children go too, and the entry is that agent's again.
 | `b` | hide / show the rail (tmux gets the width) |
 | `q` | quit attache-tui; tmux and everything in it keep running |
 | `Ctrl-]` | a literal `Ctrl-]` to the pane |
+
+The model and effort are on the chat page's status line; a click there,
+`Ctrl-] e`, or a bare `/model` or `/effort` in the draft opens a card over
+the draft. ↑↓ picks the model, ←→ the effort, Enter switches, Esc closes; the
+mouse does all of it too. Claude is switched for that session only; agy saves
+a choice as its default, and the card says so. The card waits until the agent
+says it switched, and when Claude warns that the conversation is cached for
+the current model, its warning is shown there to agree to. An agent that is
+working, or has unsent text in its own input box, is not switched.
 
 The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
 the ones waiting on you in a band at the top (only when someone is), a

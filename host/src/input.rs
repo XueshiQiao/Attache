@@ -218,7 +218,7 @@ fn key_allowed(read: &Reading, key: &str, cond: &Condition) -> Result<(), &'stat
 /// A message goes only into Claude's own input box: not into a permission
 /// menu, where letters are answers, and not into a panel, where its Enter
 /// would choose whatever is selected.
-fn text_allowed(read: &Reading) -> Result<(), &'static str> {
+pub fn text_allowed(read: &Reading) -> Result<(), &'static str> {
     if read.approval.is_some() {
         return Err("question");
     }
@@ -294,7 +294,7 @@ fn choose(pane: &str, n: u32, fp: &str) -> Result<(), &'static str> {
     tmux::run(&["send-keys", "-t", pane, "Enter"]).map(|_| ()).ok_or("tmux")
 }
 
-fn leave_copy_mode(pane: &str) {
+pub fn leave_copy_mode(pane: &str) {
     let in_mode = tmux::lines(&["display-message", "-p", "-t", pane, "#{pane_in_mode}"]);
     if in_mode.first().map(String::as_str) == Some("1") {
         tmux::run(&["send-keys", "-X", "-t", pane, "cancel"]);

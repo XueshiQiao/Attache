@@ -18,6 +18,7 @@ mod guard;
 mod host;
 mod input;
 mod mermaid;
+mod model;
 mod paths;
 mod prices;
 mod screen;
@@ -79,6 +80,8 @@ fn dispatch(args: &[String]) -> i32 {
         "follow" => follow::run(rest),
         "input" => input::run(rest),
         "screen" => screen::run(rest),
+        "models" => model::run_list(rest),
+        "model" => model::run(rest),
         "statusline" => statusline::run(rest),
         "usage" => usage::run(rest),
         "projects" => projects::run_list(rest),
@@ -97,7 +100,7 @@ fn dispatch(args: &[String]) -> i32 {
         "uninstall" => setup::run_uninstall(),
         _ => {
             eprintln!(
-                "attache-host {}\n\nUsage:\n  attache-host version\n  attache-host send <file>...\n  attache-host agents [--pane %N]\n  attache-host seen <kind> <conversation>\n  attache-host rename <%pane> --name <base64>\n  attache-host follow <claude|agy> <transcript> [--before <offset>]\n  attache-host input <%pane> --text <base64> [--enter] | --key <name> --if <approval:<fingerprint>|panel|working>\n  attache-host screen <%pane>\n  attache-host usage [--watch]\n  attache-host projects\n  attache-host project save [--id <id>] --name <base64> --path <base64> --command <base64>\n  attache-host project remove <id>\n  attache-host project open <id> --session <$N>\n  attache-host project draft <@window>\n  attache-host project commands [--set <base64>]\n  attache-host split <%pane> [--down] [--shell]\n  attache-host restore [record | resume <card>]\n  attache-host icons [--data]\n  attache-host mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]\n  attache-host github prs|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]\n  attache-host github pr|issue <number> --path <base64>\n  attache-host prices [update]\n  attache-host guard <mask|restore|run|hook|test|rules|events|reveal|vault|status|install|uninstall|pause> ...\n  attache-host setup | uninstall\n  attache-host daemon [stop] | connect\n  attache-host sftp   (an SFTP server on stdin and stdout)\n  attache-host device list | logs|timings [--device ID] [-n N] [--follow] | call <kind> [--args JSON] [--device ID]\n  attache-host statusline claude   (run by Claude Code)",
+                "attache-host {}\n\nUsage:\n  attache-host version\n  attache-host send <file>...\n  attache-host agents [--pane %N]\n  attache-host seen <kind> <conversation>\n  attache-host rename <%pane> --name <base64>\n  attache-host follow <claude|agy> <transcript> [--before <offset>]\n  attache-host input <%pane> --text <base64> [--enter] | --key <name> --if <approval:<fingerprint>|panel|working>\n  attache-host screen <%pane>\n  attache-host models <claude|agy>\n  attache-host model <%pane> --set <base64 id> [--effort <level>] [--reread]\n  attache-host usage [--watch]\n  attache-host projects\n  attache-host project save [--id <id>] --name <base64> --path <base64> --command <base64>\n  attache-host project remove <id>\n  attache-host project open <id> --session <$N>\n  attache-host project draft <@window>\n  attache-host project commands [--set <base64>]\n  attache-host split <%pane> [--down] [--shell]\n  attache-host restore [record | resume <card>]\n  attache-host icons [--data]\n  attache-host mermaid --source <base64> [--dark] [--scale <1-4>] [--inline]\n  attache-host github prs|issues --path <base64> [--state <state>] [--limit N] [--after <cursor>]\n  attache-host github pr|issue <number> --path <base64>\n  attache-host prices [update]\n  attache-host guard <mask|restore|run|hook|test|rules|events|reveal|vault|status|install|uninstall|pause> ...\n  attache-host setup | uninstall\n  attache-host daemon [stop] | connect\n  attache-host sftp   (an SFTP server on stdin and stdout)\n  attache-host device list | logs|timings [--device ID] [-n N] [--follow] | call <kind> [--args JSON] [--device ID]\n  attache-host statusline claude   (run by Claude Code)",
                 env!("CARGO_PKG_VERSION")
             );
             if cmd == "help" || cmd == "--help" {

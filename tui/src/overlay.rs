@@ -786,6 +786,7 @@ pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
     ("x", "kill this window (asks)", KeyCode::Char('x')),
     ("m", "this window's menu", KeyCode::Char('m')),
     ("t", "chat / terminal of this window (or pane)", KeyCode::Char('t')),
+    ("e", "this agent's model and effort", KeyCode::Char('e')),
     ("%", "split right: the same agent on a chat page, else a shell", KeyCode::Char('%')),
     ("\"", "split down", KeyCode::Char('"')),
     ("z", "zoom this pane / all panes back", KeyCode::Char('z')),

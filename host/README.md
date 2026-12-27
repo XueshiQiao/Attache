@@ -20,6 +20,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `setup` / `uninstall` | clients | puts `statusline` into Claude Code's `statusLine` (keeping the old one, which it runs), or takes it out |
 | `agents [--pane %N]` | clients | every agent in tmux, one JSON object a line |
 | `agents --watch [--pane %N]` | clients | the same, pushed whenever it changes; with `--pane`, that pane's `screen` too |
+| `models <claude\|agy>` | clients | the models that agent offers and the effort levels each takes, from the agent itself (0.5.1) |
+| `model <%pane> --set <base64 id> [--effort <level>] [--reread]` | clients | switches the agent in a pane, and says what the agent answered (0.5.1) |
 | `screen <%pane>` | clients | what Claude has on screen that a client may act on: its input box, a permission menu, a panel, the working line |
 | `seen <kind> <conversation>` | clients | the person looked at it: Done becomes Idle |
 | `rename <%pane> --name <base64>` | clients | makes the name the pane's title, which the program in it can then no longer change; an empty name gives the title back |
@@ -310,6 +312,35 @@ Enter did not), `question_gone`, `question_changed`, `no_such_option`,
 `tmux`.
 
 Protocol 2 (attache-host 0.2.0) removed `--key` without `--if`.
+
+`models` prints one line, kept for six hours per version of the agent:
+
+```text
+{"kind","scope":"session"|"default","models":[{"id","label","about","efforts":[…],"older"}]}
+{"kind","models":null,"why":"not_installed"|"no_answer"}
+```
+
+`scope` is what a switch changes: `session` for Claude; `default` for agy,
+which saves every choice as the default of its new sessions and has no other
+way. `efforts` is in order, least first, and empty for a model without any.
+`older` is Claude's "More models".
+
+`model` prints `{"set":true,"said"}` once the agent itself has said it is on
+that model, else `{"set":false,"why","said"}` with nothing changed. Claude is
+switched through its picker and the picker's `s`, **never by typing `/model
+<name>`, which also changes the default of every new session**. While the
+conversation is in the current model's cache Claude asks first; then `why` is
+`reread`, `said` is its question, the picker is closed again, and the same
+command with `--reread` agrees to it. The other reasons: `working`, `draft`
+(text of the person's in the agent's own box), `question`, `panel`,
+`no_prompt`, `no_agent`, `not_supported`, `no_such_model`, `no_such_effort`,
+`no_session_key` (Claude Code before 2.1.257, or the key bound elsewhere),
+`no_picker`, `picker_changed`, `refused` (`said` has its words),
+`unconfirmed` (it may have switched), `enter_withheld`, `busy`, `tmux`.
+
+`follow`'s `status` has a switch at once: Claude writes it into its
+transcript. agy's `model` there is the conversation's own, from its last step;
+until 0.5.1 it was the setting all agy sessions share.
 
 `follow`:
 

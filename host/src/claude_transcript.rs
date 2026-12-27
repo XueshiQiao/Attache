@@ -348,6 +348,15 @@ impl ClaudeTranscript {
         // it; for /usage, /context or /model it is the whole answer.
         if let Some(out) = command_output(&body, uuid) {
             if let Item::Output { text, .. } = &out {
+                if let Some((model, effort)) = switched_to(text) {
+                    if model.is_some() {
+                        self.said.switched_model = model;
+                        self.said.switched_effort = None;
+                    }
+                    if effort.is_some() {
+                        self.said.switched_effort = effort;
+                    }
+                }
                 if !text.is_empty() && text != "(no content)" {
                     self.items.push(out);
                 }
@@ -424,6 +433,8 @@ impl ClaudeTranscript {
             str_of(message, "model").filter(|m| !m.is_empty() && !m.starts_with('<'))
         {
             self.said.model = Some(model.to_owned());
+            self.said.switched_model = None;
+            self.said.switched_effort = None;
             if let Some(effort) = str_of(root, "effort").filter(|e| !e.is_empty()) {
                 self.said.effort = Some(effort.to_owned());
             }
@@ -616,6 +627,26 @@ fn tool_step(key: String, name: &str, input: &Map<String, Value>) -> Item {
         error: false,
         diff,
     }
+}
+
+/// What `/model` and `/effort` print when they changed something, as Claude
+/// Code 2.1.358 writes it (2026-12-27): "Set model to `Haiku 5.5` for this
+/// session only with `low` effort", "Set effort level to medium (this
+/// session only): …". The model, and the effort, each when it is named.
+fn switched_to(text: &str) -> Option<(Option<String>, Option<String>)> {
+    let plain = text.replace('`', "");
+    if let Some(rest) = plain.strip_prefix("Set effort level to ") {
+        let level = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().filter(|l| !l.is_empty())?;
+        return Some((None, Some(level.to_lowercase())));
+    }
+    let rest = plain.strip_prefix("Set model to ")?.lines().next()?;
+    let model = [" for this session only", " and saved as", " with ", " (default)"]
+        .iter()
+        .filter_map(|end| rest.find(end))
+        .min()
+        .map_or(rest, |i| &rest[..i]);
+    let effort = rest.rsplit_once(" with ").and_then(|(_, e)| e.split_once(" effort")).map(|(l, _)| l.to_lowercase());
+    Some((Some(model.trim().to_owned()), effort))
 }
 
 fn command_output(body: &str, uuid: &str) -> Option<Item> {
@@ -1187,5 +1218,22 @@ mod tests {
             t.continued_in().as_deref(),
             Some("c94cb7d8-1e11-4a15-b95d-b432b56207bb")
         );
+    }
+
+    #[test]
+    fn a_switch_is_known_before_the_next_reply_and_gone_after_it() {
+        let reply = |id: &str| format!(r#"{{"type":"assistant","uuid":"{id}","effort":"high","timestamp":"2026-12-27T05:23:10.000Z","message":{{"model":"claude-opus-5-6","content":[]}}}}"#);
+        let said = |text: &str| serde_json::json!({ "type": "user", "uuid": "u", "message": { "role": "user", "content": format!("<local-command-stdout>{text}</local-command-stdout>") } }).to_string();
+        let mut t = ClaudeTranscript::new();
+        t.accept(&reply("a"));
+        t.accept(&said("Set model to `Haiku 5.5` for this session only with `low` effort"));
+        assert_eq!((t.said().switched_model.as_deref(), t.said().switched_effort.as_deref()), (Some("Haiku 5.5"), Some("low")));
+        t.accept(&said("Set effort level to max (this session only): Maximum capability"));
+        assert_eq!((t.said().switched_model.as_deref(), t.said().switched_effort.as_deref()), (Some("Haiku 5.5"), Some("max")));
+        t.accept(&said("Set model to `Opus 5.6 (default)` and saved as your default for new sessions"));
+        assert_eq!((t.said().switched_model.as_deref(), t.said().switched_effort.as_deref()), (Some("Opus 5.6"), None));
+        t.accept(&said("Kept model as `Opus 5.6 (default)`"));
+        t.accept(&reply("b"));
+        assert_eq!((t.said().switched_model, t.said().switched_effort), (None, None));
     }
 }

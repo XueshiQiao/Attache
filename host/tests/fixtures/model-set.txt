@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Sonnet 5.6 with medium effort · Claude Max
+ ▝▝   ▝▝   ~/Code/Attache
+
+
+❯ /model                                                                                                      
+  ⎿  Kept model as Haiku 5.5
+
+❯ /model                                                                                                      
+  ⎿  Set model to Haiku 5.5 for this session only with low effort
+
+❯ /model                                                                                                      
+  ⎿  Set model to Sonnet 5.6 for this session only with medium effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                          ◐ medium · /effort
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Sonnet 5.6
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent                            

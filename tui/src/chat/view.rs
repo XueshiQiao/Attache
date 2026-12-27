@@ -1080,13 +1080,14 @@ impl App {
         head.push(Run::new(dot, Style::new().fg(color)));
         head.push(Run::new(page.agent.as_ref().map(|a| a.label().to_string()).unwrap_or_else(|| "Agent".into()), bold(Style::new())));
         let mut facts = Vec::new();
+        let instant = std::time::Instant::now();
+        let (model, effort) = page.model_now();
+        if let Some(m) = &model {
+            head.push(Run::new("  ", dim));
+            head.extend(super::tuner::chip(m, effort.as_deref(), page.picked.as_ref().map(|p| p.at), paint, instant));
+        }
+        chat.moving |= page.animating(instant);
         if let Some(s) = &page.status {
-            if let Some(m) = s.model.clone().or_else(|| page.agent.as_ref().and_then(|a| a.model.clone())) {
-                facts.push(m);
-            }
-            if let Some(e) = &s.effort {
-                facts.push(e.clone());
-            }
             if let Some(c) = s.context_percent {
                 facts.push(format!("context {c}%"));
             }
@@ -1098,11 +1099,9 @@ impl App {
                 Some(false) => facts.push("cache cold".into()),
                 None => {}
             }
-        } else if let Some(m) = page.agent.as_ref().and_then(|a| a.model.clone()) {
-            facts.push(m);
         }
         if !facts.is_empty() {
-            head.push(Run::new(format!("  {}", facts.join(" · ")), dim));
+            head.push(Run::new(format!("{}{}", if model.is_some() { " · " } else { "  " }, facts.join(" · ")), dim));
         }
         let button = " Terminal ";
         // In a window of several panes, tmux's zoom: this pane alone, or
@@ -1241,10 +1240,16 @@ impl App {
         // Something to answer may take all but four rows of the
         // conversation: an answer cut off the bottom of the card is one
         // that cannot be picked. Anything else keeps to half.
-        let asking = page.approval().is_some() || page.question().is_some();
+        if page.approval().is_some() || page.question().is_some() {
+            page.tuner = None;
+        }
+        let asking = page.approval().is_some() || page.question().is_some() || page.tuner.is_some();
         let most = if asking { room.saturating_sub(4).max(room / 2) } else { room / 2 };
         let mut dock = notice;
-        dock.extend(dock_lines(page, width, &mut g, hover.as_ref()));
+        match &page.tuner {
+            Some(t) => dock.extend(t.lines(width, most.saturating_sub(dock.len()), paint, instant)),
+            None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref())),
+        }
         dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
         for (i, line) in dock.iter().enumerate() {
@@ -1543,6 +1548,7 @@ impl App {
             Target::Submit => self.choose(pane, None),
             Target::PanelKey(k) => self.panel_key(pane, k),
             Target::Send => self.send_message(pane),
+            Target::Tune(what) => self.tune(pane, what),
         }
     }
 
@@ -1746,6 +1752,9 @@ impl App {
                 _ => {}
             }
         }
+        if page.tuner.is_some() && !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            return self.tuner_key(pane, key);
+        }
         let page_h = 10;
         let alt = key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::ALT);
         match key.code {
@@ -1845,6 +1854,7 @@ impl App {
                 ("Click to copy the real value".into(), Style::new().fg(self.paint().dim())),
             ],
             Some(Target::Terminal) => vec![("Show this window's terminal (Ctrl-] t)".into(), Style::new())],
+            Some(Target::Tune(super::tuner::Tune::Open)) => vec![("Switch the model and effort (Ctrl-] e)".into(), Style::new())],
             Some(Target::Zoom) => vec![("This pane alone, or every pane of the window back — tmux's zoom (Ctrl-] z)".into(), Style::new())],
             Some(Target::Pane(_)) => vec![("Show this pane's conversation (makes it tmux's active pane)".into(), Style::new())],
             Some(Target::Link(url)) => vec![(url, Style::new())],
