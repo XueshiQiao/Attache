@@ -1,0 +1,17 @@
+
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   ~/Code/Attache
+
+
+
+
+
+                      ctrl+g to edit in Vim
+─── ↑ 5 more ────────────────────────────────
+  line 6                                   
+  line 7                                     
+  line 8                              
+─────────────────────────────────────────────
+  Haiku 5.5
+  ⏵⏵ auto mode on (shift+tab to cycle)     

@@ -253,10 +253,32 @@ impl Page {
         self.screen.suggestion.as_deref().filter(|_| self.composer.text.is_empty() && self.can_type())
     }
 
+    /// A key or a message did not go through. A message's words go back into
+    /// the composer: they were cleared as it was sent, and a long one typed
+    /// once must not have to be typed again (the owner, 2026-12-29). Not
+    /// `sure`, nothing answered: it may have been sent, so it also stays in
+    /// the conversation as not confirmed.
+    fn not_sent(&mut self, pending: Option<u64>, why: String, sure: bool) {
+        self.notice = Some(why);
+        let Some(at) = self.pending.iter().position(|p| Some(p.id) == pending) else { return };
+        self.composer.put_back(&self.pending[at].text);
+        if sure {
+            self.pending.remove(at);
+        } else {
+            self.pending[at].unconfirmed = true;
+            self.pending[at].put_back = true;
+        }
+    }
+
     fn publish(&mut self) {
         self.rows = self.from_here.iter().flatten().cloned().collect();
         self.transcript = Transcript::Live;
         self.earlier = self.history_start.unwrap_or(0) > 0;
+        // One nobody answered for did arrive: its text, put back in the
+        // composer in case it had not, goes unless it was changed since.
+        if self.pending.iter().any(|p| p.put_back && p.confirmed_by(&self.rows) && self.composer.text.trim() == p.text) {
+            self.composer.clear();
+        }
         // A sent message is confirmed once the agent has written it down.
         self.pending = rows::unconfirmed(&self.pending, &self.rows);
     }
@@ -881,7 +903,7 @@ impl App {
         }
         let id = page.next_pending;
         page.next_pending += 1;
-        page.pending.push(Pending { id, text: words.clone(), unconfirmed: false, anchor: page.rows.last().map(|r| r.key().to_string()) });
+        page.pending.push(Pending { id, text: words.clone(), unconfirmed: false, put_back: false, anchor: page.rows.last().map(|r| r.key().to_string()) });
         page.composer.clear();
         page.scroll = 0;
         let args = vec!["input".into(), pane.to_string(), "--text".into(), crate::host::b64(&words), "--enter".into()];
@@ -891,8 +913,7 @@ impl App {
     fn cli_input(&mut self, args: Vec<String>, pane: &str, pending: Option<u64>) {
         let Some(cli) = self.h.cli.clone() else {
             if let Some(page) = self.h.chat.pages.get_mut(pane) {
-                page.notice = Some(agents::refusal("unreachable"));
-                page.pending.retain(|p| Some(p.id) != pending);
+                page.not_sent(pending, "attache-host is not on this host yet, so nothing was sent".into(), true);
             }
             return;
         };
@@ -900,9 +921,9 @@ impl App {
     }
 
     pub fn on_input_result(&mut self, pane: String, pending: Option<u64>, result: Result<Vec<String>, String>) {
-        let outcome = match result {
-            Ok(lines) => agents::input_result(&lines),
-            Err(_) => Err(agents::refusal("unreachable")),
+        let (outcome, sure) = match result {
+            Ok(lines) => (agents::input_result(&lines), lines.iter().any(|l| agents::object(l).is_some())),
+            Err(_) => (Err(agents::refusal("unreachable")), false),
         };
         let Some(page) = self.h.chat.pages.get_mut(&pane) else { return };
         match outcome {
@@ -911,10 +932,7 @@ impl App {
                     self.later(Duration::from_secs(15), Later::Unconfirmed { pane, id });
                 }
             }
-            Err(why) => {
-                page.pending.retain(|p| Some(p.id) != pending);
-                page.notice = Some(why);
-            }
+            Err(why) => page.not_sent(pending, why, sure),
         }
     }
 

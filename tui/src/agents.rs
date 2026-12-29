@@ -381,7 +381,7 @@ pub fn refusal(why: &str) -> String {
         "no_prompt" => "Claude's input box is not on screen",
         "no_agent" => "No agent runs in this pane",
         "enter_withheld" => {
-            return "Something came up on screen as it was typed, so it was not sent; the text is in the box".into();
+            return "A menu came up in Claude as it was typed, so it was not sent; answer it, then send again".into();
         }
         "panel_changed" => "The panel changed",
         "typed_answer" => "That answer needs typing; answer it in the terminal",
@@ -392,7 +392,7 @@ pub fn refusal(why: &str) -> String {
         "not_working" => "It has already stopped",
         "not_claude" => "Only Claude's screen can be answered from here",
         "busy" => "Another device is typing into this pane",
-        "unreachable" => "attache-host did not answer",
+        "unreachable" => return "attache-host did not answer, so this may or may not have been sent".into(),
         _ => "tmux did not take it",
     };
     format!("{reason}, so nothing was sent")

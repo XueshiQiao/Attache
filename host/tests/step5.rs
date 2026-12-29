@@ -29,8 +29,11 @@ fn screens(dir: &Path) {
     let menu2 = menu.replace("touch /tmp/x.txt", "rm -rf /tmp/*");
     let panel2 = panel.replace("3% used", "4% used");
     let agy_menu = "  Allow this command?\n  > Yes\n    No\n\n  ↑/↓ navigate · enter select · esc skip\n".to_owned();
+    let left = format!("● Done.\n\n{RULE}\n❯ now SWITCH\n{RULE}\n  ? for shortcuts\n");
+    let scrolled = format!("● Done.\n\n─── ↑ 2 more ───────────────────────────\n  a long message\n  to SCROLL\n{RULE}\n  ? for shortcuts\n");
     for (name, text) in [("idle", idle), ("working", working), ("menu", menu), ("menu2", menu2),
-                         ("panel", panel), ("panel2", panel2), ("blank", String::new()), ("agy_menu", agy_menu)] {
+                         ("panel", panel), ("panel2", panel2), ("blank", String::new()), ("agy_menu", agy_menu),
+                         ("left", left), ("scrolled", scrolled)] {
         fs::write(dir.join(format!("{name}.txt")), text).unwrap();
     }
     // A question Claude asked: `@k` is where the cursor mark goes.
@@ -74,7 +77,14 @@ while IFS= read -rsn1 k; do
   if [ -z "$k" ]; then printf '%s\n' "$buf" >> "$D/got"; buf=
   else buf="$buf$k"; printf '%s' "$k" >> "$D/keys"
     # A menu that comes up while a message is being typed.
-    case "$buf" in *SWITCH) printf '\033[H\033[2J'; cat "$D/menu.txt" ;; esac
+    case "$buf" in *SWITCH) printf '\033[H\033[2J'; cat "$D/menu.txt" ;;
+      # Answered: Claude's box is back, with the message still in it.
+      *SWITCH1) printf '\033[H\033[2J'; cat "$D/left.txt" ;;
+      # A long message scrolls in a box too short for it.
+      *SCROLL) printf '\033[H\033[2J'; cat "$D/scrolled.txt" ;;
+      # Caught between two frames, with nothing drawn yet; tmux keeps a
+      # cleared screen in the history, which is read too, so that goes as well.
+      *BLINK) printf '\033[H\033[2J\033[3J'; sleep 0.6; cat "$D/idle.txt" ;; esac
   fi
 done
 "#,
@@ -144,7 +154,9 @@ impl Server {
         self.tmux(&["respawn-pane", "-k", "-t", "probe", &cmd]);
         self.tmux(&["clear-history", "-t", "probe"]);
         let want = fs::read_to_string(dir.join(format!("{screen}.txt"))).unwrap().replace("@1 ", "❯ ");
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Every case has a server and a freshly signed agent of its own, all
+        // starting at once: 3 s was not always enough (2026-12-29).
+        let deadline = Instant::now() + Duration::from_secs(10);
         if let Some(first) = want.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned()) {
             while !self.tmux(&["capture-pane", "-p", "-t", "probe"]).contains(&first) {
                 assert!(Instant::now() < deadline, "{screen} never drawn");
@@ -339,6 +351,41 @@ fn a_message_needs_the_box_and_its_enter_waits_for_a_second_look() {
     s.show_as("agy", "agy_menu");
     refused(&s.json(&["input", &pane, "--text", &b64("hi"), "--enter"]), "question");
     assert_eq!(s.keys(), "");
+}
+
+#[test]
+fn a_message_that_scrolls_in_its_box_is_sent() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "scroll");
+    let pane = s.pane();
+    s.show("idle");
+    assert_eq!(s.json(&["input", &pane, "--text", &b64("a long message to SCROLL"), "--enter"])["sent"], true);
+    assert_eq!(s.got(), "a long message to SCROLL\n");
+}
+
+#[test]
+fn a_screen_caught_between_two_frames_is_looked_at_again() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "blink");
+    let pane = s.pane();
+    s.show("idle");
+    assert_eq!(s.json(&["input", &pane, "--text", &b64("now BLINK"), "--enter"])["sent"], true);
+    assert_eq!(s.got(), "now BLINK\n");
+}
+
+#[test]
+fn a_message_left_in_the_box_is_sent_once_when_sent_again() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "left");
+    let pane = s.pane();
+    s.show("idle");
+    refused(&s.json(&["input", &pane, "--text", &b64("now SWITCH"), "--enter"]), "enter_withheld");
+    let fp = s.json(&["screen", &pane])["approval"]["fingerprint"].as_str().unwrap().to_owned();
+    assert_eq!(s.json(&["input", &pane, "--key", "1", "--if", &format!("approval:{fp}")])["sent"], true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.json(&["input", &pane, "--text", &b64("now SWITCH"), "--enter"])["sent"], true);
+    // The text went in once; the second send was its Enter alone.
+    assert_eq!(s.got(), "now SWITCH1\n");
 }
 
 #[test]

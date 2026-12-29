@@ -203,6 +203,9 @@ pub struct Pending {
     pub text: String,
     /// No prompt matching it arrived in 15 s.
     pub unconfirmed: bool,
+    /// Nobody said whether it was sent, so its text is back in the composer
+    /// too; it leaves there once the conversation shows it.
+    pub put_back: bool,
     /// The last row shown when it went out. It is drawn right after that
     /// row, and only prompts after it can confirm it: matched against the
     /// whole conversation, a second `/context` was confirmed at once by the
@@ -523,7 +526,7 @@ mod tests {
     #[test]
     fn a_sent_message_sits_after_its_anchor_and_is_confirmed_only_after_it() {
         let rows = vec![user("u1"), agent("a1")];
-        let p = Pending { id: 1, text: "hi".into(), unconfirmed: false, anchor: Some("a1".into()) };
+        let p = Pending { id: 1, text: "hi".into(), unconfirmed: false, put_back: false, anchor: Some("a1".into()) };
         assert!(!p.confirmed_by(&rows));
         let e = elements(&rows, std::slice::from_ref(&p), false, &HashSet::new());
         assert!(matches!(e.last(), Some(Element::Pending(_))));
@@ -539,8 +542,8 @@ mod tests {
     // in a new transcript, and the `/new` stayed under everything after it.
     #[test]
     fn a_command_written_down_under_another_name_is_confirmed() {
-        let new = Pending { id: 1, text: "/new".into(), unconfirmed: true, anchor: Some("old-a9".into()) };
-        let prompt = Pending { id: 2, text: "look at this".into(), unconfirmed: false, anchor: Some("c1".into()) };
+        let new = Pending { id: 1, text: "/new".into(), unconfirmed: true, put_back: false, anchor: Some("old-a9".into()) };
+        let prompt = Pending { id: 2, text: "look at this".into(), unconfirmed: false, put_back: false, anchor: Some("c1".into()) };
         assert!(new.confirmed_by(&[said("c1", "/clear")]));
         assert!(!new.confirmed_by(&[agent("a1")]));
         // A plain message is still matched by its words only.
@@ -551,9 +554,9 @@ mod tests {
 
     #[test]
     fn a_message_sent_before_one_the_transcript_showed_is_dropped() {
-        let lost = Pending { id: 1, text: "worded one way".into(), unconfirmed: true, anchor: Some("a1".into()) };
-        let next = Pending { id: 2, text: "second".into(), unconfirmed: false, anchor: Some("a1".into()) };
-        let later = Pending { id: 3, text: "third".into(), unconfirmed: false, anchor: Some("a1".into()) };
+        let lost = Pending { id: 1, text: "worded one way".into(), unconfirmed: true, put_back: false, anchor: Some("a1".into()) };
+        let next = Pending { id: 2, text: "second".into(), unconfirmed: false, put_back: false, anchor: Some("a1".into()) };
+        let later = Pending { id: 3, text: "third".into(), unconfirmed: false, put_back: false, anchor: Some("a1".into()) };
         let rows = vec![agent("a1"), said("u2", "second")];
         let left = unconfirmed(&[lost, next, later.clone()], &rows);
         assert_eq!(left, vec![later]);

@@ -50,6 +50,15 @@ impl Composer {
         self.anchor = None;
     }
 
+    /// A message that was not sent, back where it was typed: in front of
+    /// whatever has been typed since.
+    pub fn put_back(&mut self, text: &str) {
+        let since = std::mem::take(&mut self.text);
+        self.text = if since.trim().is_empty() { text.to_string() } else { format!("{text}\n{since}") };
+        self.cursor = self.len();
+        self.anchor = None;
+    }
+
     fn len(&self) -> usize {
         self.text.chars().count()
     }
@@ -423,6 +432,19 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_put_back_goes_before_what_was_typed_since() {
+        let mut c = Composer::default();
+        c.put_back("a long\nmessage");
+        assert_eq!((c.text.as_str(), c.cursor), ("a long\nmessage", 14));
+        c.clear();
+        c.insert("next");
+        c.put_back("first");
+        assert_eq!(c.text, "first\nnext");
+        c.insert("!");
+        assert_eq!(c.text, "first\nnext!");
+    }
 
     #[test]
     fn the_cursor_follows_wrapped_and_broken_lines() {

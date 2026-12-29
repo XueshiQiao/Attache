@@ -311,6 +311,20 @@ Enter did not), `question_gone`, `question_changed`, `no_such_option`,
 `panel_closed`, `panel_changed`, `not_working`, `not_claude`, `busy` or
 `tmux`.
 
+A draft taller than the rows Claude gives its box scrolls inside it, and the
+`❯` goes out of sight (3 rows in a pane of 17, 7 in one of 24; Claude Code
+2.1.358). The box is then known by its upper rule, `─── ↑ 1 more ───`; until
+0.5.2 it was not, so a message of a few lines sent to a phone-sized pane came
+back `enter_withheld`, and the screen read as a panel. Before its Enter the
+screen is looked at for up to 1.5 s, unless a menu or a question is up, which
+withholds it at once. After `enter_withheld` the text is in Claude's own box:
+the same message sent again is not put in a second time when the box still
+holds it, only sent.
+
+**A client clears its own draft only on `{"sent":true}`.** On any other
+`why`, or no answer at all, the person's text stays where they typed it. No
+answer is not "not sent": the command may have run before the link went.
+
 Protocol 2 (attache-host 0.2.0) removed `--key` without `--if`.
 
 `models` prints one line, kept for six hours per version of the agent:

@@ -34,7 +34,7 @@ use crate::screen::{self, Reading};
 use crate::{paths, tmux};
 use serde_json::json;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The keys an approval takes: the option's number, never an Enter after it
 /// (Claude selects on the digit; an Enter would submit the input box).
@@ -162,7 +162,23 @@ pub fn run(args: &[String]) -> i32 {
                 return answer(Err(why));
             }
             let claude = kind == Some("claude");
-            answer(type_text(pane, &text, enter, claude))
+            if !(claude && enter) {
+                return answer(type_text(pane, &text, enter, claude));
+            }
+            // The message whose Enter was withheld last time, sent again: it
+            // is still in the box, and a second paste would send it twice
+            // over. Only the Enter was missing.
+            let mark = lock_path.with_extension("left");
+            let left = std::fs::read_to_string(&mark).is_ok_and(|m| m == screen::fnv(&text))
+                && screen::claude_box_holds(&screen::capture(pane), &text);
+            let sent = if left { press_enter(pane, true) } else { type_text(pane, &text, true, true) };
+            match sent {
+                // Best effort: without the mark, a second send pastes again,
+                // as it always did.
+                Err("enter_withheld") => drop(std::fs::write(&mark, screen::fnv(&text))),
+                _ => drop(std::fs::remove_file(&mark)),
+            }
+            answer(sent)
         }
     }
 }
@@ -325,13 +341,28 @@ fn type_text(pane: &str, text: &str, enter: bool, claude: bool) -> Result<(), &'
     // The agent's prompt takes a moment to finish taking a paste; an Enter
     // inside it is a newline in the message, not a send.
     thread::sleep(Duration::from_millis(150));
-    // Read again before the Enter: a permission menu or a picker that came
-    // up in those moments would take it as choosing whatever is selected.
-    // The text stays in the box, unsent, for the person to send again.
+    press_enter(pane, claude)
+}
+
+/// The Enter that sends what is in the box, after a second look: a permission
+/// menu or a picker that came up as the text went in would take it as
+/// choosing whatever is selected. A menu withholds it at once. Anything else
+/// that is not the box is looked at again for a moment, since a screen caught
+/// while it is being drawn has no box either. Withheld, the text stays in the
+/// box, unsent, for the person to send again.
+fn press_enter(pane: &str, claude: bool) -> Result<(), &'static str> {
+    const LOOK_FOR: Duration = Duration::from_millis(1500);
     if claude {
-        let read = Reading::from_lines(&screen::capture(pane));
-        if read.approval.is_some() || read.panel.is_some() || !read.prompt {
-            return Err("enter_withheld");
+        let began = Instant::now();
+        loop {
+            let read = Reading::from_lines(&screen::capture(pane));
+            if text_allowed(&read).is_ok() {
+                break;
+            }
+            if read.approval.is_some() || read.question.is_some() || began.elapsed() > LOOK_FOR {
+                return Err("enter_withheld");
+            }
+            thread::sleep(Duration::from_millis(50));
         }
     }
     tmux::run(&["send-keys", "-t", pane, "Enter"])

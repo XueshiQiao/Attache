@@ -217,6 +217,13 @@ off, a message pasted into a picker ends with an Enter that chooses — and the
 owner ruled every path to that a severe bug. Do not add a `send-keys` to an
 agent pane anywhere else.
 
+**A message that was not sent is never lost.** The owner's rule, 2026-12-29,
+after long messages dictated on the phone were cleared and then refused: a
+client lets go of what the person typed only when attache-host has said
+`{"sent":true}`. Refused, the words are back in the box they were typed in,
+attachments too; with no answer at all it may have been sent, which is said,
+and the words stay until the conversation shows them.
+
 ## Rules that are not style preferences
 
 **Target tmux by id, never by name.** `$10`, `@25`, `%42`. Names are arbitrary
@@ -443,7 +450,8 @@ the TUI against a `-L` server with a scratch HOME and a stand-in Claude,
 and drives it with SGR mouse reports and the kitty protocol's Cmd+A
 (`ESC[97;9u`, Ghostty's encoding once its own binding is unbound). It holds
 that a click puts the draft's cursor where it lands, a double click takes
-the word, Cmd+A and Backspace empty the draft, Shift+Left selects, and
+the word, Cmd+A and Backspace empty the draft, Shift+Left selects, a
+message attache-host refused is back in the draft, and
 Cmd+A in the window's terminal types nothing into the agent. Mutation,
 measured 2026-12-15: dropping the Cmd guard in `input::key` fails the last
 case. Run after touching `chat/composer.rs` or the draft's clicks in

@@ -2,8 +2,9 @@
 # TuiComposerCheck: the chat page's draft behaves like an editor's text
 # field, end to end against the real TUI — a click puts the cursor where it
 # lands, a double click takes the word, Cmd+A selects the whole draft and
-# Backspace then empties it, Shift+Left selects, and Cmd+A in a terminal
-# view types nothing into the agent.
+# Backspace then empties it, Shift+Left selects, a message that was refused
+# is back in the draft, and Cmd+A in a terminal view types nothing into the
+# agent.
 #
 # Cmd+A is sent as the kitty keyboard protocol's `ESC [ 97 ; 9 u`, which is
 # what Ghostty sends once its own `super+a=select_all` is unbound (read from
@@ -105,6 +106,13 @@ typed "abc"
 driver send-keys -t drv -l $'\e[1;2D\e[1;2D'; sleep 0.3
 typed "Z"
 check "Shift+Left twice selects two characters, and typing replaces them" 'screen | grep -q "│ aZ" && ! screen | grep -q "│ abc"'
+driver send-keys -t drv -l "$CMD_A"; sleep 0.3; driver send-keys -t drv BSpace; sleep 0.5
+
+# The stand-in draws no input box, so attache-host refuses the message: the
+# words must be back where they were typed.
+typed "keep these words"
+driver send-keys -t drv Enter; sleep 3
+check "a message that was not sent is back in the draft" 'screen | grep -q "│ keep these words" && screen | grep -q "nothing was sent"'
 driver send-keys -t drv -l "$CMD_A"; sleep 0.3; driver send-keys -t drv BSpace; sleep 0.5
 
 # The terminal of the same window: Cmd+A must not reach the agent as an `a`.

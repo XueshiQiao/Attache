@@ -177,7 +177,43 @@ fn trimmed(rows: &[String]) -> Vec<&str> {
 /// rule that had to be all `─` missed that box and called the bare prompt a
 /// panel.
 fn is_box_rule(line: &str) -> bool {
-    line.trim().chars().take_while(|&c| c == '─').count() >= 20
+    line.trim().chars().take_while(|&c| c == '─').count() >= 20 || rule_label(line).is_some()
+}
+
+/// What Claude writes near the left end of a rule of its box, when that is
+/// all the rule says: a draft taller than the rows the box may take scrolls
+/// inside it, and the rules count what is out of sight. Measured on Claude
+/// Code 2.1.358 (2026-12-29): the box takes 3 rows of a pane of 17 and 7 of
+/// one of 24, so on a phone's pane a message of a few lines is enough.
+///
+/// ```text
+/// ─── ↑ 1 more ────────────────────────────────
+/// ─── ↓ 1 more line ───────────────────────────
+/// ─── History 100/100 · ↑ 1 more line ─────────
+/// ```
+fn rule_label(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let inner = line.trim_start_matches('─');
+    let label = inner.trim_end_matches('─');
+    if line.len() - inner.len() < 3 * '─'.len_utf8() || inner.len() == label.len() {
+        return None;
+    }
+    let label = label.strip_prefix(' ')?.strip_suffix(' ')?;
+    let number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let known = |part: &str| {
+        let words: Vec<&str> = part.split(' ').collect();
+        match words[..] {
+            ["↑" | "↓", n, "more"] | ["↑" | "↓", n, "more", "line" | "lines"] => number(n),
+            ["History", at] => at.split_once('/').is_some_and(|(a, b)| number(a) && number(b)),
+            _ => false,
+        }
+    };
+    label.split(" · ").all(known).then_some(label)
+}
+
+/// Whether a rule says rows of the draft are out of sight above it.
+fn hides_rows_above(rule: &str) -> bool {
+    rule_label(rule).is_some_and(|l| l.contains('↑'))
 }
 
 /// Claude's input box, as the indices of its two rules: a `❯` line between
@@ -194,6 +230,11 @@ fn is_box_rule(line: &str) -> bool {
 /// the command went into the box and was never run (measured 2026-11-30 on
 /// Claude Code 2.1.332). Only the first row counts, so a draft line of the
 /// person's own that starts with `!` does not make a box.
+///
+/// A draft that scrolls in the box takes the `❯` row out of sight with it;
+/// the upper rule then counts the rows above (`rule_label`), and that stands
+/// for the `❯`. Missed, the box read as a panel and the Enter of a long
+/// message from the phone was withheld (2026-12-29).
 fn input_box(lines: &[&str]) -> Option<(usize, usize)> {
     const BOTTOM_SEARCH: usize = 14;
     let from = lines.len().saturating_sub(BOTTOM_SEARCH);
@@ -203,7 +244,8 @@ fn input_box(lines: &[&str]) -> Option<(usize, usize)> {
         // Claude draws a no-break space after the `!`, as after the `❯`.
         let shell_mode = top + 1 < bottom
             && lines[top + 1].strip_prefix('!').and_then(|r| r.chars().next()).is_some_and(char::is_whitespace);
-        (bottom >= from && (shell_mode || (top + 1..bottom).any(|i| lines[i].trim_start().starts_with('❯'))))
+        let scrolled = top + 1 < bottom && hides_rows_above(lines[top]);
+        (bottom >= from && (shell_mode || scrolled || (top + 1..bottom).any(|i| lines[i].trim_start().starts_with('❯'))))
             .then_some((top, bottom))
     })
 }
@@ -1321,6 +1363,40 @@ pub fn claude_box_text(rows: &[String]) -> Option<String> {
     box_text(&lines, input_box(&lines)?, '❯')
 }
 
+/// Whether what is in Claude's box is `text`, put there and never sent: as
+/// much of it as the box shows. Spaces and line ends are not compared, since
+/// the box folds lines; and Claude shows a long paste, or the path of a
+/// picture, as a chip (`[Pasted text #1 +8 lines]`, `[Image #1]`), so around
+/// chips only the pieces between them are looked for, in their order.
+pub fn claude_box_holds(rows: &[String], text: &str) -> bool {
+    let lines = trimmed(rows);
+    let Some((top, bottom)) = input_box(&lines) else { return false };
+    let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let shown = bare(&lines[top + 1..bottom].concat());
+    let scrolled = hides_rows_above(lines[top]);
+    let shown = if scrolled { shown.as_str() } else { shown.trim_start_matches('❯') };
+    let text = bare(text);
+    let below = rule_label(lines[bottom]).is_some_and(|l| l.contains('↓'));
+    let mut pieces = vec![];
+    let mut chips = 0;
+    let mut rest = shown;
+    while let Some(at) = ["[Pastedtext#", "[Image#"].iter().filter_map(|c| rest.find(c)).min() {
+        let Some(end) = rest[at..].find(']') else { break };
+        pieces.push(&rest[..at]);
+        rest = &rest[at + end + 1..];
+        chips += 1;
+    }
+    pieces.push(rest);
+    if shown.is_empty() || below {
+        return false;
+    }
+    if chips == 0 {
+        return if scrolled { text.ends_with(shown) } else { text == shown };
+    }
+    let mut from = 0;
+    pieces.iter().all(|p| text[from..].find(p).map(|at| from += at + p.len()).is_some())
+}
+
 pub fn agy_box_text(rows: &[String]) -> Option<String> {
     let lines = trimmed(rows);
     box_text(&lines, agy_box(&lines)?, '>')
@@ -1358,7 +1434,7 @@ fn box_is_empty(
 
 /// FNV-1a, 64 bits, as hex: short enough for a command line, and only ever
 /// compared with itself.
-fn fnv(s: &str) -> String {
+pub fn fnv(s: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.bytes() {
         h ^= b as u64;
@@ -1392,6 +1468,48 @@ mod tests {
     /// A styled box as tmux's `capture-pane -e` gives it, `row` inside.
     fn styled_box(row: &str) -> Vec<String> {
         rows(&format!("● Done.\n\n\x1b[38;5;244m{RULE}\x1b[39m\n{row}\n\x1b[38;5;244m{RULE}\x1b[39m\n  ? for shortcuts\n"))
+    }
+
+    /// Real captures of Claude Code 2.1.358 in a pane 45 by 17, 2026-12-29:
+    /// drafts of 8 lines and of 20, the box scrolled to their ends.
+    const SCROLLED: &str = include_str!("../tests/fixtures/draft-scrolled.txt");
+    const SCROLLED_PASTED: &str = include_str!("../tests/fixtures/draft-scrolled-pasted.txt");
+
+    #[test]
+    fn a_draft_scrolled_in_its_box_is_still_in_the_box() {
+        for screen in [SCROLLED, SCROLLED_PASTED] {
+            assert!(!screen.contains('❯'), "the capture is of a box with its first row out of sight");
+            let read = Reading::from_lines(&rows(screen));
+            assert!(read.prompt && read.panel.is_none() && read.approval.is_none());
+        }
+        for (rule, known) in [
+            ("─── ↑ 1 more ────────────────────────────────", true),
+            ("─── ↓ 1 more line ───────────────────────────", true),
+            ("─── History 100/100 · ↑ 1 more line ─────────", true),
+            ("─── ↑ more ──────", false),
+            ("─── Summary ───", false),
+            ("↑ 121 more lines", false),
+        ] {
+            assert_eq!(is_box_rule(rule), known, "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_message_left_in_the_box_is_known_again() {
+        let eight = (1..=8).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        assert!(claude_box_holds(&rows(SCROLLED), &eight));
+        assert!(!claude_box_holds(&rows(SCROLLED), &format!("{eight} and more")));
+        assert!(!claude_box_holds(&rows(SCROLLED), "something else"));
+        let twenty = (1..=20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        assert!(claude_box_holds(&rows(SCROLLED_PASTED), &twenty));
+        assert!(!claude_box_holds(&rows(SCROLLED_PASTED), "line 1"));
+        let rule = "─".repeat(45);
+        let boxed = |draft: &str| rows(&format!("● Done.\n\n{rule}\n❯\u{a0}{draft}\n{rule}\n  ⏵⏵ auto mode on\n"));
+        assert!(claude_box_holds(&boxed("fix the\n  build"), "fix the build"));
+        // Added to at the desk, or empty: not the message as it was sent.
+        assert!(!claude_box_holds(&boxed("fix the build now"), "fix the build"));
+        assert!(!claude_box_holds(&boxed(""), "fix the build"));
+        assert!(claude_box_holds(&boxed("[Image #1] what is this"), "/tmp/a.png what is this"));
     }
 
     const PICKER: &str = include_str!("../tests/fixtures/model-picker.txt");
