@@ -49,6 +49,14 @@ exactly the same path a menu click does.
   permission/question/panel docks, prompt suggestions (`Tab` or `→`), and
   per-turn metrics (duration, cache hit share, `tok/s`, list-price cost). When
   multiple panes in one window run agents, each gets a tab.
+- **Many windows at once.** `Ctrl-] w`, or the ▦ on a tag's chip, shows up to
+  nine windows as cards on one screen, each with your last question and its
+  answer. Click one to type to it, double-click to see it large. Nothing moves
+  in tmux.
+- **Model and effort.** `Ctrl-] e` switches the agent's model or reasoning
+  effort from the chat page, for that session alone where the agent allows it.
+- **Split panes.** Split, zoom and close panes from a window's menu or with
+  `Ctrl-] %`, `"`, `z` and `X`; agents side by side each keep their chat page.
 - **Guarded input.** Every keystroke and message sent from the chat page goes
   through `attache-host input`, which targets the expected screen state and
   re-reads the pane before pressing anything — so an idle prompt never receives
@@ -69,7 +77,7 @@ exactly the same path a menu click does.
 - **Keyboard shortcuts.** Press `Ctrl-]` followed by `n`/`p` (next/prev
   window), `1`–`9` (window in session), `s`/`S` (next/prev session), `c` (new
   window), `r`/`h`/`x` (rename/hide/kill), `t` (chat/terminal), `g` (Git),
-  `P`/`i` (PRs/Issues), `Tab` (switch focus), `b` (toggle rail), or `q` (quit
+  `P`/`i` (PRs/Issues), `w` (many windows), `e` (model), `Tab` (switch focus), `b` (toggle rail), or `q` (quit
   `attache-tui`). See [tui/README.md](tui/README.md) for the full list.
 - **Browser access.** [attache-web](web/README.md) serves the exact same
   `attache-tui` to a browser tab over a localhost-only authenticated WebSocket,
