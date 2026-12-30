@@ -34,7 +34,7 @@
     }
     const picture = new Image()
     picture.onload = () => { const s = secs(); end(`${s.toFixed(1)} s\n${(bytes / 1e6 / s).toFixed(2)} MB/s`) }
-    picture.onerror = () => end('It could not be downloaded: the link is over an hour old, or the storage cannot be reached.')
+    picture.onerror = () => end('It could not be downloaded: the link is over 12 hours old, or the storage cannot be reached.')
     picture.src = links[tries]
   }
 </script>

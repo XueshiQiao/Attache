@@ -635,7 +635,9 @@ What is in the storage is encrypted with a key made for that one file, which
 travels only over SSH: AES-256-GCM in pieces of `chunk` bytes (1 MiB), each
 followed by its 16-byte tag; the nonce is one byte that is 1 on the last
 piece, seven zeros, and the piece's number (big-endian, from 0). A transfer
-nobody finished is removed by the next one that ends, once it is 6 hours old.
+nobody finished is removed by the next one that ends, once it is 13 hours old.
+A link works for 12 hours from when the phone comes for the file, however long
+the file waited to be fetched.
 
 The two keys are in `storage/keys.json` in the state folder (0600), not in
 config.toml, which is meant for a dotfiles repository. The phone never gets

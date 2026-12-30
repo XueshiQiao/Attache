@@ -34,8 +34,9 @@ pub const CHUNK: usize = 1 << 20;
 const TAG: u64 = 16;
 /// What S3 takes in one request.
 const MOST: u64 = 5_000_000_000;
-/// A transfer older than this was given up without a word.
-const STALE_SECS: u64 = 6 * 3600;
+/// A transfer older than this was given up without a word. Longer than its
+/// link works, so nothing is removed that could still be fetched.
+const STALE_SECS: u64 = LINK_SECS + 3600;
 
 /// One file on its way, kept so its object can be removed whatever happens
 /// to the phone. The key is here only for a file coming from the phone.

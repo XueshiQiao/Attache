@@ -393,6 +393,7 @@ fn a_file_for_the_phone_is_encrypted_there_and_gone_after() {
     let ready = &said.last().unwrap()["ready"];
     let id = ready["id"].as_str().unwrap();
     assert!(ready["url"].as_str().unwrap().starts_with(&format!("http://{BUCKET}.localhost:{port}/files/{id}?")), "{ready}");
+    assert!(ready["url"].as_str().unwrap().contains("&X-Amz-Expires=43200&"), "{ready}");
     let kept = state.lock().unwrap().objects[&format!("/files/{id}")].clone();
     assert!(!kept.windows(32).any(|w| w == &data[..32]), "the file is in the storage as it is");
     assert_eq!(unseal(&unb64(ready["key"].as_str().unwrap()), &kept), data);
@@ -478,7 +479,7 @@ fn what_a_phone_that_went_away_left_is_removed_later() {
     fs::create_dir_all(&folder).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let (old, new, this) = ("0".repeat(32), "1".repeat(32), "2".repeat(32));
-    for (id, at) in [(&old, now - 7 * 3600), (&new, now - 3600), (&this, now)] {
+    for (id, at) in [(&old, now - 14 * 3600), (&new, now - 12 * 3600), (&this, now)] {
         fs::write(folder.join(format!("{id}.json")), format!("{{\"at\":{at}}}")).unwrap();
         state.lock().unwrap().objects.insert(format!("/files/{id}"), vec![1]);
     }

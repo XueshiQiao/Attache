@@ -36,8 +36,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Where files between the phone and this machine are put in the bucket.
 const FILES: &str = "files";
-/// How long a link in the test page works.
-const LINK_SECS: u64 = 3600;
+/// How long a link works: 12 hours, the owner's choice (2026-12-31). It is
+/// made when the phone comes for the file, not when the file is sent, and the
+/// object is removed as soon as it has arrived, so this only bounds a
+/// transfer that was broken off.
+const LINK_SECS: u64 = 12 * 3600;
 /// The size of the file the relay was measured with (27.8 MB, 66 s).
 const TEST_BYTES: usize = 27_800_000;
 
@@ -443,7 +446,7 @@ fn test(page: Option<&Path>) -> Result<(), String> {
         if let Some(page) = page {
             let links: Vec<String> = (0..3).map(|n| store.place.link(&store.keys, "GET", &key, LINK_SECS - n, now())).collect();
             fs::write(page, page_html(&links, data.len())).map_err(|e| format!("cannot write the page: {e}"))?;
-            println!("The page for the phone is written; its links work for an hour.");
+            println!("The page for the phone is written; its links work for 12 hours.");
             println!("Afterwards: attache-host storage test --clean");
         }
         Ok(())
