@@ -2479,13 +2479,13 @@ impl App {
                             }
                         }
                     }
-                    let at = self.draw_chat(buf, tile.rect, &tile.pane, chat::view::Place::Pane);
+                    let at = self.draw_chat(buf, tile.rect, &tile.pane, true);
                     if self.focus == Focus::Tmux && keyboard.as_ref() == Some(&tile.pane) {
                         cursor = at;
                     }
                 }
             } else if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
-                let at = self.draw_chat(buf, self.page_area(layout.content), &pane, chat::view::Place::Whole);
+                let at = self.draw_chat(buf, self.page_area(layout.content), &pane, false);
                 if self.focus == Focus::Tmux {
                     cursor = at;
                 }

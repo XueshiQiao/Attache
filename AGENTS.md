@@ -466,16 +466,22 @@ against a `-L` server with a scratch HOME, twelve windows tagged Dev and one
 tagged Daily: stand-in Claudes (`claude.sh`) that are idle, working or asking
 permission, and a plain terminal. It holds that ▦ on a chip opens the grid;
 that nine windows are tiles and three are names at the bottom, the one that
-asks first; that a click on a tile makes its window tmux's current one and
-what is typed reaches that agent and no other; that a permission is answered
-on its tile; that a double click shows a window large, Esc comes back and no
+asks first; that a click on a tile makes its window tmux's current one, moves
+nothing on any tile — one full to its last row included — and what is typed
+reaches that agent and no other; that a long answer is read from its
+beginning, and from its end while the agent works, the wheel reading on; that
+a draft of several rows lies over the text; that a permission is answered on
+its tile; that a double click shows a window large, Esc comes back and no
 Esc reaches a working agent; that a terminal's tile follows its output; that
 left alone it starts no process; that a smaller terminal has four tiles; that
 a restart in place keeps the grid; and that tmux's windows are where they
 were. Mutation, measured 2026-12-30: letting Esc
 through to the page on the grid fails the Esc case; not reading a terminal
-again when tmux says it had output fails the follow case. Run after touching
-`tui/src/grid.rs`, `draw_chat`'s `Place`, or `select`:
+again when tmux says it had output fails the follow case; giving a tile
+without the keyboard the draft's two rows for text fails the full tile's. Run after touching
+`tui/src/grid.rs`, `chat/tile.rs`, or `select`. With `SNAP=<dir>` it also
+checks each heading's picture and keeps the nine tiles as a frame with its
+colours, for a look at what no text shows:
 
 ```sh
 (cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh

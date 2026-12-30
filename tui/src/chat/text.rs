@@ -158,6 +158,15 @@ impl Paint {
     pub fn card(&self) -> Color {
         self.mix(0.07)
     }
+    /// Between the grid's tiles: a step away from the page, so a tile is a
+    /// card on it and needs no border.
+    pub fn desk(&self) -> Color {
+        if self.dark { self.mix(0.13) } else { self.mix(0.09) }
+    }
+    /// The ground of a question on a tile.
+    pub fn asking(&self) -> Color {
+        self.blend(if self.dark { (226, 176, 90) } else { (224, 140, 10) }, 0.18)
+    }
     pub fn accent(&self) -> Color {
         if self.dark { self.rgb(110, 160, 230) } else { self.rgb(40, 100, 190) }
     }
@@ -357,6 +366,16 @@ fn push_char(line: &mut Vec<Run>, ch: &Ch) {
     line.push(Run { text: ch.c.to_string(), style: ch.run.style, target: ch.run.target.clone(), copy: ch.run.copy });
 }
 
+/// Marks that never start a line, and those that never end one, in Chinese
+/// and Japanese setting: a full stop alone on a row of its own was what a
+/// narrow page was full of (the owner's screenshot, 2026-12-30).
+fn closes(c: char) -> bool {
+    "，。、；：？！）」』】》〉”’…,.;:?!)]}".contains(c)
+}
+fn opens(c: char) -> bool {
+    "（「『【《〈“‘".contains(c)
+}
+
 fn is_wide_break(c: char) -> bool {
     // A CJK character is a word of its own: Chinese and Japanese break
     // between any two.
@@ -388,6 +407,22 @@ pub fn wrap(runs: &[Run], width: usize, first: &[Run], rest: &[Run]) -> Vec<Line
         }
         words.push(&chars[start..i]);
     }
+    // A closing mark goes with the word before it, and an opening one with
+    // the word after.
+    let blank = |w: &[Ch]| matches!(w[0].c, ' ' | '\n');
+    let mut joined: Vec<&[Ch]> = Vec::with_capacity(words.len());
+    let mut at = 0;
+    for word in words {
+        let end = at + word.len();
+        match joined.last_mut() {
+            Some(last) if !blank(last) && !blank(word) && (closes(word[0].c) || opens(last[last.len() - 1].c)) => {
+                *last = &chars[at - last.len()..end];
+            }
+            _ => joined.push(word),
+        }
+        at = end;
+    }
+    let words = joined;
 
     let prefix_w = |p: &[Run]| p.iter().map(Run::width).sum::<usize>();
     struct State {
@@ -495,6 +530,18 @@ mod tests {
 
     fn plain(lines: &[Line]) -> Vec<String> {
         lines.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect()).collect()
+    }
+
+    #[test]
+    fn a_line_neither_starts_with_a_closing_mark_nor_ends_with_an_opening_one() {
+        let lines = |text: &str, width| -> Vec<String> {
+            wrap(&[Run::new(text, Style::new())], width, &[], &[]).iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect()).collect()
+        };
+        assert_eq!(lines("你好世界。再见", 8), ["你好世", "界。再见"]);
+        assert_eq!(lines("他说「好」", 6), ["他说", "「好」"]);
+        assert_eq!(lines("用 a.rs，好", 7), ["用", "a.rs，", "好"]);
+        // One with nowhere else to go still goes somewhere.
+        assert_eq!(lines("。。。。", 4).concat(), "。。。。");
     }
 
     #[test]

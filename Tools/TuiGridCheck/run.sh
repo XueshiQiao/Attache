@@ -14,7 +14,8 @@
 # `-L attache-tuigrid-driver-<pid>`; every tmux command has `-L` and
 # `-f /dev/null`. The agents are bash copies named `claude` (claude.sh).
 #
-# Build the TUI and run host/build-all.sh first. SHOW=1 prints the screens.
+# Build the TUI and run host/build-all.sh first. SHOW=1 prints the screens;
+# SNAP=<dir> keeps the nine tiles as a frame with its colours (snapshot.rs).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -64,20 +65,29 @@ color = "teal"
 id = "bb22"
 name = "Dev"
 color = "purple"
+
+[[icon]]
+folder = "$RUN/w/pictured"
+image = "$ROOT/tui/assets/attache-bag.png"
 CFG
+mkdir -p "$RUN/w/pictured"
 P="$RUN/home/.claude/projects/$(printf %s "$RUN/w" | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$P"
-# A conversation: one message and an answer that names its session.
-talk() {
+# A conversation: one message and an answer that names its session, with
+# what is given said before and after that.
+write_conversation() {
     printf '%s\n' "{\"type\":\"user\",\"uuid\":\"u-$1\",\"sessionId\":\"$1\",\"timestamp\":\"2026-12-30T05:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"question $1\"}}" \
-        "{\"type\":\"assistant\",\"uuid\":\"a-$1\",\"parentUuid\":\"u-$1\",\"timestamp\":\"2026-12-30T05:00:20.000Z\",\"message\":{\"id\":\"m-$1\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"text\",\"text\":\"answer $1\"}]}}" > "$P/$1.jsonl"
+        "{\"type\":\"assistant\",\"uuid\":\"a-$1\",\"parentUuid\":\"u-$1\",\"timestamp\":\"2026-12-30T05:00:20.000Z\",\"message\":{\"id\":\"m-$1\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"content\":[{\"type\":\"text\",\"text\":\"${2:-}answer $1${3:-}\"}]}}" > "$P/$1.jsonl"
 }
+repeat_lines() { local i; for i in $(seq 1 40); do printf '%s' "\\n\\n$1 ${i}，说完了。\\n\\n"; done; }
+# The third is in a folder with a picture chosen for it.
 # Twelve windows tagged Dev — s6 is a plain terminal, s2 and s11 ask, s1 and
 # s7 work — and one tagged Daily.
 make_window() { # name command
+    local w="$RUN/w"; [ "$1" = s3 ] && w="$RUN/w/pictured"
     if local_ has-session -t '=Main' 2>/dev/null; then
-        local_ new-window -d -P -F '#{window_id} #{pane_id}' -t '=Main:' -c "$RUN/w" "$2"
+        local_ new-window -d -P -F '#{window_id} #{pane_id}' -t '=Main:' -c "$w" "$2"
     else
-        local_ new-session -d -s Main -x 200 -y 50 -c "$RUN/w" "$2"
+        local_ new-session -d -s Main -x 200 -y 50 -c "$w" "$2"
         local_ display -p -t '=Main:' '#{window_id} #{pane_id}'
     fi
 }
@@ -85,7 +95,12 @@ make_window() { # name command
 for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
     case $n in 2 | 11) state=asking ;; 1 | 7) state=busy ;; *) state=idle ;; esac
     if [ $n = 6 ]; then cmd="/bin/sh -c 'echo first line; read x; echo 中文 second line; exec sleep 100000'"
-    else talk "s$n"; cmd="$RUN/bin/claude $HERE/claude.sh s$n $state"; fi
+    else
+        # One that finished with a long answer, one at work after a long way.
+        case $n in 7) write_conversation s7 "$(repeat_lines step)" ;; 8) write_conversation s8 "" "$(repeat_lines point)" ;; *) write_conversation "s$n" ;; esac
+        [ $n = 3 ] && { mkdir -p "$P-pictured"; mv "$P/s3.jsonl" "$P-pictured/"; }
+        cmd="$RUN/bin/claude $HERE/claude.sh s$n $state"
+    fi
     read -r w p < <(make_window "s$n" "$cmd")
     echo "s$n $w $p" >> "$RUN/windows"
 done
@@ -99,7 +114,7 @@ places() { local_ list-windows -a -F '#{window_id} #{window_index} #{window_pane
 BEFORE=$(places)
 
 driver new-session -d -s drv -x 260 -y 62 \
-    "/bin/sh -c 'echo \$\$ > $RUN/tui.pid; exec env HOME=$RUN/home TERM=xterm-256color $BIN'"
+    "/bin/sh -c 'echo \$\$ > $RUN/tui.pid; exec env HOME=$RUN/home TERM=xterm-256color ${SNAP:+ATTACHE_TUI_SNAPSHOT=$SNAP COLORTERM=truecolor} $BIN'"
 # Column and row (1-based, in cells) of the first occurrence of `text`, on
 # the grid's side of the rail unless told otherwise.
 cell_of() {
@@ -120,7 +135,15 @@ press() { driver send-keys -t drv -l $'\e[<0;'"$1;$2M"$'\e[<0;'"$1;$2m"; }
 click_on() { local x y; read -r x y < <(cell_of "$1" "${2:-35}"); [ -n "${x:-}" ] && press $((x + ${3:-1})) "$y"; }
 current() { local_ display -p -t '=Main:' '#{window_id}'; }
 prefix() { driver send-keys -t drv C-]; sleep 0.2; driver send-keys -t drv "$1"; }
-tiles() { screen | grep -oE '(╭─|┏━) . win-s[0-9]+' | wc -l | tr -d ' '; }
+# Names right of the rail and above the last row, which is the names of the
+# windows with no tile.
+tiles() { screen | sed '$d' | python3 -I -c 'import re,sys; print(sum(len(re.findall(r"win-s\d+", l[35:])) for l in sys.stdin))'; }
+# Where every question and answer on the grid is, to see whether one moved.
+# In cells, since Chinese in one tile is two wide and moves nothing beside it.
+words() { screen | python3 -I -c 'import re,sys,unicodedata
+w = lambda s: sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+for y, l in enumerate(sys.stdin):
+    for m in re.finditer(r"(question|answer|point|step) s?\d+", l): print(y, w(l[:m.start()]), m.group())'; }
 
 until_ 'screen | grep -q "Dev .*12 ▦"'
 check "a tag's chip offers its windows at once" 'screen | grep -q "Dev .*12 ▦"'
@@ -136,23 +159,51 @@ check "Dev's shows nine of its twelve windows" '[ "$(tiles)" = 9 ] && screen | g
 check "each tile has its own conversation" 'ok=1; for n in 1 2 3 4 5 7 8 9; do screen | grep -q "answer s$n\b" || ok=0; done; [ $ok = 1 ]'
 check "the rest are names at the bottom, the one that asks first" 'screen | tail -1 | grep -qE "\+3 +. win-s11 needs you +. win-s10 [a-z]+ +. win-s12 [a-z]+"'
 check "a working agent says so on one line of its tile" '[ "$(screen | grep -o "Honking… 42s" | wc -l | tr -d " ")" = 2 ]'
-# A name drawn in its border's faint grey is one nobody can read, which is
+# A name in the colour of what is round it is one nobody can read, which is
 # how the first build of the grid had it (2026-12-30).
-check "a tile's name is not in its border's colour" 'driver capture-pane -e -p -t drv | python3 -I -c "
+check "a tile's name stands out from its ground" 'driver capture-pane -e -p -t drv | python3 -I -c "
 import re, sys
-line = next(l for l in sys.stdin if \"win-s3\" in l and \"\u256d\u2500\" in l)
-colour = lambda text: [m for m in re.findall(r\"\x1b\[([0-9;]*)m\", text) if \"38;\" in m or m in (\"\", \"0\", \"39\")][-1:]
-name = line.index(\"win-s3\"); edge = line.rindex(\"\u256d\", 0, name)
-sys.exit(colour(line[:name]) == colour(line[:edge]))"'
+line = [l for l in sys.stdin if \"win-s3\" in l][0]
+sgr = re.findall(r\"\x1b\[([0-9;]*)m\", line[:line.rindex(\"win-s3\")])
+last = lambda kind: ([m for m in re.findall(kind + r\"8;[25];[0-9;]*?(?=;[34]8;|$)\", \";\".join(sgr))] or [\"\"])[-1][3:]
+sys.exit(last(\"3\") == last(\"4\"))"'
+# In a terminal that shows pictures (tmux next-3.9 does), each heading has the
+# rail's own, laid on the heading's colour.
+if [ -n "${SNAP:-}" ]; then
+    check "each heading has its picture" 'python3 -I -c "
+import json, sys
+d = json.load(open(sys.argv[1])); heads = [p for p in d[\"pictures\"] if p[\"x\"] > 34 and p[\"cols\"] == 4 and p[\"rows\"] == 2]
+sys.exit(len(heads) != 9)" "$SNAP/frame.json"'
+fi
 show "nine tiles"
+[ -n "${SNAP:-}" ] && cp "$SNAP/frame.json" "$SNAP/nine.json"
 
+check "a long answer is read from its beginning, and says there is more" 'words | grep -q "answer s8" && words | grep -q "point 1$" && screen | grep -qE "↓ [0-9]+ more lines"'
+check "and one at work from its end" 'words | grep -q "answer s7" && words | grep -q "step 40$" && ! words | grep -q "step 1$"'
+WORDS=$(words)
+read -r X Y < <(cell_of "point 2")
+for _ in 1 2; do driver send-keys -t drv -l $'\e[<65;'"$X;$Y"M; done; sleep 0.5
+check "the wheel reads on in it" '! words | grep -q "answer s8" && words | grep -q "question s8" && [ "$(words | grep -v point)" = "$(echo "$WORDS" | grep -v "point\|answer s8")" ]'
+for _ in 1 2; do driver send-keys -t drv -l $'\e[<64;'"$X;$Y"M; done; until_ '[ "$(words)" = "$WORDS" ]'
+check "and back" '[ "$(words)" = "$WORDS" ]'
 click_on "win-s4"; until_ '[ "$(current)" = "$(window_of s4)" ]'
 check "a click on a tile makes its window tmux's current one" '[ "$(current)" = "$(window_of s4)" ]'
-until_ 'screen | grep -q "┏━ . win-s4"'
+sleep 0.6
+check "and moves nothing on it, nor on the one that had it" '[ "$(echo "$WORDS" | wc -l)" -ge 20 ] && [ "$(words)" = "$WORDS" ]'
 driver send-keys -t drv -l "hello four"; sleep 0.5
 check "what is typed is in that tile's draft alone" '[ "$(screen | grep -o "› hello four" | wc -l | tr -d " ")" = 1 ]'
 driver send-keys -t drv Enter; until_ '[ -s "$RUN/keys/keys-s4" ]'; sleep 0.5
 check "and goes to that agent and no other" '[ -s "$RUN/keys/keys-s4" ] && [ "$(ls "$RUN/keys" | wc -l | tr -d " ")" = 1 ]'
+
+# A tile full to its last row, and a draft longer than its row.
+FULL=$(words | grep "point\|s8")
+click_on "win-s8"; until_ '[ "$(current)" = "$(window_of s8)" ]'; sleep 0.5
+check "a full tile given the keyboard moves nothing either" '[ "$(words | grep "point\|s8")" = "$FULL" ]'
+driver send-keys -t drv -l "$(printf 'long draft %.0s' $(seq 1 15))"; sleep 0.5
+check "a long draft lies over the text and pushes none of it" '[ "$(screen | grep -c "long draft")" -ge 2 ] && [ -z "$(comm -13 <(echo "$FULL" | sort) <(words | grep "point\|s8" | sort))" ]'
+show "a long draft"
+driver send-keys -t drv -l $'\e[97;9u'; sleep 0.2; driver send-keys -t drv BSpace; until_ '[ "$(words | grep "point\|s8")" = "$FULL" ]'
+check "and gives it back" '! screen | grep -q "long draft" && [ "$(words | grep "point\|s8")" = "$FULL" ]'
 
 click_on "1  Yes" 35 3; until_ '[ -s "$RUN/keys/keys-s2" ]'
 check "a permission is answered on its tile" 'grep -q 31 "$RUN/keys/keys-s2"'

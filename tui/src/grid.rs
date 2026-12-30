@@ -33,7 +33,6 @@ use unicode_width::UnicodeWidthStr;
 use crate::agents::Phase;
 use crate::chat::Later;
 use crate::chat::text::Paint;
-use crate::chat::view::Place;
 use crate::control::Tag;
 use crate::overlay::{Menu, put};
 use crate::rail::{age, kind_mark, truncate_end};
@@ -45,6 +44,13 @@ use crate::{App, Drag, Focus, MenuFor, Overlay, embed, tmux};
 const LEAST_W: u16 = 60;
 const LEAST_H: u16 = 18;
 const MOST: u16 = 3;
+/// Between two tiles, and beside the outer ones: the tiles are cards on a
+/// darker ground, and a border each side by side read as one double line.
+const GAP_W: u16 = 2;
+const GAP_H: u16 = 1;
+/// A tile's heading — the rail's picture is two rows — and the blank row
+/// under it.
+const HEAD: u16 = 2;
 
 /// tmux's name for the one subscription that says which windows had output.
 const ACTIVITY: &str = "attache_grid";
@@ -97,10 +103,10 @@ pub struct Spot {
 /// before a row more — terminals are wide — and a last row that is not full
 /// shares its whole width.
 pub fn arrange(n: usize, content: Rect) -> Vec<Rect> {
-    let across = (content.width / LEAST_W).clamp(1, MOST) as usize;
+    let across = (content.width / (LEAST_W + GAP_W)).clamp(1, MOST) as usize;
     // Without the heading and the row of names, whether or not it is needed,
     // so that one window more never costs a row of tiles.
-    let down = (content.height.saturating_sub(2) / LEAST_H).clamp(1, MOST) as usize;
+    let down = ((content.height.saturating_sub(2) + GAP_H) / (LEAST_H + GAP_H)).clamp(1, MOST) as usize;
     let shown = n.min(across * down);
     if shown == 0 || content.height < 4 {
         return Vec::new();
@@ -108,15 +114,22 @@ pub fn arrange(n: usize, content: Rect) -> Vec<Rect> {
     let square = (1..).find(|c| c * c >= shown).unwrap_or(1);
     let columns = square.max(shown.div_ceil(down)).min(across);
     let rows = shown.div_ceil(columns);
-    let height = (content.height - 1 - u16::from(n > shown)) as usize;
+    // Each tile with the gap after it, so the gaps are even; the last one's
+    // falls outside.
+    let (width, height) = (content.width as usize, (content.height - 1 - u16::from(n > shown) + GAP_H) as usize);
     let cut = |whole: usize, i: usize, of: usize| (whole * i / of) as u16;
     (0..shown)
         .map(|i| {
             let (row, column) = (i / columns, i % columns);
             let here = if row + 1 == rows { shown - columns * (rows - 1) } else { columns };
-            let (x0, x1) = (cut(content.width as usize, column, here), cut(content.width as usize, column + 1, here));
+            let (x0, x1) = (cut(width, column, here), cut(width, column + 1, here));
             let (y0, y1) = (cut(height, row, rows), cut(height, row + 1, rows));
-            Rect { x: content.x + x0, y: content.y + 1 + y0, width: x1 - x0, height: y1 - y0 }
+            Rect {
+                x: content.x + GAP_W / 2 + x0,
+                y: content.y + 1 + y0,
+                width: (x1 - x0).saturating_sub(GAP_W),
+                height: (y1 - y0).saturating_sub(GAP_H),
+            }
         })
         .collect()
 }
@@ -350,6 +363,10 @@ impl App {
         if !self.grid_up() {
             return false;
         }
+        if let (KeyCode::PageUp | KeyCode::PageDown, Some(pane)) = (key.code, self.chat_pane()) {
+            self.scroll_tile(&pane, key.code == KeyCode::PageUp, 10);
+            return true;
+        }
         match self.chat_pane() {
             Some(pane) => esc && self.h.chat.pages.get(&pane).is_some_and(|p| p.can_stop() && p.tuner.is_none()),
             None => {
@@ -431,7 +448,9 @@ impl App {
                 self.drag = if spot.page { Drag::Chat(spot.pane.clone()) } else { Drag::Done };
             }
         }
-        if spot.page {
+        if spot.page && matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+            self.scroll_tile(&spot.pane, mouse.kind == MouseEventKind::ScrollUp, 3);
+        } else if spot.page {
             self.chat_mouse(&spot.pane, mouse, spot.rect);
         } else if mouse.kind == MouseEventKind::Down(MouseButton::Right) {
             self.grid_menu(&spot.window, at);
@@ -483,6 +502,7 @@ impl App {
             for x in content.left()..content.right() {
                 if let Some(cell) = buf.cell_mut((x, y)) {
                     cell.reset();
+                    cell.set_bg(paint.desk());
                 }
             }
         }
@@ -506,7 +526,7 @@ impl App {
             }
         }
         let mut cx = close_x;
-        put(buf, &mut cx, content.y, right, close, Style::new().fg(paint.accent()).bg(paint.card()));
+        put(buf, &mut cx, content.y, right, close, Style::new().fg(paint.accent()));
         hits.push((Rect { x: close_x, y: content.y, width: cx - close_x, height: 1 }, Hit::Close));
 
         let focus = self.grid_focus().map(|s| s.window);
@@ -532,74 +552,92 @@ impl App {
         cursor
     }
 
+    /// One window as a card. Its heading is its entry on the rail — the same
+    /// picture, name and place — so the two are found by the same look; its
+    /// ground is a tint of the picture's colour, the rail's highlight on the
+    /// tile with the keyboard, and amber on one that needs the person.
     fn draw_grid_tile(&mut self, buf: &mut Buffer, spot: &Spot, on: bool, paint: Paint) -> Option<Position> {
         let r = spot.rect;
         let (word, colour, phase) = self.grid_state(&spot.window, paint);
-        let edge = Style::new().fg(match phase {
-            _ if on => paint.accent(),
-            Some(Phase::NeedsYou) => paint.amber(),
-            _ => paint.rule(),
-        });
-        let inside = Rect { x: r.x + 1, y: r.y + 1, width: r.width.saturating_sub(2), height: r.height.saturating_sub(2) };
-        // A terminal goes in before the border: a wide character cut at its
-        // edge would otherwise lie over it.
-        if !spot.page {
+        for y in r.top()..r.bottom() {
+            for x in r.left()..r.right() {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.reset();
+                }
+            }
+        }
+        let text = Rect { x: r.x + 2, y: r.y + HEAD + 1, width: r.width.saturating_sub(4), height: r.height.saturating_sub(HEAD + 1) };
+        // The edge of the tile with the keyboard, in columns and a row that
+        // every tile keeps clear.
+        if on {
+            let edge = Style::new().fg(paint.accent());
+            for y in r.y + HEAD..r.bottom() - 1 {
+                for x in [r.x, r.right() - 1] {
+                    let mut x = x;
+                    put(buf, &mut x, y, r.right(), "┃", edge);
+                }
+            }
+            let mut x = r.x;
+            put(buf, &mut x, r.bottom() - 1, r.right(), &format!("┗{}┛", "━".repeat(r.width.saturating_sub(2) as usize)), edge);
+        }
+        let mut cursor = None;
+        if spot.page && self.h.chat.pages.contains_key(&spot.pane) {
+            cursor = self.draw_tile_page(buf, text, &spot.pane, on);
+        } else if !spot.page {
+            let screen = Rect { height: text.height.saturating_sub(1), ..text };
             if let Some(lines) = self.grid.as_ref().and_then(|g| g.screens.get(&spot.pane)) {
                 let cols = self.h.pane_titles.get(&spot.pane).map_or(0, |t| t.place.width);
-                embed::draw_captured(lines, cols, buf, inside, self.outer.truecolor);
+                embed::draw_captured(lines, cols, buf, screen, self.outer.truecolor);
             }
+            let mut x = text.x;
+            put(buf, &mut x, r.bottom() - 1, r.right() - 2, "view only — double-click to use it", Style::new().fg(paint.dim()));
         }
-        let (h, v, corners) = if on { ("━", "┃", ["┏", "┓", "┗", "┛"]) } else { ("─", "│", ["╭", "╮", "╰", "╯"]) };
-        let across = h.repeat(r.width.saturating_sub(2) as usize);
-        for (y, left, end) in [(r.y, corners[0], corners[1]), (r.bottom() - 1, corners[2], corners[3])] {
-            let mut x = r.x;
-            put(buf, &mut x, y, r.right(), &format!("{left}{across}{end}"), edge);
-        }
-        for y in r.y + 1..r.bottom() - 1 {
-            for x in [r.x, r.right() - 1] {
-                let mut x = x;
-                put(buf, &mut x, y, r.right(), v, edge);
-            }
-        }
-        let cursor = if spot.page && self.h.chat.pages.contains_key(&spot.pane) {
-            // Its last row is the border's, where the page puts its status.
-            let area = Rect { height: r.height - 1, y: r.y + 1, ..inside };
-            self.draw_chat(buf, area, &spot.pane, Place::Tile { edge, heavy: on })
-        } else {
-            None
-        };
 
-        // The top edge: who it is, where, and what it is doing.
-        let Some(window) = self.window(&spot.window) else { return cursor };
-        let agent = self.window_agent(&spot.window);
-        let since = agent.filter(|a| a.since > 0).map(|a| age(a.since, crate::rail::now())).filter(|t| t != "now");
-        let state = format!(" {word}{} ", since.map(|t| format!(" {t}")).unwrap_or_default());
-        let state_x = r.right().saturating_sub(2 + state.width() as u16);
-        let (mark, mark_colour) = match agent {
-            Some(a) => kind_mark(&a.kind),
-            None => ("❯", Some(paint.dim())),
+        // The heading.
+        let Some(window) = self.window(&spot.window).cloned() else { return cursor };
+        let asks = phase == Some(Phase::NeedsYou);
+        let accent = self.rail_highlight().0.map_or(paint.accent(), |(_, ground)| ground);
+        let ground = match () {
+            _ if on => accent,
+            _ if asks => self.rgb(if paint.dark { (138, 90, 16) } else { (217, 138, 16) }),
+            _ => self.window_tint(&window, if paint.dark { 0.34 } else { 0.18 }),
         };
-        let mut x = r.x + 2;
-        put(buf, &mut x, r.y, state_x, " ", edge);
-        put(buf, &mut x, r.y, state_x, mark, mark_colour.map_or(Style::new(), |c| Style::new().fg(c)));
-        put(buf, &mut x, r.y, state_x, " ", edge);
+        let loud = on || asks;
+        let ink = match () {
+            _ if !loud => paint.mix(1.0),
+            _ if crate::chat::tile::is_light(ground) && on => paint.rgb(paint.bg.r, paint.bg.g, paint.bg.b),
+            _ => self.rgb((255, 255, 255)),
+        };
+        let base = Style::new().bg(ground).fg(ink);
+        let quiet = if loud { base } else { base.fg(paint.dim()) };
+        for y in r.y..r.y + HEAD {
+            let mut x = r.x;
+            put(buf, &mut x, y, r.right(), &" ".repeat(r.width as usize), base);
+        }
+        self.draw_picture_on(buf, r.x + 1, r.y, r.right(), &window, ground);
+        let agent = self.window_agent(&spot.window);
+        let since = agent.filter(|a| a.since > 0).map(|a| age(a.since, crate::rail::now()));
+        // An idle window says only for how long; the others say what.
+        let state = match (phase, since) {
+            (Some(Phase::Idle), since) => since.unwrap_or_default(),
+            (Some(_), Some(t)) if t != "now" => format!("● {word} {t}"),
+            (Some(_), _) => format!("● {word}"),
+            (None, _) => word.to_string(),
+        };
+        let state_x = r.right().saturating_sub(2 + state.width() as u16);
+        let mut x = r.x + 6;
         let room = state_x.saturating_sub(x + 2) as usize;
-        let title = truncate_end(&self.heading(window), room);
-        // Its colour said outright: the border under it is already in these
-        // cells, and a style without one leaves the border's faint grey.
-        put(buf, &mut x, r.y, state_x, &title, Style::new().fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
-        let place = format!("  {}", self.place(window));
-        if title.width() + place.width() < room {
-            put(buf, &mut x, r.y, state_x, &place, Style::new().fg(paint.dim()));
-        }
-        put(buf, &mut x, r.y, state_x, " ", edge);
+        put(buf, &mut x, r.y, state_x, &truncate_end(&self.heading(&window), room), base.add_modifier(Modifier::BOLD));
         let mut sx = state_x.max(x);
-        let loud = matches!(phase, Some(Phase::NeedsYou | Phase::Done));
-        put(buf, &mut sx, r.y, r.right() - 1, &state, if loud { Style::new().fg(colour).add_modifier(Modifier::BOLD) } else { Style::new().fg(colour) });
-        if !spot.page {
-            let mut x = r.x + 2;
-            put(buf, &mut x, r.bottom() - 1, r.right() - 2, " view only — double-click to use it ", Style::new().fg(paint.dim()));
+        let stressed = if loud { base } else { base.fg(colour) };
+        put(buf, &mut sx, r.y, r.right(), &state, if phase == Some(Phase::Idle) || phase.is_none() { stressed } else { stressed.add_modifier(Modifier::BOLD) });
+        let agents = self.window_agents(&spot.window).len();
+        let mut place = self.place(&window);
+        if agents > 1 {
+            place.push_str(&format!(" · {agents} agents"));
         }
+        let mut x = r.x + 6;
+        put(buf, &mut x, r.y + 1, r.right() - 1, &truncate_end(&place, r.width.saturating_sub(8) as usize), quiet);
         cursor
     }
 
@@ -607,7 +645,7 @@ impl App {
     /// comes first, so it is never the one there was no room to name.
     fn draw_grid_rest(&self, buf: &mut Buffer, content: Rect, rest: &[String], paint: Paint, hits: &mut Vec<(Rect, Hit)>) {
         let (y, right) = (content.bottom() - 1, content.right());
-        let card = Style::new().bg(paint.card());
+        let card = Style::new().bg(paint.desk());
         let mut x = content.x;
         put(buf, &mut x, y, right, &" ".repeat(content.width as usize), card);
         let mut order: Vec<(&String, (&str, Color, Option<Phase>))> = rest.iter().map(|id| (id, self.grid_state(id, paint))).collect();
@@ -627,9 +665,9 @@ impl App {
             let ground = if self.hover.is_some_and(|at| rect.contains(at)) {
                 paint.hover()
             } else if asks {
-                paint.guard_bg()
+                paint.asking()
             } else {
-                paint.card()
+                paint.desk()
             };
             let base = Style::new().bg(ground);
             let weight = if asks { base.add_modifier(Modifier::BOLD) } else { base };
@@ -705,18 +743,25 @@ mod tests {
     }
 
     #[test]
-    fn tiles_fill_the_half_and_never_overlap() {
+    fn tiles_fill_the_half_with_even_gaps() {
         for (content, most) in [(BIG, 9), (Rect { width: 155, height: 48, ..BIG }, 4), (Rect { width: 400, height: 120, ..BIG }, 9), (Rect { width: 50, height: 20, ..BIG }, 1)] {
             for n in 1..=14 {
                 let rects = arrange(n, content);
                 assert_eq!(rects.len(), n.min(most), "{n} in {content:?}");
-                let area: u32 = rects.iter().map(|r| r.area()).sum();
                 let names = u16::from(n > most);
-                assert_eq!(area, content.width as u32 * (content.height - 1 - names) as u32, "{n} in {content:?}");
                 for (i, a) in rects.iter().enumerate() {
-                    assert!(a.y > content.y && a.right() <= content.right() && a.bottom() <= content.bottom() - names);
-                    assert!(rects[i + 1..].iter().all(|b| a.intersection(*b).is_empty()));
+                    assert!(a.y > content.y && a.x > content.x && a.right() < content.right() && a.bottom() <= content.bottom() - names);
+                    // One column and one row more all round, and still apart.
+                    let near = Rect { x: a.x - 1, y: a.y, width: a.width + 2, height: a.height + 1 };
+                    assert!(rects[i + 1..].iter().all(|b| near.intersection(*b).is_empty()));
                 }
+                // Every row runs from edge to edge, and the last to the bottom.
+                for y in rects.iter().map(|r| r.y).collect::<HashSet<_>>() {
+                    let row: Vec<_> = rects.iter().filter(|r| r.y == y).collect();
+                    assert_eq!(row[0].x, content.x + 1);
+                    assert_eq!(row[row.len() - 1].right(), content.right() - 1);
+                }
+                assert_eq!(rects[rects.len() - 1].bottom(), content.bottom() - names);
             }
         }
     }

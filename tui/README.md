@@ -172,8 +172,11 @@ dashboard does not count as looked at.
 
 The grid shows a tag's windows at once in the content half: click ▦ at the
 end of a tag's chip, or `Ctrl-] w` for whatever chips are lit. Each window is
-a tile with its conversation, its permission and question buttons, and a
-draft of its own; a click gives a tile the keyboard, which makes its window
+a card headed by its picture and name as on the rail, with the last question,
+the answer to it from the beginning (its end while the agent works), and its
+permission and question buttons; the wheel reads on. The one with the
+keyboard has a draft and the status line, in rows every card keeps for them,
+so nothing moves. A click gives a tile the keyboard, which makes its window
 tmux's current one, so every other `Ctrl-]` command acts on that tile. A
 double click shows a window large, and Esc or `Ctrl-] w` goes back. Nine
 tiles at most, fewer in a small terminal (60 columns by 18 rows each at

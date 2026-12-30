@@ -16,13 +16,27 @@ mockup first, `docs/mockups/tui-grid.html` (made-up content, real cell sizes).
 - A double click on a tile shows it large; Esc goes back.
 - One line says an agent is working (the running turn's edge), in the grid
   and out of it.
+- What a tile looks like, after the first build's tiles could not be told
+  apart: a card on a darker ground, no borders, headed by its entry on the
+  rail — the same picture, name and place. It shows the last question and the
+  answer from its beginning, not the conversation's tail. Chosen on the real
+  windows (`docs/mockups/grab-grid-data.py`); a one-row heading in the
+  project's colour was drawn too, and the owner has not ruled it out.
+- Giving a tile the keyboard moves nothing on it.
 
 Three other layouts were drawn and not chosen (one large with the rest in
 short, tall columns, busy ones larger): commit ea0bc56 has them.
 
 ## How it works
 
-- How many fit: `across = width / 60`, `down = height / 18`, each from 1 to 3.
+- The last two rows of every tile are kept for the draft and the status line,
+  blank until it has the keyboard; the columns its edge is drawn in are kept
+  too. A draft longer than a row lies over the text instead of pushing it.
+  An unsent draft on a tile without the keyboard stays in its row, dim.
+- An agent at work, or waiting on the person, shows the end of what it said
+  instead of the beginning. Frames, times, figures and Copy are on the page
+  itself, a double click away (`tui/src/chat/tile.rs`).
+- How many fit: 60 by 18 each with the gaps between, from 1 to 3 each way.
   60 by 18 is a guess at the smallest tile worth reading, still to be tried.
 - The shape: `columns = ceil(sqrt(n))` within `across`, `rows = ceil(n /
   columns)`. A last row that is not full shares its whole width.

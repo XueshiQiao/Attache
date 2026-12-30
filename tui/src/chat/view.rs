@@ -27,12 +27,25 @@ pub struct Cache {
     entries: HashMap<String, (u64, Vec<Line>)>,
 }
 
+impl Cache {
+    /// The lines kept under `key`, when they were made from the same thing.
+    pub(super) fn get(&self, key: &str, hash: u64) -> Option<Vec<Line>> {
+        self.entries.get(key).filter(|(h, _)| *h == hash).map(|(_, lines)| lines.clone())
+    }
+    pub(super) fn put(&mut self, key: String, hash: u64, lines: Vec<Line>) {
+        self.entries.insert(key, (hash, lines));
+    }
+    pub(super) fn keep(&mut self, keys: &HashSet<String>) {
+        self.entries.retain(|k, _| keys.contains(k));
+    }
+}
+
 const SHUT_LINES: usize = 12;
 
 /// The note attache-host puts where Claude Code compacted the conversation.
 const COMPACTED: &str = "Earlier conversation was compacted";
 
-fn hash_of(el: &Element, width: usize, values: u64, dark: bool, open: &HashSet<String>) -> u64 {
+pub(super) fn hash_of(el: &Element, width: usize, values: u64, dark: bool, open: &HashSet<String>) -> u64 {
     let mut h = DefaultHasher::new();
     el.hash(&mut h);
     // A row opened or shut is drawn again; a fold carries that itself.
@@ -45,7 +58,7 @@ fn hash_of(el: &Element, width: usize, values: u64, dark: bool, open: &HashSet<S
 }
 
 /// A line cut to `width` with an ellipsis.
-fn cut(runs: Vec<Run>, width: usize) -> Vec<Run> {
+pub(super) fn cut(runs: Vec<Run>, width: usize) -> Vec<Run> {
     let mut out = Vec::new();
     let mut used = 0;
     let total: usize = runs.iter().map(Run::width).sum();
@@ -73,7 +86,7 @@ fn cut(runs: Vec<Run>, width: usize) -> Vec<Run> {
     out
 }
 
-fn plain(text: &str, style: Style) -> Vec<Run> {
+pub(super) fn plain(text: &str, style: Style) -> Vec<Run> {
     vec![Run::new(text.to_string(), style)]
 }
 
@@ -120,7 +133,7 @@ fn pre(text: &str, width: usize, style: Style, indent: &str, max: usize, open: b
 /// the bottom right. Copy is there because a selection dragged over several
 /// lines in the outer terminal takes the frame's bars with it.
 #[derive(Clone, Default)]
-struct Frame {
+pub(super) struct Frame {
     /// Drawn dashed, its text dim: not sent yet.
     pending: bool,
     /// Bottom left: mid-turn, sending….
@@ -218,19 +231,6 @@ fn user_box(text: &str, width: usize, g: &mut Ctx, f: &Frame) -> Vec<Line> {
     out
 }
 
-/// What a page is drawn in.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Place {
-    /// The content half, or what the way back to the grid leaves of it.
-    Whole,
-    /// Its own pane of a window split into panes.
-    Pane,
-    /// A tile of the grid, inside the border: the draft is one row under a
-    /// rule that joins the border, and the area's last row is the border's
-    /// own, where the status line goes.
-    Tile { edge: Style, heavy: bool },
-}
-
 /// How wide the agent's side of the conversation is drawn. A chat whose
 /// replies run the whole width of a wide terminal reads oddly (the owner,
 /// 2026-12-01): four fifths of the column, but never under 72 cells — code
@@ -241,7 +241,7 @@ fn reply_width(column: usize) -> usize {
 }
 
 /// Epoch seconds now.
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -294,20 +294,20 @@ fn away(secs: i64) -> String {
 /// turn that answered two messages (the second queued into it) is one
 /// turn, not something hung on the first message.
 #[derive(Clone)]
-struct Footer {
+pub(super) struct Footer {
     /// `turn:` and the message that started it: what a click opens.
     key: String,
-    took: Option<(String, Style)>,
+    pub(super) took: Option<(String, Style)>,
     end: Option<String>,
     /// While the turn runs: the rest of what the agent says of itself on
     /// its own working line (`↓ 1.3k tokens`, `thinking with xhigh
     /// effort`), in the agent's words. This edge is the one line that says
     /// an agent is working; a second one over the composer said the same
     /// thing twice (the owner, 2026-12-30).
-    live: Vec<String>,
-    running: bool,
-    /// Stop, when a click (or Esc, which it then says) stops the turn.
-    stop: Option<&'static str>,
+    pub(super) live: Vec<String>,
+    pub(super) running: bool,
+    /// Stop, when a click stops the turn (or Esc, which it then says).
+    pub(super) stop: Option<&'static str>,
     turn: Option<rows::Turn>,
     /// The agent's words in the turn, for Copy.
     copy: String,
@@ -319,7 +319,7 @@ struct Footer {
 /// says the conversation last moved (`previous_at`) — or, for the latest,
 /// at the status's `last_at` once the agent is done. True when a running
 /// clock is drawn.
-fn frames(
+pub(super) fn frames(
     elements: &[Element],
     working: bool,
     activity: Option<&(String, Option<String>)>,
@@ -574,7 +574,7 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
     out
 }
 
-fn fold_line(f: &Fold, width: usize, g: &mut Ctx) -> Line {
+pub(super) fn fold_line(f: &Fold, width: usize, g: &mut Ctx) -> Line {
     let dim = Style::new().fg(g.paint.dim());
     let mut parts = Vec::new();
     if f.thoughts > 0 {
@@ -645,7 +645,7 @@ fn tool_lines(row: &Row, width: usize, g: &mut Ctx, open: &HashSet<String>) -> V
     out
 }
 
-fn element_lines(el: &Element, width: usize, g: &mut Ctx, open: &HashSet<String>) -> Vec<Line> {
+pub(super) fn element_lines(el: &Element, width: usize, g: &mut Ctx, open: &HashSet<String>) -> Vec<Line> {
     match el {
         // Drawn with their frames by the page itself (`frames`), which
         // knows the turns around them; this is the bare shape.
@@ -746,7 +746,7 @@ fn composer_place(page: &Page, at: Position, clamp: bool) -> Option<usize> {
 }
 
 /// What Copy Message copies for a row: what was said, as it was written.
-fn source_text(row: &Row) -> Option<String> {
+pub(super) fn source_text(row: &Row) -> Option<String> {
     match row {
         Row::User { text, .. } | Row::Agent { text, .. } | Row::Narration { text, .. } | Row::Thinking { text, .. } => Some(text.clone()),
         Row::Output { text, .. } | Row::Note { text, .. } => Some(text.clone()),
@@ -857,7 +857,7 @@ fn tight(el: &Element) -> bool {
 /// A picture in half-block characters: the upper half of each cell is the
 /// foreground, the lower half the background, so a cell holds two pixels.
 /// Transparent pixels show the terminal's own background.
-fn draw_blocks(buf: &mut Buffer, images: &mut super::images::Images, p: &super::images::Placement, paint: Paint) {
+pub(super) fn draw_blocks(buf: &mut Buffer, images: &mut super::images::Images, p: &super::images::Placement, paint: Paint) {
     let Some(small) = images.blocks(&p.key, p.cols, p.rows_total) else { return };
     let over = |px: &image::Rgba<u8>| {
         let a = px[3] as f64 / 255.0;
@@ -877,7 +877,7 @@ fn draw_blocks(buf: &mut Buffer, images: &mut super::images::Images, p: &super::
 
 /// Write one line at `y` from `x`, no further than `right`, and note where
 /// each clickable run landed.
-fn draw_line(buf: &mut Buffer, x: u16, y: u16, right: u16, line: &Line, hits: &mut Vec<(Rect, Target)>) {
+pub(super) fn draw_line(buf: &mut Buffer, x: u16, y: u16, right: u16, line: &Line, hits: &mut Vec<(Rect, Target)>) {
     let mut at = x;
     for run in &line.runs {
         let start = at;
@@ -885,6 +885,67 @@ fn draw_line(buf: &mut Buffer, x: u16, y: u16, right: u16, line: &Line, hits: &m
         if let Some(t) = &run.target {
             if at > start {
                 hits.push((Rect { x: start, y, width: at - start, height: 1 }, t.clone()));
+            }
+        }
+    }
+}
+
+/// Lines `first`… of a conversation from row `top`, the selection laid on
+/// them, their links collected, and each picture's visible rows placed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_lines(
+    buf: &mut Buffer,
+    lines: &[Line],
+    first: usize,
+    x: u16,
+    top: u16,
+    right: u16,
+    sel: Option<((usize, u16), (usize, u16))>,
+    sel_bg: ratatui::style::Color,
+    hits: &mut Vec<(Rect, Target)>,
+    placements: &mut Vec<super::images::Placement>,
+) {
+    for (i, line) in lines.iter().enumerate() {
+        let y = top + i as u16;
+        draw_line(buf, x, y, right, line, hits);
+        if let Some(((l0, c0), (l1, c1))) = sel {
+            let abs = first + i;
+            if abs >= l0 && abs <= l1 {
+                let lw = line.width().max(1) as u16;
+                let from = if abs == l0 { c0 } else { 0 };
+                let to = if abs == l1 { (c1 + 1).min(lw) } else { lw };
+                for cx in from..to {
+                    if let Some(cell) = buf.cell_mut((x + cx, y)) {
+                        cell.set_bg(sel_bg);
+                    }
+                }
+            }
+        }
+        if let Some(slot) = &line.image {
+            match placements.last_mut() {
+                Some(p) if p.key == slot.key && p.from + p.rows == slot.row => p.rows += 1,
+                _ => placements.push(super::images::Placement {
+                    key: slot.key.clone(),
+                    x: x + slot.indent,
+                    y,
+                    cols: slot.cols,
+                    rows: 1,
+                    from: slot.row,
+                    rows_total: slot.rows,
+                    z: super::images::PAGE_Z,
+                }),
+            }
+        }
+    }
+}
+
+/// Every cell of what the pointer is over, on a lighter ground.
+pub(super) fn light_hover(buf: &mut Buffer, hits: &[(Rect, Target)], hover: Option<&Target>, lit: ratatui::style::Color) {
+    let Some(t) = hover else { return };
+    for (r, _) in hits.iter().filter(|(_, h)| h == t) {
+        for cx in r.x..r.right() {
+            if let Some(cell) = buf.cell_mut((cx, r.y)) {
+                cell.set_bg(lit);
             }
         }
     }
@@ -946,7 +1007,7 @@ fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx
 /// `hover` is what the pointer is over.
 /// `working_line`: whether to say here that the agent is working. The
 /// running turn's edge says it (`frames`), so only when that is out of view.
-fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, working_line: bool, stop: &str) -> Vec<Line> {
+pub(super) fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, working_line: bool, stop: &str) -> Vec<Line> {
     let card = Style::new().bg(g.paint.card());
     let dim = Style::new().fg(g.paint.dim());
     let accent = Style::new().fg(g.paint.accent());
@@ -1087,30 +1148,21 @@ impl App {
     /// pictures — is added to, never replaced; `draw` empties them first.
     /// `tiled`: a page over its own pane, with no tabs, and the keyboard
     /// only when its pane is tmux's active one.
-    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, place: Place) -> Option<Position> {
+    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, tiled: bool) -> Option<Position> {
         let paint = self.paint();
-        let tile = match place {
-            Place::Tile { edge, heavy } => Some((edge, heavy)),
-            _ => None,
-        };
-        let window_id = self.page_window(pane).map(|w| w.id.clone()).unwrap_or_default();
+        let window_id = self.current_window().map(|w| w.id.clone()).unwrap_or_default();
         let pane_count = self.pane_count(&window_id);
-        // The grid shows a window's one page, whatever its panes.
-        let several = pane_count > 1 && tile.is_none();
+        let several = pane_count > 1;
         let zoomed = self.window_zoomed(&window_id);
         // Zoomed, the page is the one pane on the screen and the tabs are
         // the way to the others; side by side, each agent has its page.
-        let tabs = if tile.is_some() || (place == Place::Pane && !zoomed) { Vec::new() } else { self.pane_tabs(pane) };
-        let active = match place {
-            Place::Whole => true,
-            Place::Pane => self.current_window().is_some_and(|w| w.pane == pane),
-            Place::Tile { .. } => self.current_window().is_some_and(|w| w.id == window_id),
-        };
+        let tabs = if tiled && !zoomed { Vec::new() } else { self.pane_tabs(pane) };
+        let active = !tiled || self.current_window().is_some_and(|w| w.pane == pane);
         // While there is a grid, Esc is the way back to it and stops nothing.
         let stop_label = if self.grid.is_some() { "Stop" } else { "Esc: Stop" };
         let focused = active && self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
-        let cwd = self.page_window(pane).map(|w| w.path.clone());
+        let cwd = self.current_window().map(|w| w.path.clone());
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
@@ -1123,7 +1175,7 @@ impl App {
         g.cell = if cell.0 > 0 && cell.1 > 0 { cell } else { (8, 16) };
         g.blocks = graphics == crate::outer::Graphics::Blocks;
         let images_version = chat.images.version;
-        let margin: u16 = if area.width >= 60 && tile.is_none() { 2 } else { 1 };
+        let margin: u16 = if area.width >= 60 { 2 } else { 1 };
         let x = area.x + margin;
         let right = area.right().saturating_sub(margin);
         let width = right.saturating_sub(x) as usize;
@@ -1138,18 +1190,13 @@ impl App {
             Some(Phase::Done) => ("● ", paint.green()),
             _ => ("○ ", paint.dim()),
         };
-        // A tile's top edge has said both.
-        if tile.is_none() {
-            head.push(Run::new(dot, Style::new().fg(color)));
-            head.push(Run::new(page.agent.as_ref().map(|a| a.label().to_string()).unwrap_or_else(|| "Agent".into()), bold(Style::new())));
-        }
+        head.push(Run::new(dot, Style::new().fg(color)));
+        head.push(Run::new(page.agent.as_ref().map(|a| a.label().to_string()).unwrap_or_else(|| "Agent".into()), bold(Style::new())));
         let mut facts = Vec::new();
         let instant = std::time::Instant::now();
         let (model, effort) = page.model_now();
         if let Some(m) = &model {
-            if !head.is_empty() {
-                head.push(Run::new("  ", dim));
-            }
+            head.push(Run::new("  ", dim));
             head.extend(super::tuner::chip(m, effort.as_deref(), page.picked.as_ref().map(|p| p.at), paint, instant));
         }
         chat.moving |= page.animating(instant);
@@ -1167,8 +1214,7 @@ impl App {
             }
         }
         if !facts.is_empty() {
-            let lead = if model.is_some() { " · " } else if head.is_empty() { "" } else { "  " };
-            head.push(Run::new(format!("{lead}{}", facts.join(" · ")), dim));
+            head.push(Run::new(format!("{}{}", if model.is_some() { " · " } else { "  " }, facts.join(" · ")), dim));
         }
         let button = " Terminal ";
         // In a window of several panes, tmux's zoom: this pane alone, or
@@ -1179,20 +1225,11 @@ impl App {
         // The status line goes under the composer, where a terminal
         // program keeps its own (the owner's call, 2026-11-29).
         let status_y = area.bottom().saturating_sub(1);
-        let start = right.saturating_sub(str_width(button) as u16);
-        if tile.is_some() {
-            if !head.is_empty() {
-                let mut on_edge = vec![Run::new(" ", dim)];
-                on_edge.extend(cut(head, width.saturating_sub(2)));
-                on_edge.push(Run::new(" ", dim));
-                draw_line(buf, x, status_y, right, &Line::of(on_edge), &mut hits);
-            }
-        } else {
-            draw_line(buf, x, status_y, right, &Line::of(head), &mut hits);
-            let mut bx = start;
-            crate::overlay::put(buf, &mut bx, status_y, right, button, Style::new().fg(paint.accent()).bg(paint.card()));
-            hits.push((Rect { x: start, y: status_y, width: bx - start, height: 1 }, Target::Terminal));
-        }
+        draw_line(buf, x, status_y, right, &Line::of(head), &mut hits);
+        let mut bx = right.saturating_sub(str_width(button) as u16);
+        let start = bx;
+        crate::overlay::put(buf, &mut bx, status_y, right, button, Style::new().fg(paint.accent()).bg(paint.card()));
+        hits.push((Rect { x: start, y: status_y, width: bx - start, height: 1 }, Target::Terminal));
         if let Some(z) = zoom {
             let mut zx = start.saturating_sub(str_width(z) as u16 + 1);
             let zstart = zx;
@@ -1202,42 +1239,30 @@ impl App {
 
         // The composer, from the bottom up.
         let can_type = page.can_type();
-        // A tile has no room for a box: a rule across it, then the rows.
-        let inner_w = width.saturating_sub(if tile.is_some() { 2 } else { 4 }).max(4);
+        let inner_w = width.saturating_sub(4).max(4);
         let (lines, (crow, ccol)) = page.composer.layout(inner_w);
-        let shown_rows = lines.len().clamp(1, if tile.is_some() { 4 } else { 6 });
-        let box_h = shown_rows as u16 + if tile.is_some() { 1 } else { 2 };
+        let shown_rows = lines.len().clamp(1, 6);
+        let box_h = shown_rows as u16 + 2;
         let box_top = status_y.saturating_sub(box_h);
         let border = Style::new().fg(if can_type && focused { paint.accent() } else { paint.faint() });
-        let text_right = if tile.is_some() { right } else { right.saturating_sub(2) };
-        if let Some((edge, heavy)) = tile {
-            let (l, r) = if heavy { ("┠", "┨") } else { ("├", "┤") };
-            let mut tx = area.x.saturating_sub(1);
-            crate::overlay::put(buf, &mut tx, box_top, area.right() + 1, &format!("{l}{}{r}", "─".repeat(area.width as usize)), edge);
-        } else {
-            let top_line = format!("╭{}╮", "─".repeat(width.saturating_sub(2)));
-            let mut tx = x;
-            crate::overlay::put(buf, &mut tx, box_top, right, &top_line, border);
-        }
+        let top_line = format!("╭{}╮", "─".repeat(width.saturating_sub(2)));
+        let mut tx = x;
+        crate::overlay::put(buf, &mut tx, box_top, right, &top_line, border);
         let first = crow.saturating_sub(shown_rows - 1).min(lines.len().saturating_sub(shown_rows));
         for r in 0..shown_rows {
             let y = box_top + 1 + r as u16;
             let mut lx = x;
-            if tile.is_some() {
-                crate::overlay::put(buf, &mut lx, y, right, if r == 0 { "›" } else { " " }, bold(border));
-            } else {
-                crate::overlay::put(buf, &mut lx, y, right, "│", border);
-                let mut ex = right.saturating_sub(1);
-                crate::overlay::put(buf, &mut ex, y, right, "│", border);
-            }
+            crate::overlay::put(buf, &mut lx, y, right, "│", border);
+            let mut ex = right.saturating_sub(1);
+            crate::overlay::put(buf, &mut ex, y, right, "│", border);
             let mut cx = x + 2;
             if let (Some(offer), 0) = (page.suggestion(), r) {
                 // Claude's own suggestion, faint as Claude draws it, and the
                 // key that takes it. Taking it fills this composer only.
                 let take = "  Tab / → to use";
-                let room = text_right.saturating_sub(str_width(take) as u16);
+                let room = right.saturating_sub(2).saturating_sub(str_width(take) as u16);
                 crate::overlay::put(buf, &mut cx, y, room, offer, Style::new().fg(paint.faint()).add_modifier(Modifier::ITALIC));
-                crate::overlay::put(buf, &mut cx, y, text_right, take, Style::new().fg(paint.faint()));
+                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), take, Style::new().fg(paint.faint()));
             } else if page.composer.text.is_empty() && r == 0 {
                 let hint = if can_type {
                     format!("Message {}…", page.agent.as_ref().map(|a| a.label()).unwrap_or("the agent"))
@@ -1248,12 +1273,12 @@ impl App {
                 } else {
                     "The agent is not there to take a message".into()
                 };
-                crate::overlay::put(buf, &mut cx, y, text_right, &hint, Style::new().fg(paint.faint()));
+                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), &hint, Style::new().fg(paint.faint()));
             } else if let Some(text) = lines.get(first + r) {
-                crate::overlay::put(buf, &mut cx, y, text_right, text, Style::new());
+                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), text, Style::new());
             }
         }
-        let text_area = Rect { x: x + 2, y: box_top + 1, width: text_right.saturating_sub(x + 2), height: shown_rows as u16 };
+        let text_area = Rect { x: x + 2, y: box_top + 1, width: right.saturating_sub(2).saturating_sub(x + 2), height: shown_rows as u16 };
         page.composer_area = Some((text_area, first));
         let sel_bg = paint.selection();
         for (row, from, to) in page.composer.selected_cells() {
@@ -1266,21 +1291,19 @@ impl App {
                 }
             }
         }
-        let bottom = if tile.is_some() { status_y } else { box_top + box_h - 1 };
-        if tile.is_none() {
-            let mut bxx = x;
-            crate::overlay::put(buf, &mut bxx, bottom, right, &format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border);
-            // Both keys together at the right of the bottom edge: the one that
-            // sends, and just before it the one that does not.
-            let hint = " Shift+Enter: new line · ";
-            let send = "Enter: Send ";
-            let mut sx = right.saturating_sub(str_width(send) as u16 + 2);
-            let s0 = sx;
-            let mut hx = s0.saturating_sub(str_width(hint) as u16).max(x + 2);
-            crate::overlay::put(buf, &mut hx, bottom, s0, hint, Style::new().fg(paint.faint()));
-            crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if can_type { paint.accent() } else { paint.faint() }));
-            hits.push((Rect { x: s0, y: bottom, width: sx - s0, height: 1 }, Target::Send));
-        }
+        let bottom = box_top + box_h - 1;
+        let mut bxx = x;
+        crate::overlay::put(buf, &mut bxx, bottom, right, &format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border);
+        // Both keys together at the right of the bottom edge: the one that
+        // sends, and just before it the one that does not.
+        let hint = " Shift+Enter: new line · ";
+        let send = "Enter: Send ";
+        let mut sx = right.saturating_sub(str_width(send) as u16 + 2);
+        let s0 = sx;
+        let mut hx = s0.saturating_sub(str_width(hint) as u16).max(x + 2);
+        crate::overlay::put(buf, &mut hx, bottom, s0, hint, Style::new().fg(paint.faint()));
+        crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if can_type { paint.accent() } else { paint.faint() }));
+        hits.push((Rect { x: s0, y: bottom, width: sx - s0, height: 1 }, Target::Send));
         let cursor = (can_type && focused)
             .then(|| Position { x: x + 2 + ccol as u16, y: box_top + 1 + (crow - first) as u16 })
             .filter(|p| p.x < right && p.y < bottom);
@@ -1469,39 +1492,7 @@ impl App {
         // Each picture's visible rows: where its top shows and how much of it.
         let mut placements: Vec<super::images::Placement> = Vec::new();
         let sel = page.selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-        let sel_bg = paint.selection();
-        for (i, line) in all[start..(start + view_h).min(total)].iter().enumerate() {
-            let y = top + i as u16;
-            draw_line(buf, x, y, right, line, &mut hits);
-            if let Some(((l0, c0), (l1, c1))) = sel {
-                let abs = start + i;
-                if abs >= l0 && abs <= l1 {
-                    let lw = line.width().max(1) as u16;
-                    let from = if abs == l0 { c0 } else { 0 };
-                    let to = if abs == l1 { (c1 + 1).min(lw) } else { lw };
-                    for cx in from..to {
-                        if let Some(cell) = buf.cell_mut((x + cx, y)) {
-                            cell.set_bg(sel_bg);
-                        }
-                    }
-                }
-            }
-            if let Some(slot) = &line.image {
-                match placements.last_mut() {
-                    Some(p) if p.key == slot.key && p.from + p.rows == slot.row => p.rows += 1,
-                    _ => placements.push(super::images::Placement {
-                        key: slot.key.clone(),
-                        x: x + slot.indent,
-                        y,
-                        cols: slot.cols,
-                        rows: 1,
-                        from: slot.row,
-                        rows_total: slot.rows,
-                        z: super::images::PAGE_Z,
-                    }),
-                }
-            }
-        }
+        paint_lines(buf, &all[start..(start + view_h).min(total)], start, x, top, right, sel, paint.selection(), &mut hits, &mut placements);
         // How far up, when not at the bottom.
         if page.scroll > 0 {
             let label = format!(" ↓ {} more ", page.scroll);
@@ -1522,16 +1513,7 @@ impl App {
         // Whatever the pointer is over is lit wherever it was drawn — a
         // button, a link, a fold, every line of an answer — so the page
         // answers the pointer before the click.
-        if let Some(t) = &hover {
-            let lit = paint.hover();
-            for (r, _) in hits.iter().filter(|(_, h)| h == t) {
-                for cx in r.x..r.right() {
-                    if let Some(cell) = buf.cell_mut((cx, r.y)) {
-                        cell.set_bg(lit);
-                    }
-                }
-            }
-        }
+        light_hover(buf, &hits, hover.as_ref(), paint.hover());
         chat.hits.extend(hits);
         chat.wanted.extend(wanted);
         chat.want_images.extend(want_images);

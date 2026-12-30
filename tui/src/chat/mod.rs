@@ -17,6 +17,7 @@ pub mod images;
 pub mod markdown;
 pub mod rows;
 pub mod text;
+pub mod tile;
 pub mod tuner;
 pub mod view;
 
@@ -112,6 +113,11 @@ pub struct Page {
     /// Lines up from the bottom; 0 follows new rows as they come.
     pub scroll: usize,
     pub last_height: usize,
+    /// On a tile of the grid (`tile.rs`): how far it is scrolled, and what
+    /// that counts from — the question shown, and whether from the answer's
+    /// end.
+    pub tile_scroll: usize,
+    pub tile_of: (String, bool),
     pub composer: composer::Composer,
     /// A risky answer pressed once, waiting for its second press.
     pub armed: Option<(String, u32)>,
@@ -186,6 +192,8 @@ impl Page {
             open: HashSet::new(),
             scroll: 0,
             last_height: 0,
+            tile_scroll: 0,
+            tile_of: Default::default(),
             composer: composer::Composer::default(),
             armed: None,
             esc_armed: false,

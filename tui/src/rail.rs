@@ -1384,6 +1384,64 @@ impl App {
         }
     }
 
+    /// A window's picture, both its rows, on a ground of another colour than
+    /// the terminal's — a tile's heading on the grid. A picture shows only
+    /// under cells with no ground, so its transparent corners would be holes
+    /// in the heading: it is a copy laid on that colour (`GROUNDED`).
+    pub fn draw_picture_on(&self, buf: &mut Buffer, x: u16, y: u16, right: u16, window: &Window, ground: Color) {
+        let style = Style::new().bg(ground);
+        for line in 0..2 {
+            self.draw_picture(buf, x, y + line as u16, right, window, line, style, false, true);
+        }
+        let Some((r, g, b)) = colour_rgb(ground) else { return };
+        if let Some(p) = self.rail_pictures.borrow_mut().last_mut().filter(|p| p.x == x && p.y == y && p.rows == 2) {
+            // Until the picture itself is there, it is asked for as it is.
+            if self.chat.images.ready(&p.key).is_some() {
+                p.key = format!("{}{GROUNDED}{r:02x}{g:02x}{b:02x}", p.key);
+            }
+        }
+    }
+
+    /// The terminal's background, `t` of the way to a window's own colour:
+    /// its picture's, else the one its letters stand on.
+    pub fn window_tint(&self, window: &Window, t: f64) -> Color {
+        let name = self.h.repos.get(&window.id).map_or_else(|| folder_name(&window.path), |r| r.name.clone());
+        let icon = host::icon_for(&self.h.icons, &window.path);
+        let own = match icon.map(|i| &i.kind) {
+            Some(host::IconKind::Image(path)) => {
+                let key = icon_key(&self.h.name, path);
+                self.chat.images.ready(&key).map(|ready| self.vivid_colour(&key, &ready.image))
+            }
+            _ => icon.and_then(|i| i.colour),
+        };
+        let (r, g, b) = own.or_else(|| colour_rgb(picture_colour(&name))).unwrap_or((128, 128, 128));
+        let bg = self.paint().bg;
+        let mix = |from: u8, to: u8| (from as f64 + (to as f64 - from as f64) * t).round() as u8;
+        self.rgb((mix(bg.r, r), mix(bg.g, g), mix(bg.b, b)))
+    }
+
+    /// A picture's colour as a person would name it: its pixels weighed by
+    /// how colourful they are, where the plain average of an icon is a grey.
+    fn vivid_colour(&self, key: &str, image: &image::RgbaImage) -> (u8, u8, u8) {
+        let kept = format!("vivid:{key}");
+        if let Some(c) = self.icon_colours.borrow().get(&kept) {
+            return *c;
+        }
+        let (mut sum, mut n) = ([0f64; 3], 0f64);
+        for px in image.pixels().filter(|p| p[3] > 128) {
+            let (most, least) = (px[0].max(px[1]).max(px[2]) as f64, px[0].min(px[1]).min(px[2]) as f64);
+            // A little for every pixel, so a grey icon has its grey.
+            let weight = 0.001 + if most > 0.0 { ((most - least) / most).powi(2) } else { 0.0 };
+            for (s, v) in sum.iter_mut().zip([px[0], px[1], px[2]]) {
+                *s += v as f64 * weight;
+            }
+            n += weight;
+        }
+        let c = if n == 0.0 { (128, 128, 128) } else { ((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8) };
+        self.icon_colours.borrow_mut().insert(kept, c);
+        c
+    }
+
     /// The agent's badge, two cells on the bottom-right of the picture —
     /// about a square, half the picture's width — when the terminal shows
     /// pictures. It sits above the icon (`BADGE_Z`), whose pixels show
@@ -1462,7 +1520,8 @@ impl App {
             if self.chat.images.ready(&p.key).is_some() {
                 continue;
             }
-            if p.key.starts_with(crate::avatar::PREFIX) {
+            // A copy laid on a colour is made from the drawn one below.
+            if p.key.starts_with(crate::avatar::PREFIX) && !p.key.contains(GROUNDED) {
                 // Its size in cells ends its key: 4 by 2 on the rail, 2 by 1
                 // in a menu.
                 let mut f = p.key.rsplit(':').map(|n| n.parse::<u32>().ok());
