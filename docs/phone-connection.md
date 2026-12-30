@@ -95,9 +95,11 @@ encrypted and up in 5.3 s, down in 0.7 s and the same after decrypting.
 the host (`TailscaleManager.pathTo`), and only behind a Peer Relay or DERP
 asks the host for the storage. A download the storage drops is carried on by
 SFTP from the last whole piece. Checked on the emulator with a pretended
-relay and a stand-in storage (`scripts/emulator-check.sh`); how much faster
-it is on a phone behind the real relay is still to be measured: the "receive
-file" timing says `via=storage` and its speed. A host reached through another
+relay and a stand-in storage (`scripts/emulator-check.sh`), and measured the
+same evening on the owner's phone on 5G behind the real relay: 27.8 MB in
+5.7 s (4.0 s of it the host's encrypting and uploading), where the relay
+takes 66 s. The "receive file" timing says `via=storage` and its speed. From
+the phone to the host is not measured there yet. A host reached through another
 VPN or a jump host counts as having no relay, since the app cannot see one.
 
 ## What the phone does now
