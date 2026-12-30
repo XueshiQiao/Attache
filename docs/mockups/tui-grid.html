@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>TUI grid — mockup</title>
+<!--
+  A mockup, not the TUI: every window, message and number in it is made up.
+  What is real is the size. It draws character cells, 270 columns by 62 rows,
+  the rail 44 wide, so a tile holds exactly as much text as it would in the
+  terminal; the colours are tui/src/chat/text.rs's steps from the background.
+  URL switches, for screenshots: ?n=9 ?dark ?still ?zoom=ID ?focus=ID ?drag
+-->
+<style>
+  html,body{margin:0;background:#d9d4c4;font:13px -apple-system,"PingFang SC",sans-serif;color:#222}
+  body.dark{background:#0c0d10;color:#ccc}
+  #bar{display:flex;gap:18px;align-items:center;padding:8px 14px;flex-wrap:wrap}
+  #bar b{font-weight:600}
+  button{font:inherit;padding:2px 10px;border:1px solid #9995;border-radius:6px;background:#fff8;color:inherit;cursor:pointer}
+  .dark button{background:#fff1}
+  button.on{background:#2864be;color:#fff;border-color:#2864be}
+  #wrap{position:relative;margin:0 10px 10px}
+  canvas{display:block;width:100%;border-radius:8px;box-shadow:0 6px 30px #0004}
+  #ime{position:absolute;opacity:0;border:0;padding:0;width:20px;height:16px;resize:none;pointer-events:none}
+  .hint{opacity:.7}
+</style>
+<body>
+<div id="bar">
+  <b>网格预览（内容都是假的）</b>
+  <span>窗口数 <span id="counts"></span></span>
+  <span><button id="theme">深色 / 浅色</button> <button id="reset">重来</button></span>
+  <span class="hint">单击一格：选中并打字 · 双击：放大，Esc 返回 · 点选项：批准 · 滚轮：翻看这一格 · 从左边拖一个窗口进来（先点 All）</span>
+</div>
+<div id="wrap"><canvas id="c"></canvas><textarea id="ime" autocomplete="off" spellcheck="false"></textarea></div>
+<script>
+const Q = new URLSearchParams(location.search);
+const COLS = 270, ROWS = 62, RAIL = 44, CW = 8, CH = 17, FS = 13;
+const still = Q.has('still');
+let dark = Q.has('dark');
+
+// ---- colours: steps from the background toward the text
+const hex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+const css = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+let P = {};
+function paint() {
+  const bg = hex(dark ? '#1b1d22' : '#fff9e6'), fg = hex(dark ? '#d8dae0' : '#1a1a1a');
+  const mix = (t, to = fg) => css(bg.map((b, i) => Math.round(b + (to[i] - b) * t)));
+  const pick = (d, l) => css(dark ? d : l);
+  P = {
+    bg: css(bg), fg: css(fg), dim: mix(.55), faint: mix(.35), rule: mix(.18), card: mix(.07), hover: mix(.14), sel: mix(.12),
+    accent: pick([110,160,230],[40,100,190]), amber: pick([226,176,90],[176,112,10]),
+    green: pick([130,190,120],[40,130,50]), red: pick([230,110,110],[190,40,40]),
+    code: pick([232,168,124],[160,70,30]), claude: css([217,119,87]), agy: css([80,150,235]),
+    amberCard: mix(.13, dark ? [226,176,90] : [214,140,20]), white: '#fff',
+  };
+}
+paint();
+
+// ---- the made-up windows
+const TAGS = { dev: ['Dev', '#2f7fd6'], daily: ['Daily', '#2f9e55'] };
+const U = (u, t) => ({ u, t }), A = a => ({ a }), F = (f, live) => ({ f, live }), E = e => ({ e });
+function freshWindows() {
+  return [
+    { id: 1, title: '侧栏闪烁的修复', repo: 'Attache', branch: 'fix/rail-flicker', kind: 'claude', phase: 'working', secs: 192, tags: ['dev'], ctx: 41, cost: 3.18,
+      rows: [
+        U('侧栏在切换窗口的时候会闪一下，你查一下是哪里重画了', '14:02'), F('Thought · 9 steps'),
+        A('找到了：切换窗口时，**整个侧栏的每一行都被清空再画一遍**，中间有一帧是空的。\n\n- 窗口列表先收到「当前窗口变了」\n- 然后才收到新的标题，这两步之间画了一次空标题\n\n我准备让标题沿用上一次的值，直到新的到了再换。'),
+        E('1m 48s · Opus 5.6 · 96% cached · $0.61'),
+        U('可以，改吧，改完跑一下测试', '14:06'), F('4 steps'),
+        A('改好了 `rail.rs` 里取标题的地方，现在在跑测试。') , F('6 steps  Bash  cargo test --release', true) ] },
+    { id: 2, title: '手机端发长消息会丢字', repo: 'AttacheAndroid', branch: 'main', kind: 'claude', phase: 'ask', secs: 64, tags: ['dev'], ctx: 63, cost: 7.42,
+      rows: [
+        U('长消息发出去以后只剩前面一半，看看', '13:51'), F('Thought · 14 steps'),
+        A('原因是输入框在 agent 还没确认收到之前就清空了。\n\n要装一个新的测试包到模拟器上验证。') ],
+      ask: { q: 'Do you want to run this command?', s: ['./gradlew installDebug'], o: ['Yes', "Yes, and don't ask again for ./gradlew", 'No, and tell Claude what to do differently'] } },
+    { id: 3, title: '官网首页改版', repo: 'Website', branch: 'redesign', kind: 'claude', phase: 'done', secs: 300, tags: ['dev'], ctx: 28, cost: 1.95,
+      rows: [
+        U('首屏太空了，把产品截图放大，按钮放到标题下面', '13:40'), F('11 steps'),
+        A('改完了：\n\n- 截图从 640 宽放大到 1080，手机上占满整行\n- 「下载」和「看文档」两个按钮移到标题正下方\n- 首屏高度从 100vh 改成 88vh，下面能露出一点内容\n\n本地打开 `localhost:4321` 就能看到。'),
+        E('3m 02s · Opus 5.6 · 91% cached · $0.88') ] },
+    { id: 4, title: '剪贴板图片内存占用', repo: 'PastePaw', branch: 'perf/images', kind: 'agy', phase: 'working', secs: 47, tags: ['dev'], ctx: 19, cost: 0.74,
+      rows: [
+        U('复制几张大图之后内存涨到 900 MB，帮我降下来', '14:07'), F('Thought · 5 steps'),
+        A('每张图同时存了三份：原图、缩略图、还有一份没有用到的 tiff。先量一下去掉 tiff 能省多少。'),
+        F('3 steps  Read  ImageStore.swift', true) ] },
+    { id: 5, title: '发布 0.9.2', repo: 'Attache', branch: 'main', kind: 'claude', phase: 'ask', secs: 420, tags: ['dev'], ctx: 52, cost: 4.06,
+      rows: [
+        U('准备发 0.9.2，更新日志你先写一版', '13:55'), F('8 steps'),
+        A('更新日志写好了，一共 6 条，构建和测试都通过了。') ],
+      ask: { q: 'Which release notes style should 0.9.2 use?', s: [], o: ['Short — one line per change', 'Detailed — with before and after', 'Only the fixes people reported'] } },
+    { id: 6, title: 'pnpm dev', repo: 'Website', branch: 'redesign', kind: null, phase: 'term', secs: 0, tags: ['dev'],
+      term: ['  VITE v7.2.4  ready in 412 ms', '', '  ➜  Local:   http://localhost:4321/', '  ➜  press h + enter to show help', '',
+        '14:01:22 [hmr] update /src/pages/index.astro', '14:01:25 [hmr] update /src/styles/hero.css', '14:03:10 [hmr] update /src/components/Hero.astro',
+        '14:03:58 [200] / 31ms', '14:03:58 [200] /_image?href=/hero.png 88ms', '14:05:41 [hmr] update /src/styles/hero.css', '14:06:02 [200] / 24ms'] },
+    { id: 7, title: '键盘映射支持双击', repo: 'KeyTool', branch: 'double-tap', kind: 'claude', phase: 'working', secs: 731, tags: ['dev'], ctx: 74, cost: 9.3,
+      rows: [
+        U('加一个双击 Shift 触发的映射，间隔可以自己设', '13:30'), F('Thought 3× · 22 steps'),
+        A('配置格式定成这样：\n\n`double_tap: { key: shift, within_ms: 250 }`\n\n单独按一下 Shift 不受影响，因为要等第二下才算。'),
+        F('7 steps  Edit  src/tap.rs', true) ] },
+    { id: 8, title: '文档：安装说明', repo: 'Docs', branch: 'main', kind: 'claude', phase: 'idle', secs: 7200, tags: ['dev', 'daily'], ctx: 12, cost: 0.31,
+      rows: [
+        U('安装说明里加上 Homebrew 的装法', '11:58'), F('3 steps'),
+        A('加好了，放在「从源码构建」前面，因为大多数人会先看到它。'), E('41s · Opus 5.6 · 88% cached · $0.12') ] },
+    { id: 9, title: '登录超时的排查', repo: 'Server', branch: 'main', kind: 'claude', phase: 'done', secs: 1260, tags: ['dev'], ctx: 35, cost: 2.44,
+      rows: [
+        U('有人反馈登录偶尔要等 30 秒，查一下', '13:22'), F('Thought · 17 steps · 1 failed'),
+        A('查清楚了：**数据库连接池满了以后，新请求要等到超时**。\n\n1. 池子上限是 10，高峰时有 14 个请求\n2. 有一个接口忘了把连接还回去\n\n修了第 2 个，等待时间从 30 秒降到 0.2 秒以内。'),
+        E('6m 20s · Opus 5.6 · 94% cached · $1.37') ] },
+    { id: 10, title: '每天的数据汇总', repo: 'Scripts', branch: 'main', kind: 'claude', phase: 'done', secs: 3000, tags: ['daily'], ctx: 9, cost: 0.22,
+      rows: [ U('跑一下今天的汇总', '13:10'), F('2 steps'), A('今天下载 **128** 次，比昨天多 9 次；没有新的崩溃报告。'), E('22s · Opus 5.6 · $0.07') ] },
+    { id: 11, title: '整理 dotfiles', repo: 'dotfiles', branch: 'main', kind: 'claude', phase: 'idle', secs: 90000, tags: [], ctx: 22, cost: 0.9,
+      rows: [ U('把没有用到的 alias 删掉', '昨天'), F('6 steps'), A('删了 14 个，都是一年里没有用过的。') ] },
+  ].map(w => ({ draft: '', scroll: 0, ...w }));
+}
+
+let W, chip, grid, view, focus, page, drag, hoverAt, toast;
+function reset(n) {
+  W = freshWindows();
+  chip = 'dev'; view = 'grid'; page = 0; drag = null; toast = null;
+  const ids = W.filter(w => w.tags.includes('dev')).map(w => w.id);
+  // Fewer windows: the more telling ones first.
+  const some = { 2: [1, 2], 4: [1, 2, 3, 6], 6: [1, 2, 3, 4, 5, 6] }[n];
+  grid = { name: 'Dev', tag: 'dev', ids: some || ids };
+  focus = 1;
+}
+const win = id => W.find(w => w.id === id);
+let count = +(Q.get('n') || 9);
+reset(count);
+if (Q.get('focus')) focus = +Q.get('focus');
+if (Q.get('zoom')) { view = 'one'; focus = +Q.get('zoom'); }
+
+// ---- a buffer of cells
+let B, hits;
+const wide = ch => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch);
+const width = s => [...s].reduce((n, c) => n + (wide(c) ? 2 : 1), 0);
+const cell = (x, y) => B[y * COLS + x];
+function put(x, y, s, st = {}, right = COLS) {
+  for (const ch of s) {
+    const w = wide(ch) ? 2 : 1;
+    if (x + w > right || y < 0 || y >= ROWS) break;
+    const c = cell(x, y); Object.assign(c, { ch, fg: st.fg || P.fg, b: st.b, i: st.i });
+    if (st.bg) { c.bg = st.bg; if (w === 2) cell(x + 1, y).bg = st.bg; }
+    if (w === 2) cell(x + 1, y).ch = '';
+    x += w;
+  }
+  return x;
+}
+const fill = (x, y, w, h, bg) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) Object.assign(cell(i, j), { ch: ' ', bg }); };
+const hit = (x, y, w, h, act) => hits.push({ x, y, w, h, act });
+const cutTo = (s, w) => { if (width(s) <= w) return s; let o = '', n = 0; for (const c of s) { n += wide(c) ? 2 : 1; if (n > w - 1) break; o += c; } return o + '…'; };
+const age = s => s < 60 ? 'now' : s < 3600 ? (s / 60 | 0) + 'm' : s < 86400 ? (s / 3600 | 0) + 'h' : (s / 86400 | 0) + 'd';
+
+// ---- a conversation as lines of runs [{s, st}]
+function wrap(runs, w) {
+  const out = []; let line = [], n = 0;
+  const push = () => { out.push(line); line = []; n = 0; };
+  for (const { s, st } of runs) {
+    for (const tok of s.match(/[\u1100-\uffff]|[^\s\u1100-\uffff]+|\s+/gu) || []) {
+      const tw = width(tok);
+      if (n + tw > w && n > 0 && !/^[，。、：；！？」）]/.test(tok)) { push(); if (/^\s/.test(tok)) continue; }
+      line.push({ s: tok, st }); n += tw;
+    }
+  }
+  push(); return out;
+}
+function md(text) {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(p =>
+    p.startsWith('**') ? { s: p.slice(2, -2), st: { b: 1 } } : p.startsWith('`') ? { s: p.slice(1, -1), st: { fg: P.code } } : { s: p, st: {} });
+}
+function lines(w, width_) {
+  const out = [];
+  const read = Math.min(width_, 100);
+  for (const r of w.rows) {
+    if (out.length) out.push([]);
+    if (r.u != null) {
+      const inner = wrap([{ s: r.u, st: {} }], Math.floor(width_ * .8) - 4);
+      const tw = Math.max(...inner.map(l => l.reduce((n, x) => n + width(x.s), 0)), width(r.t) + 8);
+      const pad = { s: ' '.repeat(width_ - tw - 4), st: {} }, d = { fg: P.dim };
+      out.push([pad, { s: '╭' + '─'.repeat(tw + 2) + '╮', st: d }]);
+      for (const l of inner) { const lw = l.reduce((n, x) => n + width(x.s), 0); out.push([pad, { s: '│ ', st: d }, ...l, { s: ' '.repeat(tw - lw) + ' │', st: d }]); }
+      out.push([pad, { s: '╰' + '─'.repeat(tw - width(r.t) - 8) + ' ' + r.t + ' · ', st: d }, { s: 'Copy', st: { fg: P.accent } }, { s: ' ─╯', st: d }]);
+    } else if (r.a) {
+      for (const para of r.a.split('\n')) {
+        const m = para.match(/^(- |\d+\. )(.*)/);
+        if (m) wrap(md(m[2]), read - 3).forEach((l, i) => out.push([{ s: i ? '   ' : m[1].startsWith('-') ? ' • ' : m[1], st: { fg: P.accent } }, ...l]));
+        else out.push(...wrap(md(para), read));
+      }
+    } else if (r.f) out.push([...(r.live ? [{ s: '● ', st: { fg: P.amber } }] : []), { s: cutTo('▸ ' + r.f, read - 2), st: { fg: P.dim } }]);
+    else if (r.e) out.push([{ s: '╰─ ', st: { fg: P.faint } }, { s: r.e + ' · ', st: { fg: P.dim } }, { s: 'Copy', st: { fg: P.accent } }]);
+  }
+  return out;
+}
+
+const PHASE = { working: ['working', () => P.accent], ask: ['needs you', () => P.amber], done: ['done', () => P.green], idle: ['idle', () => P.dim], term: ['terminal', () => P.dim] };
+const mark = w => w.kind === 'claude' ? ['✳', P.claude] : w.kind === 'agy' ? ['✦', P.agy] : ['❯', P.dim];
+
+// ---- one tile
+function box(x, y, w, h, st, heavy) {
+  const [hz, v, a, b, c, d] = heavy ? ['━', '┃', '┏', '┓', '┗', '┛'] : ['─', '│', '╭', '╮', '╰', '╯'];
+  put(x, y, a + hz.repeat(w - 2) + b, st);
+  for (let j = 1; j < h - 1; j++) { put(x, y + j, v, st); put(x + w - 1, y + j, v, st); }
+  put(x, y + h - 1, c + hz.repeat(w - 2) + d, st);
+}
+function tile(w, x, y, tw, th) {
+  const on = focus === w.id, [word, col] = PHASE[w.phase];
+  const st = { fg: on ? P.accent : w.phase === 'ask' ? P.amber : P.rule };
+  box(x, y, tw, th, st, on);
+  hit(x, y, tw, th, { tile: w.id });
+  // The top edge: who it is and what it is doing.
+  const right = ` ${word}${w.phase === 'term' ? '' : ' ' + (w.secs < 60 ? w.secs + 's' : age(w.secs))} `;
+  const [m, mc] = mark(w);
+  let cx = put(x + 2, y, ' ', {});
+  cx = put(cx, y, m + ' ', { fg: mc });
+  const room = tw - 6 - width(right) - 4;
+  const name = cutTo(w.title, room);
+  cx = put(cx, y, name, { b: 1 });
+  const place = '  ' + w.repo + (w.branch === 'main' ? '' : ' · ' + w.branch);
+  if (width(name) + width(place) < room) cx = put(cx, y, place, { fg: P.dim });
+  put(cx, y, ' ', {});
+  put(x + tw - 2 - width(right), y, right, { fg: col(), b: w.phase === 'ask' || w.phase === 'done' });
+
+  const ix = x + 2, iw = tw - 4;
+  if (w.phase === 'term') {
+    const shown = w.term.slice(-(th - 2));
+    shown.forEach((l, i) => put(ix, y + 1 + i, l, { fg: /➜|ready/.test(l) ? P.green : P.fg }, x + tw - 1));
+    put(x + 2, y + th - 1, ' view only — double-click to use it ', { fg: P.dim });
+    return;
+  }
+  // The bottom edge: the model, how full the context is, the cost.
+  put(x + 2, y + th - 1, ` ${w.kind === 'agy' ? 'Gemini' : 'Opus 5.6'} · context ${w.ctx}% · $${w.cost.toFixed(2)} `, { fg: P.dim });
+
+  // The draft: one row, more as it fills.
+  const can = w.phase !== 'ask';
+  const dl = w.draft ? wrap([{ s: w.draft, st: {} }], iw - 3).slice(-4) : [[]];
+  let bottom = y + th - 1 - dl.length;
+  put(x, bottom - 1, (on ? '┠' : '├') + '─'.repeat(tw - 2) + (on ? '┨' : '┤'), st);
+  if (on) put(x, bottom - 1, '┠', st);
+  dl.forEach((l, i) => {
+    let dx = put(ix, bottom + i, i ? '  ' : '› ', { fg: can && on ? P.accent : P.faint, b: 1 });
+    if (!w.draft) put(dx, bottom + i, can ? (on ? 'Message ' + (w.kind === 'agy' ? 'Antigravity' : 'Claude') + '…' : 'Message…') : 'Answer above first', { fg: P.faint });
+    for (const r of l) dx = put(dx, bottom + i, r.s, {});
+    if (on && can && i === dl.length - 1) { caret = [dx, bottom + i]; }
+  });
+  bottom -= 1;
+
+  // What it asks, or what it is doing.
+  const dock = [];
+  if (w.ask) {
+    dock.push([{ s: ' ' + w.ask.q, st: { fg: P.amber, b: 1 } }]);
+    w.ask.s.forEach(s => dock.push([{ s: '   ' + s, st: { fg: P.dim } }]));
+    w.ask.o.forEach((o, i) => dock.push([{ s: ' ○ ' + (i + 1) + '  ', st: { fg: P.accent, b: 1 } }, { s: o, st: {} }, { act: { answer: w.id, n: i } }]));
+  } else if (w.phase === 'working') {
+    const spin = '✻✽✶✳'[still ? 0 : (tick % 4)];
+    dock.push([{ s: ` ${spin} Working`, st: { fg: P.amber, b: 1 } }, { s: `  ${w.secs >= 60 ? (w.secs / 60 | 0) + 'm ' : ''}${w.secs % 60}s`, st: { fg: P.dim } }]);
+  }
+  const top = bottom - dock.length;
+  dock.forEach((l, i) => {
+    const act = l.find(r => r.act), over = act && hoverAt && hoverAt[1] === top + i && hoverAt[0] > x && hoverAt[0] < x + tw - 1;
+    fill(x + 1, top + i, tw - 2, 1, over ? P.hover : w.ask ? P.amberCard : P.card);
+    let dx = x + 1;
+    for (const r of l) if (r.s) dx = put(dx, top + i, over ? r.s.replace('○', '●') : r.s, r.st, x + tw - 1);
+    if (act) hit(x + 1, top + i, tw - 2, 1, act.act);
+  });
+
+  // The conversation, its end at the bottom.
+  const all = lines(w, iw), h = top - y - 1;
+  w.scroll = Math.max(0, Math.min(w.scroll, all.length - h));
+  const from = Math.max(0, all.length - h - w.scroll);
+  all.slice(from, from + h).forEach((l, i) => { let dx = ix; for (const r of l) dx = put(dx, y + 1 + i, r.s, r.st, x + tw - 1); });
+  if (w.scroll) put(x + tw - 3 - width(`↓ ${w.scroll} more `), top - 1, ` ↓ ${w.scroll} more `, { fg: P.accent, bg: P.card });
+}
+
+// ---- the rail
+function counts() { return [['all', 'All', W.length], ['dev', 'Dev', W.filter(w => w.tags.includes('dev')).length], ['daily', 'Daily', W.filter(w => w.tags.includes('daily')).length], ['none', 'Untagged', W.filter(w => !w.tags.length).length]]; }
+const listed = () => W.filter(w => chip === 'all' || (chip === 'none' ? !w.tags.length : w.tags.includes(chip)));
+function rail() {
+  put(2, 0, 'Attaché', { b: 1 }); put(26, 0, ' Git  PRs  Issues ', { fg: P.dim });
+  counts().forEach(([id, name, n], i) => {
+    const x = 1 + (i % 2) * 21, y = 2 + (i >> 1), lit = chip === id, col = TAGS[id] ? TAGS[id][1] : P.dim;
+    if (lit) fill(x, y, 20, 1, TAGS[id] ? TAGS[id][1] : P.accent);
+    put(x + 1, y, TAGS[id] ? '● ' : '○ ', { fg: lit ? P.white : col });
+    put(x + 3, y, name, { fg: lit ? P.white : P.fg, b: lit });
+    put(x + 15 - (n > 9), y, String(n), { fg: lit ? P.white : P.dim });
+    hit(x, y, 16, 1, { chip: id });
+    if (TAGS[id]) { put(x + 17, y, '▦', { fg: lit ? P.white : P.dim }); hit(x + 16, y, 4, 1, { open: id }); }
+  });
+  put(2, 5, 'This machine', { b: 1, fg: P.dim });
+  let y = 7;
+  for (const w of listed()) {
+    const inGrid = view === 'grid' && grid.ids.includes(w.id), sel = focus === w.id;
+    if (sel) fill(0, y, RAIL, 2, P.sel);
+    const [m, mc] = mark(w), [word, col] = PHASE[w.phase];
+    const hue = [...w.repo].reduce((n, c) => n * 31 + c.charCodeAt(0) >>> 0, 7) % 360, bg = `hsl(${hue} 42% ${dark ? 38 : 46}%)`;
+    fill(1, y, 4, 2, bg); put(2, y, w.repo.slice(0, 2), { fg: P.white, b: 1 });
+    put(4, y + 1, m, { fg: P.white });
+    const tail = (w.secs ? age(w.secs) : '').padStart(4);
+    put(6, y, cutTo(w.title, 26), { b: w.phase === 'done' });
+    w.tags.forEach((t, i) => put(37 - i, y, '●', { fg: TAGS[t][1] }));
+    put(39, y, tail, { fg: P.dim });
+    put(6, y + 1, cutTo(w.repo + (w.branch === 'main' ? '' : ' · ' + w.branch), 24), { fg: P.dim });
+    put(43 - word.length, y + 1, word, { fg: col() });
+    if (inGrid) put(0, y, '▌', { fg: P.accent }), put(0, y + 1, '▌', { fg: P.accent });
+    hit(0, y, RAIL, 2, { rail: w.id });
+    y += 3;
+  }
+  for (let j = 0; j < ROWS; j++) put(RAIL, j, '│', { fg: P.rule });
+}
+
+// ---- the content half
+function shape(n) { return n <= 1 ? [1, 1] : n === 2 ? [2, 1] : n <= 4 ? [2, 2] : n <= 6 ? [3, 2] : [3, 3]; }
+let caret, tick = 0;
+function content() {
+  const X = RAIL + 1, WX = COLS - X;
+  if (view === 'one') {
+    put(X + 1, 0, '← Back to the grid', { fg: P.accent, b: 1 }); put(X + 20, 0, 'Esc', { fg: P.dim });
+    hit(X, 0, 26, 1, { back: 1 });
+    tile(win(focus), X, 1, WX, ROWS - 1);
+    return;
+  }
+  const n = grid.ids.length, per = 9, pages = Math.max(1, Math.ceil(n / per));
+  page = Math.min(page, pages - 1);
+  let x = put(X + 1, 0, '▦ ' + grid.name, { b: 1 });
+  x = put(x, 0, `  ${n} windows    `, { fg: P.dim });
+  for (const [k, label] of [['ask', 'need you'], ['working', 'working'], ['done', 'done']]) {
+    const c = grid.ids.filter(i => win(i).phase === k).length;
+    if (c) x = put(x, 0, `● ${c} ${label}   `, { fg: PHASE[k][1](), b: k === 'ask' });
+  }
+  if (pages > 1) {
+    const s = `‹  ${page + 1} / ${pages}  ›`; put(COLS - 14, 0, s, { fg: P.accent, b: 1 });
+    hit(COLS - 15, 0, 5, 1, { page: -1 }); hit(COLS - 9, 0, 6, 1, { page: 1 });
+  }
+  const ids = grid.ids.slice(page * per, page * per + per), [c, r] = pages > 1 ? [3, 3] : shape(ids.length);
+  const H = ROWS - 1;
+  ids.forEach((id, i) => {
+    const col = i % c, row = i / c | 0;
+    const x0 = X + Math.floor(WX * col / c), x1 = X + Math.floor(WX * (col + 1) / c), y0 = 1 + Math.floor(H * row / r), y1 = 1 + Math.floor(H * (row + 1) / r);
+    tile(win(id), x0, y0, x1 - x0, y1 - y0);
+  });
+}
+function overlay() {
+  if (drag && drag.moved) {
+    const w = win(drag.id), [mx, my] = drag.at, over = mx > RAIL;
+    if (over) {
+      for (let y = 1; y < ROWS; y++) for (let x = RAIL + 1; x < COLS; x++) if (x < RAIL + 3 || x > COLS - 3 || y === 1 || y === ROWS - 1) Object.assign(cell(x, y), { ch: ' ', bg: P.accent });
+      const s = view === 'one' ? ' Drop: show it beside this window ' : grid.ids.includes(w.id) ? ' Already here ' : grid.tag ? ` Drop: add to the grid, and tag it ${grid.name} ` : ' Drop: add to the grid ';
+      put(RAIL + ((COLS - RAIL - width(s)) >> 1), 1, s, { fg: P.white, bg: P.accent, b: 1 });
+    }
+    const label = `  ${cutTo(w.title, 30)}  `, lx = Math.min(mx + 1, COLS - width(label) - 1);
+    put(lx, Math.min(my + 1, ROWS - 1), label, { fg: P.white, bg: P.accent, b: 1 });
+  }
+  if (toast) { const s = `  ${toast}  `; put(COLS - width(s) - 2, ROWS - 2, s, { fg: P.white, bg: P.accent, b: 1 }); }
+}
+
+// ---- cells to pixels; the box characters are drawn as lines so they join
+const cv = document.getElementById('c'), g = cv.getContext('2d'), ime = document.getElementById('ime');
+const S = 2; cv.width = COLS * CW * S; cv.height = ROWS * CH * S;
+const LINES = { '─': 'lr', '│': 'ud', '╭': 'rd', '╮': 'ld', '╰': 'ru', '╯': 'lu', '├': 'udr', '┤': 'udl', '━': 'LR', '┃': 'UD', '┏': 'RD', '┓': 'LD', '┗': 'RU', '┛': 'LU', '┠': 'UDr', '┨': 'UDl' };
+function draw() {
+  B = Array.from({ length: COLS * ROWS }, () => ({ ch: ' ', bg: null })); hits = []; caret = null;
+  rail(); content(); overlay();
+  g.setTransform(S, 0, 0, S, 0, 0); g.fillStyle = P.bg; g.fillRect(0, 0, COLS * CW, ROWS * CH);
+  g.textBaseline = 'middle';
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) { const c = cell(x, y); if (c.bg) { g.fillStyle = c.bg; g.fillRect(x * CW, y * CH, CW + .3, CH + .3); } }
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const c = cell(x, y); if (!c.ch || c.ch === ' ') continue;
+    const px = x * CW, py = y * CH, dirs = LINES[c.ch];
+    if (dirs) {
+      const mx = px + CW / 2, my = py + CH / 2; g.strokeStyle = c.fg;
+      const round = '╭╮╰╯'.includes(c.ch);
+      if (round) {
+        g.lineWidth = 1; g.beginPath();
+        const ex = dirs.includes('r') ? px + CW : px, ey = dirs.includes('d') ? py + CH : py;
+        g.moveTo(ex, my); g.quadraticCurveTo(mx, my, mx, ey); g.stroke();
+      } else for (const d of dirs) {
+        g.lineWidth = d < 'a' ? 2 : 1; g.beginPath(); g.moveTo(mx, my);
+        const k = d.toLowerCase(); g.lineTo(k === 'l' ? px : k === 'r' ? px + CW : mx, k === 'u' ? py : k === 'd' ? py + CH : my); g.stroke();
+      }
+      continue;
+    }
+    if (c.ch === '▌') { g.fillStyle = c.fg; g.fillRect(px, py, 3, CH); continue; }
+    g.fillStyle = c.fg; g.font = `${c.b ? '600 ' : ''}${FS}px "SF Mono",Menlo,"PingFang SC",monospace`;
+    const w = wide(c.ch) ? CW * 2 : CW; g.textAlign = 'center'; g.fillText(c.ch, px + w / 2, py + CH / 2 + .5);
+  }
+  if (caret) {
+    if (still || tick % 2 === 0 || document.activeElement !== ime) { g.fillStyle = P.accent; g.fillRect(caret[0] * CW, caret[1] * CH + 1, 2, CH - 2); }
+    const k = cv.clientWidth / (COLS * CW); ime.style.left = caret[0] * CW * k + 'px'; ime.style.top = caret[1] * CH * k + 'px';
+  }
+}
+
+// ---- the mouse and the keyboard
+const at = e => { const r = cv.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * COLS), Math.floor((e.clientY - r.top) / r.height * ROWS)]; };
+const find = ([x, y]) => [...hits].reverse().find(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)?.act;
+function choose(id) { focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus(), 0); }
+function say(t) { toast = t; setTimeout(() => { toast = null; draw(); }, 2600); }
+function drop(id) {
+  const w = win(id);
+  if (view === 'one') {
+    if (id === focus) return;
+    grid = { name: 'Side by side', ids: [focus, id] }; view = 'grid'; page = 0; choose(id); return say('A temporary grid: it goes when you close it');
+  }
+  if (grid.ids.includes(id)) return choose(id);
+  grid.ids.push(id);
+  if (grid.tag && !w.tags.includes(grid.tag)) { w.tags.push(grid.tag); say(`Added, and tagged ${grid.name}`); }
+  page = Math.floor((grid.ids.length - 1) / 9); choose(id);
+}
+cv.addEventListener('mousedown', e => { const p = at(e), a = find(p); if (a?.rail) drag = { id: a.rail, from: p, at: p, moved: false }; e.preventDefault(); });
+addEventListener('mousemove', e => {
+  hoverAt = at(e);
+  if (drag) { drag.at = hoverAt; if (Math.abs(hoverAt[0] - drag.from[0]) + Math.abs(hoverAt[1] - drag.from[1]) > 1) drag.moved = true; }
+  cv.style.cursor = drag?.moved ? 'grabbing' : find(hoverAt) ? 'pointer' : 'default'; draw();
+});
+addEventListener('mouseup', e => {
+  const p = at(e), a = find(p), d = drag; drag = null;
+  if (d?.moved) { if (p[0] > RAIL) drop(d.id); return draw(); }
+  if (e.target !== cv || !a) return;
+  if (a.chip) chip = a.chip;
+  else if (a.open) { chip = a.open; grid = { name: TAGS[a.open][0], tag: a.open, ids: W.filter(w => w.tags.includes(a.open)).map(w => w.id) }; view = 'grid'; page = 0; choose(grid.ids[0]); }
+  else if (a.rail) { if (view === 'grid' && grid.ids.includes(a.rail)) page = Math.floor(grid.ids.indexOf(a.rail) / 9); else view = 'one'; choose(a.rail); }
+  else if (a.back) view = 'grid';
+  else if (a.page) page = Math.max(0, page + a.page);
+  else if (a.answer) { const w = win(a.answer); w.rows.push(F('1 step', true)); w.ask = null; w.phase = 'working'; w.secs = 0; choose(w.id); }
+  else if (a.tile) choose(a.tile);
+  draw();
+});
+cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile && view === 'grid') { view = 'one'; choose(a.tile); draw(); } });
+cv.addEventListener('wheel', e => { const a = find(at(e)), id = a?.tile || a?.answer; if (id) { win(id).scroll += e.deltaY < 0 ? 1 : -1; draw(); } e.preventDefault(); }, { passive: false });
+ime.addEventListener('input', () => { const w = win(focus); if (w.phase === 'ask' || w.phase === 'term') ime.value = ''; else w.draft = ime.value; draw(); });
+addEventListener('keydown', e => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape' && view === 'one') { view = 'grid'; draw(); }
+  if (e.key === 'Enter' && !e.shiftKey && document.activeElement === ime) {
+    e.preventDefault(); const w = win(focus); if (!w.draft.trim()) return;
+    const d = new Date(); w.rows.push(U(w.draft.trim(), String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')), F('Thought', true));
+    w.draft = ime.value = ''; w.phase = 'working'; w.secs = 0; w.scroll = 0; draw();
+  }
+});
+
+// ---- something happens now and then, so it reads as watching
+const STEPS = ['Read  src/main.rs', 'Bash  cargo test', 'Edit  src/rail.rs', 'Grep  fn draw_', 'Bash  git diff --stat'];
+if (!still) setInterval(() => {
+  tick++;
+  if (tick % 2 === 0) for (const w of W) {
+    if (w.phase === 'working') {
+      w.secs++;
+      const last = w.rows[w.rows.length - 1];
+      if (last.live && w.secs % 5 === w.id % 5) { const n = (parseInt(last.f) || 1) + 1; last.f = `${n} steps  ${STEPS[(n + w.id) % STEPS.length]}`; }
+    }
+    if (w.phase === 'term' && tick % 14 === 0) w.term.push(new Date().toTimeString().slice(0, 8) + ' [200] / ' + (20 + tick % 17) + 'ms');
+  }
+  draw();
+}, 500);
+
+const bar = document.getElementById('counts');
+for (const n of [2, 4, 6, 9]) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { count = n; reset(n); mark_(); draw(); }; bar.append(b, ' '); }
+const mark_ = () => [...bar.children].forEach(b => b.classList.toggle('on', +b.textContent === count));
+document.getElementById('theme').onclick = () => { dark = !dark; document.body.classList.toggle('dark', dark); paint(); draw(); };
+document.getElementById('reset').onclick = () => { reset(count); draw(); };
+document.body.classList.toggle('dark', dark); mark_();
+if (Q.has('drag')) { chip = 'all'; drag = { id: 10, from: [5, 34], at: [150, 30], moved: true }; }
+draw();
+document.fonts?.ready.then(draw);
+</script>
+</body>
+</html>
