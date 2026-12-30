@@ -8,6 +8,7 @@
   the rail 44 wide, so a tile holds exactly as much text as it would in the
   terminal; the colours are tui/src/chat/text.rs's steps from the background.
   URL switches, for screenshots: ?n=9 ?dark ?still ?zoom=ID ?focus=ID ?drag
+  ?layout=grid|main|cols|auto
 -->
 <style>
   html,body{margin:0;background:#d9d4c4;font:13px -apple-system,"PingFang SC",sans-serif;color:#222}
@@ -25,6 +26,7 @@
 <body>
 <div id="bar">
   <b>网格预览（内容都是假的）</b>
+  <span>排法 <span id="layouts"></span></span>
   <span>窗口数 <span id="counts"></span></span>
   <span><button id="theme">深色 / 浅色</button> <button id="reset">重来</button></span>
   <span class="hint">单击一格：选中并打字 · 双击：放大，Esc 返回 · 点选项：批准 · 滚轮：翻看这一格 · 从左边拖一个窗口进来（先点 All）</span>
@@ -34,7 +36,8 @@
 const Q = new URLSearchParams(location.search);
 const COLS = 270, ROWS = 62, RAIL = 44, CW = 8, CH = 17, FS = 13;
 const still = Q.has('still');
-let dark = Q.has('dark');
+let dark = Q.has('dark'), layout = Q.get('layout') || 'grid';
+const perPage = () => layout === 'cols' ? 3 : 9;
 
 // ---- colours: steps from the background toward the text
 const hex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
@@ -268,6 +271,38 @@ function tile(w, x, y, tw, th) {
   if (w.scroll) put(x + tw - 3 - width(`↓ ${w.scroll} more `), top - 1, ` ↓ ${w.scroll} more `, { fg: P.accent, bg: P.card });
 }
 
+// ---- a short tile: what it asks, or how its last answer begins; no draft
+function mini(w, x, y, tw, th) {
+  const on = focus === w.id, [word, col] = PHASE[w.phase], [m, mc] = mark(w), ix = x + 2, iw = tw - 4, rows = th - 2;
+  box(x, y, tw, th, { fg: on ? P.accent : w.phase === 'ask' ? P.amber : P.rule }, on);
+  hit(x, y, tw, th, { tile: w.id });
+  const right = ` ${word}${w.phase === 'term' ? '' : ' ' + (w.secs < 60 ? w.secs + 's' : age(w.secs))} `;
+  let cx = put(x + 2, y, ' ' + m + ' ', { fg: mc });
+  const name = cutTo(w.title, tw - 12 - width(right));
+  cx = put(cx, y, name, { b: 1 });
+  if (width(name) + width(w.repo) + width(right) + 14 < tw) cx = put(cx, y, '  ' + w.repo, { fg: P.dim });
+  put(cx, y, ' ', {});
+  put(x + tw - 2 - width(right), y, right, { fg: col(), b: w.phase === 'ask' || w.phase === 'done' });
+  if (w.ask) {
+    // The command is always beside the question: nobody approves unseen.
+    fill(x + 1, y + 1, tw - 2, Math.min(rows, 1 + w.ask.o.length), P.amberCard);
+    put(put(ix, y + 1, w.ask.q + '  ', { fg: P.amber, b: 1 }), y + 1, w.ask.s.join(' '), { fg: P.dim }, x + tw - 1);
+    w.ask.o.slice(0, rows - 1).forEach((o, i) => {
+      const r = y + 2 + i, over = hoverAt && hoverAt[1] === r && hoverAt[0] > x && hoverAt[0] < x + tw - 1;
+      if (over) fill(x + 1, r, tw - 2, 1, P.hover);
+      put(put(ix, r, `${over ? '●' : '○'} ${i + 1}  `, { fg: P.accent, b: 1 }), r, o, {}, x + tw - 1);
+      hit(x + 1, r, tw - 2, 1, { answer: w.id, n: i });
+    });
+    return;
+  }
+  if (w.phase === 'term') return w.term.slice(-rows).forEach((l, i) => put(ix, y + 1 + i, l, { fg: P.dim }, x + tw - 1));
+  const said = [...w.rows].reverse().find(r => r.a), live = w.rows[w.rows.length - 1].live ? [w.rows[w.rows.length - 1]] : [];
+  const text = said ? lines({ rows: [said] }, iw).filter(l => l.some(r => r.s.trim())) : [], room = rows - live.length;
+  const shown = text.slice(0, room);
+  if (text.length > room) shown[room - 1] = [...shown[room - 1], { s: ' …', st: { fg: P.dim } }];
+  [...shown, ...(live.length ? lines({ rows: live }, iw) : [])].forEach((l, i) => { let dx = ix; for (const r of l) dx = put(dx, y + 1 + i, r.s, r.st, x + tw - 1); });
+}
+
 // ---- the rail
 function counts() { return [['all', 'All', W.length], ['dev', 'Dev', W.filter(w => w.tags.includes('dev')).length], ['daily', 'Daily', W.filter(w => w.tags.includes('daily')).length], ['none', 'Untagged', W.filter(w => !w.tags.length).length]]; }
 const listed = () => W.filter(w => chip === 'all' || (chip === 'none' ? !w.tags.length : w.tags.includes(chip)));
@@ -315,7 +350,7 @@ function content() {
     tile(win(focus), X, 1, WX, ROWS - 1);
     return;
   }
-  const n = grid.ids.length, per = 9, pages = Math.max(1, Math.ceil(n / per));
+  const n = grid.ids.length, per = perPage(), pages = Math.max(1, Math.ceil(n / per));
   page = Math.min(page, pages - 1);
   let x = put(X + 1, 0, '▦ ' + grid.name, { b: 1 });
   x = put(x, 0, `  ${n} windows    `, { fg: P.dim });
@@ -329,6 +364,32 @@ function content() {
   }
   const ids = grid.ids.slice(page * per, page * per + per), [c, r] = pages > 1 ? [3, 3] : shape(ids.length);
   const H = ROWS - 1;
+  if (layout === 'main') {
+    // One in full, every one in short beside it, in an order that never changes.
+    const L = 135, big = ids.includes(focus) ? focus : ids[0];
+    focus = big;
+    tile(win(big), X, 1, L, H);
+    ids.forEach((id, i) => { const k = Math.max(ids.length, 6), y0 = 1 + Math.floor(H * i / k), y1 = 1 + Math.floor(H * (i + 1) / k); mini(win(id), X + L, y0, WX - L, y1 - y0); });
+    return;
+  }
+  if (layout === 'cols') {
+    ids.forEach((id, i) => { const k = Math.min(3, n), x0 = X + Math.floor(WX * i / k), x1 = X + Math.floor(WX * (i + 1) / k); tile(win(id), x0, 1, x1 - x0, H); });
+    return;
+  }
+  if (layout === 'auto') {
+    // Each window keeps its column and its order; only heights follow its state.
+    const k = Math.min(3, ids.length), small = 6, weight = { ask: 4, working: 4, done: 4 };
+    for (let col = 0; col < k; col++) {
+      const mine = ids.filter((_, i) => i % k === col), big = mine.filter(i => weight[win(i).phase]);
+      const x0 = X + Math.floor(WX * col / k), x1 = X + Math.floor(WX * (col + 1) / k);
+      let y = 1, left = H - small * (mine.length - big.length), todo = big.length;
+      for (const id of mine) {
+        if (!weight[win(id).phase]) { mini(win(id), x0, y, x1 - x0, small); y += small; continue; }
+        const h = Math.floor(left / todo); tile(win(id), x0, y, x1 - x0, h); y += h; left -= h; todo--;
+      }
+    }
+    return;
+  }
   ids.forEach((id, i) => {
     const col = i % c, row = i / c | 0;
     const x0 = X + Math.floor(WX * col / c), x1 = X + Math.floor(WX * (col + 1) / c), y0 = 1 + Math.floor(H * row / r), y1 = 1 + Math.floor(H * (row + 1) / r);
@@ -399,7 +460,7 @@ function drop(id) {
   if (grid.ids.includes(id)) return choose(id);
   grid.ids.push(id);
   if (grid.tag && !w.tags.includes(grid.tag)) { w.tags.push(grid.tag); say(`Added, and tagged ${grid.name}`); }
-  page = Math.floor((grid.ids.length - 1) / 9); choose(id);
+  page = Math.floor((grid.ids.length - 1) / perPage()); choose(id);
 }
 cv.addEventListener('mousedown', e => { const p = at(e), a = find(p); if (a?.rail) drag = { id: a.rail, from: p, at: p, moved: false }; e.preventDefault(); });
 addEventListener('mousemove', e => {
@@ -413,7 +474,7 @@ addEventListener('mouseup', e => {
   if (e.target !== cv || !a) return;
   if (a.chip) chip = a.chip;
   else if (a.open) { chip = a.open; grid = { name: TAGS[a.open][0], tag: a.open, ids: W.filter(w => w.tags.includes(a.open)).map(w => w.id) }; view = 'grid'; page = 0; choose(grid.ids[0]); }
-  else if (a.rail) { if (view === 'grid' && grid.ids.includes(a.rail)) page = Math.floor(grid.ids.indexOf(a.rail) / 9); else view = 'one'; choose(a.rail); }
+  else if (a.rail) { if (view === 'grid' && grid.ids.includes(a.rail)) page = Math.floor(grid.ids.indexOf(a.rail) / perPage()); else view = 'one'; choose(a.rail); }
   else if (a.back) view = 'grid';
   else if (a.page) page = Math.max(0, page + a.page);
   else if (a.answer) { const w = win(a.answer); w.rows.push(F('1 step', true)); w.ask = null; w.phase = 'working'; w.secs = 0; choose(w.id); }
@@ -450,7 +511,9 @@ if (!still) setInterval(() => {
 
 const bar = document.getElementById('counts');
 for (const n of [2, 4, 6, 9]) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { count = n; reset(n); mark_(); draw(); }; bar.append(b, ' '); }
-const mark_ = () => [...bar.children].forEach(b => b.classList.toggle('on', +b.textContent === count));
+const ways = document.getElementById('layouts');
+for (const [id, name] of [['grid', '均分九宫格'], ['main', '一大多小'], ['cols', '竖列'], ['auto', '忙的大、闲的小']]) { const b = document.createElement('button'); b.textContent = name; b.dataset.id = id; b.onclick = () => { layout = id; view = 'grid'; page = Math.max(0, Math.floor(grid.ids.indexOf(focus) / perPage())); mark_(); draw(); }; ways.append(b, ' '); }
+const mark_ = () => { [...bar.children].forEach(b => b.classList.toggle('on', +b.textContent === count)); [...ways.children].forEach(b => b.classList.toggle('on', b.dataset.id === layout)); };
 document.getElementById('theme').onclick = () => { dark = !dark; document.body.classList.toggle('dark', dark); paint(); draw(); };
 document.getElementById('reset').onclick = () => { reset(count); draw(); };
 document.body.classList.toggle('dark', dark); mark_();
