@@ -286,6 +286,15 @@ struct Footer {
     key: String,
     took: Option<(String, Style)>,
     end: Option<String>,
+    /// While the turn runs: the rest of what the agent says of itself on
+    /// its own working line (`↓ 1.3k tokens`, `thinking with xhigh
+    /// effort`), in the agent's words. This edge is the one line that says
+    /// an agent is working; a second one over the composer said the same
+    /// thing twice (the owner, 2026-12-30).
+    live: Vec<String>,
+    running: bool,
+    /// Whether Esc stops the turn, which the edge then offers.
+    stop: bool,
     turn: Option<rows::Turn>,
     /// The agent's words in the turn, for Copy.
     copy: String,
@@ -300,6 +309,8 @@ struct Footer {
 fn frames(
     elements: &[Element],
     working: bool,
+    activity: Option<&(String, Option<String>)>,
+    can_stop: bool,
     status: Option<&rows::Status>,
     now: i64,
     paint: Paint,
@@ -368,10 +379,21 @@ fn frames(
         if stop == i + 1 && !running && turn.is_none() {
             continue;
         }
+        let mut live = Vec::new();
         let took = if running {
             const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             ticking = true;
-            at.map(|a| (format!("{} working {}", SPIN[(now % 10) as usize], span(now - a)), accent))
+            let spin = SPIN[(now % 10) as usize];
+            match activity {
+                // The agent's own word and clock, as its screen has them.
+                Some((verb, detail)) => {
+                    let mut said = detail.as_deref().unwrap_or("").split(" · ").map(str::trim).filter(|s| !s.is_empty());
+                    let first = said.next().map(|s| format!(" {s}")).unwrap_or_default();
+                    live = said.map(str::to_string).collect();
+                    Some((format!("{spin} {verb}{first}"), accent))
+                }
+                None => at.map(|a| (format!("{spin} working {}", span(now - a)), accent)),
+            }
         } else {
             match (at, end) {
                 (Some(a), Some(e)) if e > *a => {
@@ -403,6 +425,9 @@ fn frames(
                 key: format!("turn:{key}"),
                 took,
                 end: if running { None } else { end.map(|e| clock(e, now)) },
+                live,
+                running,
+                stop: running && can_stop,
                 turn,
                 copy: super::text::reveal(&copy, values),
             },
@@ -441,7 +466,10 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
     // (text, style, priority: lower stays longer), in the order drawn.
     let mut items: Vec<(String, Style, u8)> = Vec::new();
     if let Some((t, st)) = &f.took {
-        items.push((t.clone(), *st, 1));
+        items.push((t.clone(), *st, if f.running { 0 } else { 1 }));
+    }
+    for (k, said) in f.live.iter().enumerate() {
+        items.push((said.clone(), dim, 4 + (k as u8).min(4)));
     }
     if let Some(e) = &f.end {
         items.push((e.clone(), dim, 2));
@@ -450,7 +478,9 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
         // Who wrote the answer above: the owner asked to see it on every
         // turn, for agy's Orchestrator mode switches models by itself.
         if let Some(m) = &t.reply_model {
-            items.push((m.clone(), dim, 2));
+            // While it runs the status line under the draft names it, and
+            // the agent's own words need the room.
+            items.push((m.clone(), dim, if f.running { 8 } else { 2 }));
         }
         if t.input > 0 {
             items.push((format!("in {}", tokens(t.input)), dim, 7));
@@ -476,7 +506,9 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
             items.push((format!("{} req", t.requests), dim, 9));
         }
     }
-    let line_w = |items: &[(String, Style, u8)]| 3 + items.iter().map(|(t, _, _)| str_width(t) + 3).sum::<usize>() + 4;
+    const STOP: &str = "Esc: Stop";
+    let tail = 4 + if f.stop { str_width(STOP) + 3 } else { 0 };
+    let line_w = |items: &[(String, Style, u8)]| 3 + items.iter().map(|(t, _, _)| str_width(t) + 3).sum::<usize>() + tail;
     while !items.is_empty() && line_w(&items) > width {
         let worst = items.iter().enumerate().max_by_key(|(_, it)| it.2).map(|(i, _)| i).unwrap_or(0);
         items.remove(worst);
@@ -490,6 +522,10 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
     for (t, st, _) in &items {
         runs.push(Run::decor(t.clone(), warn.unwrap_or(*st)).on(toggle.clone()));
         runs.push(Run::decor(" · ", warn.unwrap_or(faint)).on(toggle.clone()));
+    }
+    if f.stop {
+        runs.push(Run::decor(STOP, bold(Style::new().fg(paint.accent()))).on(Target::Stop));
+        runs.push(Run::decor(" · ", warn.unwrap_or(faint)));
     }
     runs.push(Run::decor("Copy", Style::new().fg(paint.accent())).on(Target::Copy(f.copy.clone())));
     let mut out = vec![Line::of(runs)];
@@ -896,7 +932,9 @@ fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx
 
 /// The docks over the composer: whatever the agent's screen is asking.
 /// `hover` is what the pointer is over.
-fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>) -> Vec<Line> {
+/// `working_line`: whether to say here that the agent is working. The
+/// running turn's edge says it (`frames`), so only when that is out of view.
+fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, working_line: bool) -> Vec<Line> {
     let card = Style::new().bg(g.paint.card());
     let dim = Style::new().fg(g.paint.dim());
     let accent = Style::new().fg(g.paint.accent());
@@ -991,7 +1029,7 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>) ->
         out.push(card_line(runs, width, card));
         return out;
     }
-    if let Some((verb, detail)) = page.activity() {
+    if let Some((verb, detail)) = page.activity().filter(|_| working_line) {
         let mut runs = vec![Run::new("✻ ", Style::new().fg(g.paint.amber())), Run::new(verb.clone(), bold(Style::new().fg(g.paint.amber())))];
         if let Some(d) = detail {
             runs.push(Run::new(format!("  {d}"), dim));
@@ -1237,6 +1275,12 @@ impl App {
             top += 2;
         }
         let room = box_top.saturating_sub(top) as usize;
+        let working = page.phase() == Some(Phase::Working);
+        let elements = rows::elements(&page.rows, &page.pending, working, &page.open);
+        // The running turn has an edge once one of the person's messages
+        // is on the page for it to belong to; it is the last line of the
+        // conversation, so scrolled up it is out of view.
+        let edged = elements.iter().any(|e| matches!(e, Element::Row(Row::User { queued: false, .. })));
         // Something to answer may take all but four rows of the
         // conversation: an answer cut off the bottom of the card is one
         // that cannot be picked. Anything else keeps to half.
@@ -1248,7 +1292,7 @@ impl App {
         let mut dock = notice;
         match &page.tuner {
             Some(t) => dock.extend(t.lines(width, most.saturating_sub(dock.len()), paint, instant)),
-            None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref())),
+            None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), page.scroll > 0 || !edged)),
         }
         dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
@@ -1258,8 +1302,6 @@ impl App {
 
         // The conversation.
         let view_h = dock_top.saturating_sub(top) as usize;
-        let working = page.phase() == Some(Phase::Working);
-        let elements = rows::elements(&page.rows, &page.pending, working, &page.open);
         let mut all: Vec<Line> = Vec::new();
         if page.earlier {
             let text = if page.loading_earlier { "Reading earlier messages…" } else { "↑ Earlier messages" };
@@ -1271,7 +1313,7 @@ impl App {
             all.push(Line::blank());
         }
         let now = unix_now();
-        let (frames, footers, ticking) = frames(&elements, working, page.status.as_ref(), now, paint, g.values);
+        let (frames, footers, ticking) = frames(&elements, working, page.activity(), page.can_stop(), page.status.as_ref(), now, paint, g.values);
         chat.tick |= ticking;
         // Where each of the person's messages starts, and its element.
         let mut prompt_at: Vec<(usize, usize, usize)> = Vec::new();
@@ -1325,7 +1367,10 @@ impl App {
             origins.extend(std::iter::repeat_n(origin, lines.len()));
             all.extend(lines);
             if let Some(f) = footers.get(&i) {
-                let lines = footer_lines(f, reply_width(width), paint, page.open.contains(&f.key));
+                // A running turn's edge carries the agent's own words as well
+                // as the figures, so it may have the whole line.
+                let w = if f.running { width } else { reply_width(width) };
+                let lines = footer_lines(f, w, paint, page.open.contains(&f.key));
                 all.push(Line::blank());
                 origins.extend(std::iter::repeat_n(None, lines.len() + 1));
                 all.extend(lines);
@@ -1960,6 +2005,9 @@ mod tests {
             key: "turn:u".into(),
             took: None,
             end: None,
+            live: Vec::new(),
+            running: false,
+            stop: false,
             turn: Some(rows::Turn { requests: 1, input: 170_000, output: 1200, cache_lost: lost, ..Default::default() }),
             copy: String::new(),
         };
@@ -1995,7 +2043,7 @@ mod tests {
         ];
         let status = rows::Status { last_at: Some(9600), ..Default::default() };
         let values = HashMap::new();
-        let (frames, footers, ticking) = frames(&els, true, Some(&status), 9541, paint(), &values);
+        let (frames, footers, ticking) = frames(&els, true, None, false, Some(&status), 9541, paint(), &values);
         // Numbers on the frames; no length on them any more.
         assert_eq!(frames[&2].note[0].0, "#4");
         // Handed to the agent already: drawn as sent, marked mid-turn.
@@ -2018,6 +2066,35 @@ mod tests {
         assert!(ticking);
     }
 
+    /// One line says the agent is working: its own words, then the turn's
+    /// figures (the owner, 2026-12-30).
+    #[test]
+    fn a_running_turns_edge_is_the_agents_own_line_and_the_figures() {
+        let turn = rows::Turn { requests: 2, input: 540_000, cache_read: 534_600, output: 930, timed_output: 930, model_ms: 35_800, cost_micros: Some(130_000), ..Default::default() };
+        let els = vec![numbered("u1", false, 1000, None, 1, None), reply("a1", "looking")];
+        let status = rows::Status { turn: Some(turn), ..Default::default() };
+        let values = HashMap::new();
+        let said = ("Honking…".to_string(), Some("42s · ↓ 1.3k tokens · thinking with xhigh effort".to_string()));
+        let edge = |activity, stop, width| {
+            let (_, footers, _) = frames(&els, true, activity, stop, Some(&status), 1040, paint(), &values);
+            let lines = footer_lines(&footers[&1], width, paint(), false);
+            (text_of(&lines)[0].clone(), lines[0].runs.iter().any(|r| r.target == Some(Target::Stop)))
+        };
+        let (line, stops) = edge(Some(&said), true, 160);
+        assert_eq!(line, "╰─ ⠋ Honking… 42s · ↓ 1.3k tokens · thinking with xhigh effort · in 540k · 99% cached · out 930 · 26 tok/s · $0.13 · 2 req · Esc: Stop · Copy");
+        assert!(stops);
+        // Narrow, the figures go before the agent's word, its clock and Stop.
+        for width in [100, 75, 40] {
+            let (line, stops) = edge(Some(&said), true, width);
+            assert!(line.starts_with("╰─ ⠋ Honking… 42s · ") && line.ends_with("Esc: Stop · Copy") && stops, "{line}");
+            assert!(str_width(&line) <= width, "{line}");
+        }
+        // Another agent has no Stop, and with nothing read from the screen
+        // the edge keeps its own clock.
+        assert!(!edge(Some(&said), false, 160).1);
+        assert!(edge(None, false, 160).0.starts_with("╰─ ⠋ working 40s · in 540k · "));
+    }
+
     #[test]
     fn the_edge_goes_above_a_compaction_that_came_after_the_turn() {
         let els = vec![
@@ -2027,7 +2104,7 @@ mod tests {
         ];
         let status = rows::Status { last_at: Some(1070), turn: Some(rows::Turn { requests: 1, ..Default::default() }), ..Default::default() };
         let values = HashMap::new();
-        let (_, footers, _) = frames(&els, false, Some(&status), 5000, paint(), &values);
+        let (_, footers, _) = frames(&els, false, None, false, Some(&status), 5000, paint(), &values);
         assert_eq!(footers.keys().collect::<Vec<_>>(), [&1]);
         assert_eq!(footers[&1].took.as_ref().map(|(t, _)| t.as_str()), Some("took 1m10s"));
     }

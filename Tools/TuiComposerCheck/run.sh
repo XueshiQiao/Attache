@@ -4,7 +4,9 @@
 # lands, a double click takes the word, Cmd+A selects the whole draft and
 # Backspace then empties it, Shift+Left selects, a message that was refused
 # is back in the draft, and Cmd+A in a terminal view types nothing into the
-# agent.
+# agent. And one line says an agent is working: the running turn's edge, in
+# the agent's own words with the turn's figures, or the same words over the
+# draft while the conversation is scrolled up — never both.
 #
 # Cmd+A is sent as the kitty keyboard protocol's `ESC [ 97 ; 9 u`, which is
 # what Ghostty sends once its own `super+a=select_all` is unbound (read from
@@ -62,8 +64,10 @@ AGENT_PANE=$(local_ display -p -t '=Dev:' '#{pane_id}')
 
 driver new-session -d -s drv -x 150 -y 45 \
     "/bin/sh -c 'echo \$\$ > $RUN/tui.pid; exec env HOME=$RUN/home TERM=xterm-256color $BIN'"
-sleep 5
 screen() { driver capture-pane -p -t drv; }
+# Up to ten seconds for something to be on the screen, and no longer than
+# it takes.
+wait_for() { local i; for i in $(seq 1 50); do screen | grep -q "$1" && return 0; sleep 0.2; done; return 1; }
 prefix() { driver send-keys -t drv C-]; sleep 0.3; driver send-keys -t drv "$@"; sleep 1; }
 typed() { driver send-keys -t drv -l "$1"; sleep 0.6; }
 # The screen cell (1-based column and row) of the `n`th character (0-based)
@@ -84,6 +88,7 @@ for row, line in enumerate(sys.stdin.read().split("\n")):
 click() { driver send-keys -t drv -l $'\e[<0;'"$1;$2M"$'\e[<0;'"$1;$2m"; }
 CMD_A=$'\e[97;9u'
 
+wait_for "Message Claude"; sleep 0.5
 check "the chat page's draft is there" 'screen | grep -q "Message Claude"'
 typed "hello world"
 check "typing fills the draft" 'screen | grep -q "│ hello world"'
@@ -121,6 +126,39 @@ check "Ctrl-] t shows the terminal" '! screen | grep -q "Message Claude"'
 driver send-keys -t drv -l "$CMD_A"; sleep 0.3
 driver send-keys -t drv -l "q"; sleep 1
 check "in the terminal, Cmd+A types nothing into the agent" 'local_ capture-pane -p -t "$AGENT_PANE" | grep -q "q" && ! local_ capture-pane -p -t "$AGENT_PANE" | grep -q "aq"'
+
+# A second window, its agent in the middle of a turn, with a conversation
+# longer than the page.
+cat > "$RUN/busy.sh" <<'AGENT'
+mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"busy","statusUpdatedAt":1}' "$$" "$1" "$(pwd -P)" > "$HOME/.claude/sessions/$$.json"
+trap 'rm -f "$HOME/.claude/sessions/$$.json"; exit 0' HUP TERM
+R=$(printf '─%.0s' {1..70})
+printf '\e[H\e[2J✻ Honking… (42s · ↓ 1.3k tokens · thinking with xhigh effort)\n\n%s\n❯ \n%s\n  ? for shortcuts\n' "$R" "$R"
+while :; do sleep 1; done
+AGENT
+P="$RUN/home/.claude/projects/$(printf %s "$RUN/w" | sed 's/[^A-Za-z0-9]/-/g')"; mkdir -p "$P"
+python3 -I - "$P/c-two.jsonl" <<'PY'
+import json, sys, time
+at = lambda back: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - back))
+rows = [
+    {"type": "user", "uuid": "u1", "sessionId": "c-two", "timestamp": at(42), "message": {"role": "user", "content": "count to eighty"}},
+    {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "requestId": "r1", "timestamp": at(20), "message": {
+        "id": "m1", "role": "assistant", "model": "claude-opus-5-6",
+        "content": [{"type": "text", "text": "\n".join(f"- number {n}" for n in range(1, 81))}],
+        "usage": {"input_tokens": 10, "cache_read_input_tokens": 540000, "cache_creation_input_tokens": 0, "output_tokens": 930}}},
+]
+open(sys.argv[1], "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+local_ new-window -t '=Dev:' -c "$RUN/w" "$RUN/bin/claude $RUN/busy.sh c-two"
+wait_for "Honking…"; sleep 0.5
+check "the running turn's edge has the agent's words, then the figures" 'screen | grep -q "╰─ . Honking… 42s · ↓ 1.3k tokens · thinking with xhigh effort · .*99% cached · .*Esc: Stop · Copy"'
+check "and no second line says so" '[ "$(screen | grep -c "Honking…")" = 1 ] && ! screen | grep -q "✻"'
+read -r X Y < <(cell_of "number 75" 0)
+driver send-keys -t drv -l $'\e[<64;'"$X;$Y"M$'\e[<64;'"$X;$Y"M; sleep 1
+check "scrolled up, the line over the draft says it instead" '[ "$(screen | grep -c "Honking…")" = 1 ] && screen | grep -q "✻ Honking…  42s · ↓ 1.3k tokens"'
+driver send-keys -t drv -l $'\e[<65;'"$X;$Y"M$'\e[<65;'"$X;$Y"M; sleep 1
+check "and back at the end the edge has it again" '[ "$(screen | grep -c "Honking…")" = 1 ] && screen | grep -q "╰─ . Honking…"'
 
 PID=$(tui_pid)
 quit_tui
