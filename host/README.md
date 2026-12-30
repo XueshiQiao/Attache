@@ -66,6 +66,9 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `daemon [stop]` | `connect` | the daemon: one per host, on `~/.local/state/attache/daemon.sock` ("The daemon" below); `stop` ends it and prints `{"stopped":true}` or `{"stopped":false,"why"}` |
 | `connect` | clients over SSH | joins its stdin and stdout to the daemon, starting it first, or replacing an older build |
 | `sftp` | the phone | an SFTP server (version 3) on stdin and stdout, for files on the phone's second connection; ours, so a host's sshd needs no SFTP subsystem (0.5.0; `host/src/sftp.rs`) |
+| `storage setup` | the person, in a terminal | asks for the person's own cloud storage (Tencent COS, Cloudflare R2, or anything with an S3 interface), tries it with a small file, and only then saves it (0.5.3; "Cloud storage" below) |
+| `storage status` | clients | `{"configured","type","keys"}`; never the address, the bucket or a key |
+| `storage test [--page <file.html>]` / `storage test --clean` | people, agents | times 27.8 MB of noise up and back and removes it; with `--page`, leaves it there and writes a page that times the download on the device it is opened on, until `--clean` |
 | `device list` | people, agents | the devices connected to the daemon now, one JSON array |
 | `device logs [--device ID] [-n N] [--follow]` | people, agents | a device's log as kept on this host, the last N lines (200), then with `--follow` each line as it arrives; no `--device`: the one that logged last |
 | `device timings [--device ID] [-n N] [--follow]` | people, agents | the interactions a device timed (opening a host, a chat page, sending a message, moving a file), step by step with each step's share, the last N (20) |
@@ -597,6 +600,30 @@ msg` in this host's time, moved to `log.1` at 8 MB; and `timing` posts,
 attrs?}]}`, one flow a line in `devices/<id>/timing.jsonl`, moved aside
 the same way. The phone sends only its warnings and errors as `log`; the
 rest of its log it keeps, for `device call logs`.
+
+## Cloud storage
+
+Optional: the person's own storage, for files too big for a slow relay
+between the phone and this machine. One kind, `s3`, since the services answer
+Amazon's interface; every object is under `files/` in the bucket.
+
+```toml
+[storage]                       # ~/.config/attache/config.toml
+type = "s3"
+endpoint = "https://s3.example.com"
+region = "auto"
+bucket = "my-files"
+path_style = false              # true for a server with no name per bucket
+```
+
+The two keys are in `storage/keys.json` in the state folder (0600), not in
+config.toml, which is meant for a dotfiles repository. The phone never gets
+them: it is given links to one object that stop working by themselves
+(presigned URLs, Signature Version 4). Requests go through the system's curl
+with the link on its stdin. No command prints an address, a bucket, a key or
+a link, and an error gives only the service's error code: on COS and R2 the
+address and the bucket carry the account's number, and the output often lands
+in an agent's conversation.
 
 ## Files
 

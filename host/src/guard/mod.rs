@@ -19,7 +19,7 @@ mod hooks;
 pub(crate) mod install;
 pub(crate) mod rules;
 mod run;
-mod vault;
+pub mod vault;
 
 use crate::input::decode;
 use detect::{now, Engine, Verdict};

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Storage speed test</title>
+<style>
+  :root { color-scheme: light dark }
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 32rem; padding: 2rem 1.25rem }
+  button { font: inherit; font-weight: 600; width: 100%; padding: .9rem; border-radius: .75rem; border: 1px solid }
+  #said { font-size: 1.4rem; font-weight: 600; min-height: 3em; margin: 1.5rem 0; white-space: pre-line }
+</style>
+<h1>Storage speed test</h1>
+<p>Downloads a test picture of <span id="size"></span> MB from your cloud storage and times it. Keep the screen on until it is done.</p>
+<button id="go">Start</button>
+<div id="said"></div>
+<script>
+  // One link per try: the same link twice would be answered from the cache.
+  const links = __LINKS__, bytes = __BYTES__
+  const go = document.getElementById('go'), said = document.getElementById('said')
+  document.getElementById('size').textContent = (bytes / 1e6).toFixed(1)
+  let tries = 0
+  go.onclick = () => {
+    go.disabled = true
+    const began = performance.now()
+    const secs = () => (performance.now() - began) / 1000
+    const clock = setInterval(() => { said.textContent = `Downloading… ${secs().toFixed(0)} s` }, 500)
+    const end = text => {
+      clearInterval(clock)
+      said.textContent = text
+      tries += 1
+      go.disabled = tries >= links.length
+      go.textContent = go.disabled ? 'No more tries' : 'Try again'
+    }
+    const picture = new Image()
+    picture.onload = () => { const s = secs(); end(`${s.toFixed(1)} s\n${(bytes / 1e6 / s).toFixed(2)} MB/s`) }
+    picture.onerror = () => end('It could not be downloaded: the link is over an hour old, or the storage cannot be reached.')
+    picture.src = links[tries]
+  }
+</script>
+</html>

@@ -18,6 +18,7 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -206,10 +207,14 @@ fn a_restart_puts_tags_titles_and_conversations_back() {
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for name in ["claude", "agy"] {
-        fs::copy("/bin/bash", bin.join(name)).unwrap();
+        // Read and written, not `fs::copy`: that one copies the system
+        // file's "compressed" flag, and with the other test running beside
+        // this one it did so without the compressed data, every time (macOS
+        // 27, 2026-12-30). Such a copy cannot be read, and codesign says
+        // "Attribute not found".
+        fs::write(bin.join(name), fs::read("/bin/bash").unwrap()).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         if cfg!(target_os = "macos") {
-            static SIGNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _one = SIGNING.lock().unwrap_or_else(|e| e.into_inner());
             let out = Command::new("codesign").args(["-s", "-", "-f"]).arg(bin.join(name)).output().unwrap();
             assert!(out.status.success(), "codesign: {}", String::from_utf8_lossy(&out.stderr));
         }

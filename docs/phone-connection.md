@@ -61,6 +61,34 @@ key. From documentation and from reading our code; nothing was measured.
 - **Mosh** cannot use the built-in Tailscale: `tsnet-bridge/main.go` forwards
   TCP only (read in the code, not tried).
 
+## Decided: big files may go through the person's own cloud storage
+
+2026-12-30. The relay the owner's phone is usually on moves about 0.42 MB/s
+(27.8 MB in 66 s), and no protocol changes that. The same file through cloud
+storage, measured that evening from the owner's Mac: up in 3.5–6.6 s, back in
+0.6–1.8 s. So a computer can be given its person's own storage
+(`attache-host storage setup`; `host/README.md`, "Cloud storage"). It is not
+a relay of ours: each person brings their own account, and without one
+nothing changes.
+
+```
+the phone moves a file:
+    if it is under 5 MB, or the connection goes through no relay
+    (the same network, or Tailscale "direct"):
+        over SSH, as now
+    else if this computer has storage set up:
+        through the storage, encrypted before it leaves; over SSH if that fails
+    else:
+        over SSH
+```
+
+Not "is it the same network": away from home but direct, the computer's own
+upload is the limit either way. The phone has no setting for it; the keys and
+the bill are the computer's.
+
+**Built so far (attache-host 0.5.3):** the settings, the links and the speed
+test. The encryption and the phone's side are not.
+
 ## What the phone does now
 
 ### What a host connection holds
