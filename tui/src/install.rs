@@ -6,8 +6,8 @@
 //! run `attache-host setup`.
 //!
 //! The builds are `host/dist/`, made by `host/build-all.sh`, found beside this
-//! program rather than compiled into it: the four are about 61 MB, mostly
-//! the Mermaid renderer (`docs/tui-remote.md`). Nothing is downloaded.
+//! program rather than compiled into it: they are about 15 MB each,
+//! mostly the Mermaid renderer (`docs/tui-remote.md`). Nothing is downloaded.
 //!
 //! On this machine, when the package put an attache-host beside this program
 //! (Homebrew's `bin/`, issue #53), that one is used as it is and nothing is
@@ -59,6 +59,14 @@ pub fn build_for(os: &str, machine: &str) -> Option<&'static str> {
         "linux" => Some(if arm { "linux-aarch64" } else { "linux-x86_64" }),
         _ => None,
     }
+}
+
+/// The folder in `dist` for that host, when a build for it was handed out:
+/// one for Linux is not, for now (host/build-all.sh).
+fn build_in(dist: &std::path::Path, os: &str, machine: &str) -> Result<&'static str, String> {
+    build_for(os, machine)
+        .filter(|b| dist.join(b).join("attache-host").is_file())
+        .ok_or_else(|| format!("no attache-host build for {os} {machine}"))
 }
 
 /// Whether `a` is older than `b`, comparing `x.y.z` numerically.
@@ -140,8 +148,7 @@ pub fn ensure(ssh: Option<&Ssh>) -> Result<Outcome, String> {
     let outcome = match &installed {
         Some(v) if !is_older(v, &bundled) => Outcome::Current(v.clone()),
         _ => {
-            let build = build_for(&field("OS"), &field("ARCH"))
-                .ok_or_else(|| format!("no attache-host build for {} {}", field("OS"), field("ARCH")))?;
+            let build = build_in(&dist, &field("OS"), &field("ARCH"))?;
             let binary = std::fs::read(dist.join(build).join("attache-host"))
                 .map_err(|e| format!("host/dist/{build}/attache-host: {e}"))?;
             let place = r#"d="$HOME/.local/bin"; t="$d/attache-host.new.$$"; mkdir -p "$d" && cat > "$t" && chmod 755 "$t" && mv -f "$t" "$d/attache-host" && "$d/attache-host" version"#;
@@ -168,6 +175,12 @@ mod tests {
         assert_eq!(build_for("Linux", "aarch64"), Some("linux-aarch64"));
         assert_eq!(build_for("Linux", "amd64"), Some("linux-x86_64"));
         assert_eq!(build_for("FreeBSD", "amd64"), None);
+        let dist = std::env::temp_dir().join(format!("attache-dist-test-{}", std::process::id()));
+        std::fs::create_dir_all(dist.join("darwin-arm64")).unwrap();
+        std::fs::write(dist.join("darwin-arm64/attache-host"), "").unwrap();
+        assert_eq!(build_in(&dist, "Darwin", "arm64"), Ok("darwin-arm64"));
+        assert_eq!(build_in(&dist, "Linux", "x86_64"), Err("no attache-host build for Linux x86_64".into()));
+        std::fs::remove_dir_all(&dist).unwrap();
         assert!(is_older("0.3.9", "0.3.31"));
         assert!(!is_older("0.3.31", "0.3.31"));
         assert!(!is_older("0.4.0", "0.3.31"));

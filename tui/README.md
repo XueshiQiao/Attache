@@ -6,7 +6,8 @@ on the right. tmux owns every session, window and pane; quitting
 `attache-tui`, or losing the SSH connection it runs over, leaves all of them
 running.
 
-First build `attache-host` (see `../BUILDING.md` — either install it to
+`brew install XueshiQiao/tap/attache` installs it built. From source, first
+build `attache-host` (see `../BUILDING.md` — either install it to
 `~/.local/bin/attache-host` and run `attache-host setup`, or run
 `(cd ../host && ./build-all.sh)` so `attache-tui` installs and updates it
 automatically on local and remote hosts), then build and launch the TUI:

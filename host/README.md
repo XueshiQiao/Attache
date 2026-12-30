@@ -789,7 +789,7 @@ a `flock`.
 ## Building and testing
 
 ```sh
-./build-all.sh   # dist/{darwin-arm64,darwin-x86_64,linux-aarch64,linux-x86_64}/attache-host
+./build-all.sh   # dist/{darwin-arm64,darwin-x86_64}/attache-host
 cargo test
 ```
 

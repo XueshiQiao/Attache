@@ -1,10 +1,10 @@
 name: Test
 
 # attache-host and the TUI. The macOS app this workflow used to build, sign
-# and release was removed on 2026-12-09 (issue #52). A `v*` tag also
-# publishes attache-host's builds for remote hosts as a release asset, which
-# the Homebrew formula (packaging/homebrew/attache.rb, issue #53) installs
-# into share/attache/dist.
+# and release was removed on 2026-12-09 (issue #52). Everything a user
+# installs is built here (packaging/build-release.sh), on every push, so a
+# release never meets a build that was not tried; a `v*` tag also publishes
+# it, and the Homebrew formula (packaging/homebrew/attache.rb) downloads it.
 
 on:
   push:
@@ -49,32 +49,32 @@ jobs:
       - name: Install tmux
         run: brew install tmux
 
-      - name: Build and test attache-host
+      - name: Test attache-host
         run: |
           cd host
           cargo test
-          ./build-all.sh
-          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          [ "$(cat dist/version.txt)" = "$want" ] || { echo "::error::host/dist/version.txt is not $want"; exit 1; }
-          for d in darwin-arm64 darwin-x86_64 linux-aarch64 linux-x86_64; do
-            [ -s "dist/$d/attache-host" ] || { echo "::error::host/dist/$d/attache-host missing"; exit 1; }
-          done
-          ./dist/darwin-$(uname -m)/attache-host version
 
-      - name: Build and test the TUI
+      - name: Test the TUI
         run: |
           cd tui
           cargo test
-          cargo build --release
 
-      # What the formula's `dist` resource downloads: the four builds and
-      # version.txt, as host/dist holds them.
-      - name: Publish attache-host's builds for remote hosts
+      # A tag names the TUI's version; one that does not would publish an
+      # archive under a name the formula never asks for.
+      - name: Check the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' tui/Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::tag $GITHUB_REF_NAME, but the TUI is $version"; exit 1; }
+
+      - name: Build everything a release hands out
+        run: |
+          packaging/build-release.sh "$RUNNER_TEMP/release"
+          "host/dist/darwin-$(uname -m)/attache-host" version
+
+      - name: Publish it
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cat host/dist/version.txt)
-          tar -C host/dist -czf "attache-host-dist-$version.tar.gz" .
-          shasum -a 256 "attache-host-dist-$version.tar.gz"
-          gh release create "$GITHUB_REF_NAME" "attache-host-dist-$version.tar.gz" --title "$GITHUB_REF_NAME" --notes "attache-host $version builds for remote hosts, and the source the Homebrew formula builds attache-tui and attache-host from." 
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/release/attache-*-macos.tar.gz --title "Attaché ${GITHUB_REF_NAME#v}" --notes "attache-tui ${GITHUB_REF_NAME#v} and attache-host $(cat host/dist/version.txt), built for macOS. Install with \`brew install XueshiQiao/tap/attache\`."

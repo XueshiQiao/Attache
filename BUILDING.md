@@ -26,14 +26,16 @@ non-default tmux server.
 ### Multi-platform `attache-host` for remote SSH hosts
 
 If you connect `attache-tui` to remote machines over SSH (`[[host]]` in
-`~/.config/attache/config.toml`), build all four release binaries into `host/dist/`:
+`~/.config/attache/config.toml`), build `attache-host` for both kinds of Mac into
+`host/dist/`:
 
 ```sh
 (cd host && ./build-all.sh)
 ```
 
-This builds `darwin-arm64`, `darwin-x86_64`, `linux-aarch64` and `linux-x86_64`
-(static musl builds) and writes `host/dist/version.txt`. When `attache-tui`
+This builds `darwin-arm64` and `darwin-x86_64` and writes
+`host/dist/version.txt`. Linux is commented out in the script for now: it has
+never been tested there. When `attache-tui`
 connects to this machine or any SSH host, it automatically installs or upgrades
 `~/.local/bin/attache-host` from `host/dist/` (never downgrading a newer binary).
 
@@ -73,18 +75,35 @@ honoured only when `-L` is also given, and silently ignored otherwise.
 
 ## Packaging (Homebrew)
 
-`packaging/homebrew/attache.rb` installs one package (issue #53):
-`bin/attache-tui`, `bin/attache-host` of the same version, and
-`share/attache/dist/` with attache-host for every platform. On the machine it
-is installed on, the TUI uses the `attache-host` beside it and copies nothing
-into `~/.local/bin`; it installs attache-host into `~/.local/bin` only on
-remote hosts, from `share/attache/dist/`. attache-web is not packaged.
+Three places build, each for its own purpose:
 
-The remote-host builds are cross-compiled, which Homebrew's Rust cannot do,
-so a `v*` tag makes CI publish them as `attache-host-dist-<version>.tar.gz`
-on the release (its sha256 is in the job's log). Put the tag, the source
-tarball's and the asset's sha256 and the cli version into the formula and
-copy it into the tap, `XueshiQiao/homebrew-tap` (`Formula/attache.rb`; its
-cask pipeline does not cover formulae). Users install with
-`brew install XueshiQiao/tap/attache`. Nothing at run time downloads anything.
-v2.0.0 is the first release published this way.
+| where | what | for |
+|---|---|---|
+| CI, on every push | the TUI and `attache-host`, both kinds of Mac | trying it; on a `v*` tag, everyone who installs |
+| a user's computer | nothing | `brew install` downloads what CI built |
+| this checkout | whatever you are working on | your own runs only, never handed out |
+
+`packaging/build-release.sh` is the one script that makes what is handed out:
+`attache-<version>-macos.tar.gz`, with both programs for both kinds of Mac.
+`packaging/homebrew/attache.rb` puts it in place as one package (issue #53):
+`bin/attache-tui`, `bin/attache-host` of the same release, and
+`share/attache/dist/` with `attache-host` for remote Macs. On the machine it
+is installed on, the TUI uses the `attache-host` beside it and copies nothing
+into `~/.local/bin`; it installs `attache-host` into `~/.local/bin` only on
+remote hosts, from `share/attache/dist/`. Nothing at run time downloads
+anything. attache-web is not packaged.
+
+### Releasing
+
+1. Set the version in `tui/Cargo.toml`, let `cargo build` write it to
+   `Cargo.lock`, commit, tag `vX.Y.Z` and push both. The tag must be the TUI's
+   version; CI stops otherwise.
+2. CI tests, builds and publishes the archive on the release, printing its
+   sha256. A run no machine took for want of capacity can be run again; nothing
+   was published.
+3. Put the version (twice in the `url`) and the sha256 into the formula, copy
+   it into the tap, `XueshiQiao/homebrew-tap` (`Formula/attache.rb`; its cask
+   pipeline does not cover formulae), and write the release's notes.
+
+Releases up to v2.1.0 were built from source by Homebrew on each user's
+computer, and carried `attache-host` for Linux too.

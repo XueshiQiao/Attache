@@ -16,3 +16,6 @@ Tools/testbed/testbed.sshconfig
 
 # Real conversations, for looking at a mockup only (docs/mockups/grab-grid-data.py).
 *.local.js
+
+# What packaging/build-release.sh makes.
+packaging/out/
