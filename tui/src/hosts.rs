@@ -323,6 +323,8 @@ impl App {
                 return;
             }
         };
+        // The grid is of the host that was in front.
+        self.close_grid();
         std::mem::swap(&mut self.h, &mut self.others[i]);
         self.front = name.to_string();
         self.embedded = embedded;
@@ -363,6 +365,7 @@ impl App {
         if let Some((name, session, window)) = self.pending_front.take() {
             self.switch_front(&name, &session, window.as_deref());
         }
+        self.sync_grid();
         if self.overlay.is_none() {
             self.overlay_host = None;
         }

@@ -218,6 +218,19 @@ fn user_box(text: &str, width: usize, g: &mut Ctx, f: &Frame) -> Vec<Line> {
     out
 }
 
+/// What a page is drawn in.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    /// The content half, or what the way back to the grid leaves of it.
+    Whole,
+    /// Its own pane of a window split into panes.
+    Pane,
+    /// A tile of the grid, inside the border: the draft is one row under a
+    /// rule that joins the border, and the area's last row is the border's
+    /// own, where the status line goes.
+    Tile { edge: Style, heavy: bool },
+}
+
 /// How wide the agent's side of the conversation is drawn. A chat whose
 /// replies run the whole width of a wide terminal reads oddly (the owner,
 /// 2026-12-01): four fifths of the column, but never under 72 cells — code
@@ -293,8 +306,8 @@ struct Footer {
     /// thing twice (the owner, 2026-12-30).
     live: Vec<String>,
     running: bool,
-    /// Whether Esc stops the turn, which the edge then offers.
-    stop: bool,
+    /// Stop, when a click (or Esc, which it then says) stops the turn.
+    stop: Option<&'static str>,
     turn: Option<rows::Turn>,
     /// The agent's words in the turn, for Copy.
     copy: String,
@@ -310,7 +323,7 @@ fn frames(
     elements: &[Element],
     working: bool,
     activity: Option<&(String, Option<String>)>,
-    can_stop: bool,
+    stop_label: Option<&'static str>,
     status: Option<&rows::Status>,
     now: i64,
     paint: Paint,
@@ -427,7 +440,7 @@ fn frames(
                 end: if running { None } else { end.map(|e| clock(e, now)) },
                 live,
                 running,
-                stop: running && can_stop,
+                stop: stop_label.filter(|_| running),
                 turn,
                 copy: super::text::reveal(&copy, values),
             },
@@ -506,8 +519,7 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
             items.push((format!("{} req", t.requests), dim, 9));
         }
     }
-    const STOP: &str = "Esc: Stop";
-    let tail = 4 + if f.stop { str_width(STOP) + 3 } else { 0 };
+    let tail = 4 + f.stop.map_or(0, |s| str_width(s) + 3);
     let line_w = |items: &[(String, Style, u8)]| 3 + items.iter().map(|(t, _, _)| str_width(t) + 3).sum::<usize>() + tail;
     while !items.is_empty() && line_w(&items) > width {
         let worst = items.iter().enumerate().max_by_key(|(_, it)| it.2).map(|(i, _)| i).unwrap_or(0);
@@ -523,8 +535,8 @@ fn footer_lines(f: &Footer, width: usize, paint: Paint, open: bool) -> Vec<Line>
         runs.push(Run::decor(t.clone(), warn.unwrap_or(*st)).on(toggle.clone()));
         runs.push(Run::decor(" · ", warn.unwrap_or(faint)).on(toggle.clone()));
     }
-    if f.stop {
-        runs.push(Run::decor(STOP, bold(Style::new().fg(paint.accent()))).on(Target::Stop));
+    if let Some(stop) = f.stop {
+        runs.push(Run::decor(stop, bold(Style::new().fg(paint.accent()))).on(Target::Stop));
         runs.push(Run::decor(" · ", warn.unwrap_or(faint)));
     }
     runs.push(Run::decor("Copy", Style::new().fg(paint.accent())).on(Target::Copy(f.copy.clone())));
@@ -934,7 +946,7 @@ fn wrapped_card(text: &str, width: usize, style: Style, card: Style, g: &mut Ctx
 /// `hover` is what the pointer is over.
 /// `working_line`: whether to say here that the agent is working. The
 /// running turn's edge says it (`frames`), so only when that is out of view.
-fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, working_line: bool) -> Vec<Line> {
+fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, working_line: bool, stop: &str) -> Vec<Line> {
     let card = Style::new().bg(g.paint.card());
     let dim = Style::new().fg(g.paint.dim());
     let accent = Style::new().fg(g.paint.accent());
@@ -1035,8 +1047,8 @@ fn dock_lines(page: &Page, width: usize, g: &mut Ctx, hover: Option<&Target>, wo
             runs.push(Run::new(format!("  {d}"), dim));
         }
         if page.can_stop() {
-            let stop = " [Esc: Stop] ";
-            let room = width.saturating_sub(str_width(stop) + 1);
+            let stop = format!(" [{stop}] ");
+            let room = width.saturating_sub(str_width(&stop) + 1);
             let mut line = cut(runs, room);
             let used: usize = line.iter().map(Run::width).sum::<usize>() + 1;
             line.push(Run::new(" ".repeat(room.saturating_sub(used - 1)), Style::new()));
@@ -1075,19 +1087,30 @@ impl App {
     /// pictures — is added to, never replaced; `draw` empties them first.
     /// `tiled`: a page over its own pane, with no tabs, and the keyboard
     /// only when its pane is tmux's active one.
-    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, tiled: bool) -> Option<Position> {
+    pub fn draw_chat(&mut self, buf: &mut Buffer, area: Rect, pane: &str, place: Place) -> Option<Position> {
         let paint = self.paint();
-        let window_id = self.current_window().map(|w| w.id.clone()).unwrap_or_default();
+        let tile = match place {
+            Place::Tile { edge, heavy } => Some((edge, heavy)),
+            _ => None,
+        };
+        let window_id = self.page_window(pane).map(|w| w.id.clone()).unwrap_or_default();
         let pane_count = self.pane_count(&window_id);
-        let several = pane_count > 1;
+        // The grid shows a window's one page, whatever its panes.
+        let several = pane_count > 1 && tile.is_none();
         let zoomed = self.window_zoomed(&window_id);
         // Zoomed, the page is the one pane on the screen and the tabs are
         // the way to the others; side by side, each agent has its page.
-        let tabs = if tiled && !zoomed { Vec::new() } else { self.pane_tabs(pane) };
-        let active = !tiled || self.current_window().is_some_and(|w| w.pane == pane);
+        let tabs = if tile.is_some() || (place == Place::Pane && !zoomed) { Vec::new() } else { self.pane_tabs(pane) };
+        let active = match place {
+            Place::Whole => true,
+            Place::Pane => self.current_window().is_some_and(|w| w.pane == pane),
+            Place::Tile { .. } => self.current_window().is_some_and(|w| w.id == window_id),
+        };
+        // While there is a grid, Esc is the way back to it and stops nothing.
+        let stop_label = if self.grid.is_some() { "Stop" } else { "Esc: Stop" };
         let focused = active && self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
-        let cwd = self.current_window().map(|w| w.path.clone());
+        let cwd = self.page_window(pane).map(|w| w.path.clone());
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
@@ -1100,7 +1123,7 @@ impl App {
         g.cell = if cell.0 > 0 && cell.1 > 0 { cell } else { (8, 16) };
         g.blocks = graphics == crate::outer::Graphics::Blocks;
         let images_version = chat.images.version;
-        let margin: u16 = if area.width >= 60 { 2 } else { 1 };
+        let margin: u16 = if area.width >= 60 && tile.is_none() { 2 } else { 1 };
         let x = area.x + margin;
         let right = area.right().saturating_sub(margin);
         let width = right.saturating_sub(x) as usize;
@@ -1115,13 +1138,18 @@ impl App {
             Some(Phase::Done) => ("● ", paint.green()),
             _ => ("○ ", paint.dim()),
         };
-        head.push(Run::new(dot, Style::new().fg(color)));
-        head.push(Run::new(page.agent.as_ref().map(|a| a.label().to_string()).unwrap_or_else(|| "Agent".into()), bold(Style::new())));
+        // A tile's top edge has said both.
+        if tile.is_none() {
+            head.push(Run::new(dot, Style::new().fg(color)));
+            head.push(Run::new(page.agent.as_ref().map(|a| a.label().to_string()).unwrap_or_else(|| "Agent".into()), bold(Style::new())));
+        }
         let mut facts = Vec::new();
         let instant = std::time::Instant::now();
         let (model, effort) = page.model_now();
         if let Some(m) = &model {
-            head.push(Run::new("  ", dim));
+            if !head.is_empty() {
+                head.push(Run::new("  ", dim));
+            }
             head.extend(super::tuner::chip(m, effort.as_deref(), page.picked.as_ref().map(|p| p.at), paint, instant));
         }
         chat.moving |= page.animating(instant);
@@ -1139,7 +1167,8 @@ impl App {
             }
         }
         if !facts.is_empty() {
-            head.push(Run::new(format!("{}{}", if model.is_some() { " · " } else { "  " }, facts.join(" · ")), dim));
+            let lead = if model.is_some() { " · " } else if head.is_empty() { "" } else { "  " };
+            head.push(Run::new(format!("{lead}{}", facts.join(" · ")), dim));
         }
         let button = " Terminal ";
         // In a window of several panes, tmux's zoom: this pane alone, or
@@ -1150,11 +1179,20 @@ impl App {
         // The status line goes under the composer, where a terminal
         // program keeps its own (the owner's call, 2026-11-29).
         let status_y = area.bottom().saturating_sub(1);
-        draw_line(buf, x, status_y, right, &Line::of(head), &mut hits);
-        let mut bx = right.saturating_sub(str_width(button) as u16);
-        let start = bx;
-        crate::overlay::put(buf, &mut bx, status_y, right, button, Style::new().fg(paint.accent()).bg(paint.card()));
-        hits.push((Rect { x: start, y: status_y, width: bx - start, height: 1 }, Target::Terminal));
+        let start = right.saturating_sub(str_width(button) as u16);
+        if tile.is_some() {
+            if !head.is_empty() {
+                let mut on_edge = vec![Run::new(" ", dim)];
+                on_edge.extend(cut(head, width.saturating_sub(2)));
+                on_edge.push(Run::new(" ", dim));
+                draw_line(buf, x, status_y, right, &Line::of(on_edge), &mut hits);
+            }
+        } else {
+            draw_line(buf, x, status_y, right, &Line::of(head), &mut hits);
+            let mut bx = start;
+            crate::overlay::put(buf, &mut bx, status_y, right, button, Style::new().fg(paint.accent()).bg(paint.card()));
+            hits.push((Rect { x: start, y: status_y, width: bx - start, height: 1 }, Target::Terminal));
+        }
         if let Some(z) = zoom {
             let mut zx = start.saturating_sub(str_width(z) as u16 + 1);
             let zstart = zx;
@@ -1164,30 +1202,42 @@ impl App {
 
         // The composer, from the bottom up.
         let can_type = page.can_type();
-        let inner_w = width.saturating_sub(4).max(4);
+        // A tile has no room for a box: a rule across it, then the rows.
+        let inner_w = width.saturating_sub(if tile.is_some() { 2 } else { 4 }).max(4);
         let (lines, (crow, ccol)) = page.composer.layout(inner_w);
-        let shown_rows = lines.len().clamp(1, 6);
-        let box_h = shown_rows as u16 + 2;
+        let shown_rows = lines.len().clamp(1, if tile.is_some() { 4 } else { 6 });
+        let box_h = shown_rows as u16 + if tile.is_some() { 1 } else { 2 };
         let box_top = status_y.saturating_sub(box_h);
         let border = Style::new().fg(if can_type && focused { paint.accent() } else { paint.faint() });
-        let top_line = format!("╭{}╮", "─".repeat(width.saturating_sub(2)));
-        let mut tx = x;
-        crate::overlay::put(buf, &mut tx, box_top, right, &top_line, border);
+        let text_right = if tile.is_some() { right } else { right.saturating_sub(2) };
+        if let Some((edge, heavy)) = tile {
+            let (l, r) = if heavy { ("┠", "┨") } else { ("├", "┤") };
+            let mut tx = area.x.saturating_sub(1);
+            crate::overlay::put(buf, &mut tx, box_top, area.right() + 1, &format!("{l}{}{r}", "─".repeat(area.width as usize)), edge);
+        } else {
+            let top_line = format!("╭{}╮", "─".repeat(width.saturating_sub(2)));
+            let mut tx = x;
+            crate::overlay::put(buf, &mut tx, box_top, right, &top_line, border);
+        }
         let first = crow.saturating_sub(shown_rows - 1).min(lines.len().saturating_sub(shown_rows));
         for r in 0..shown_rows {
             let y = box_top + 1 + r as u16;
             let mut lx = x;
-            crate::overlay::put(buf, &mut lx, y, right, "│", border);
-            let mut ex = right.saturating_sub(1);
-            crate::overlay::put(buf, &mut ex, y, right, "│", border);
+            if tile.is_some() {
+                crate::overlay::put(buf, &mut lx, y, right, if r == 0 { "›" } else { " " }, bold(border));
+            } else {
+                crate::overlay::put(buf, &mut lx, y, right, "│", border);
+                let mut ex = right.saturating_sub(1);
+                crate::overlay::put(buf, &mut ex, y, right, "│", border);
+            }
             let mut cx = x + 2;
             if let (Some(offer), 0) = (page.suggestion(), r) {
                 // Claude's own suggestion, faint as Claude draws it, and the
                 // key that takes it. Taking it fills this composer only.
                 let take = "  Tab / → to use";
-                let room = right.saturating_sub(2).saturating_sub(str_width(take) as u16);
+                let room = text_right.saturating_sub(str_width(take) as u16);
                 crate::overlay::put(buf, &mut cx, y, room, offer, Style::new().fg(paint.faint()).add_modifier(Modifier::ITALIC));
-                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), take, Style::new().fg(paint.faint()));
+                crate::overlay::put(buf, &mut cx, y, text_right, take, Style::new().fg(paint.faint()));
             } else if page.composer.text.is_empty() && r == 0 {
                 let hint = if can_type {
                     format!("Message {}…", page.agent.as_ref().map(|a| a.label()).unwrap_or("the agent"))
@@ -1198,12 +1248,12 @@ impl App {
                 } else {
                     "The agent is not there to take a message".into()
                 };
-                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), &hint, Style::new().fg(paint.faint()));
+                crate::overlay::put(buf, &mut cx, y, text_right, &hint, Style::new().fg(paint.faint()));
             } else if let Some(text) = lines.get(first + r) {
-                crate::overlay::put(buf, &mut cx, y, right.saturating_sub(2), text, Style::new());
+                crate::overlay::put(buf, &mut cx, y, text_right, text, Style::new());
             }
         }
-        let text_area = Rect { x: x + 2, y: box_top + 1, width: right.saturating_sub(2).saturating_sub(x + 2), height: shown_rows as u16 };
+        let text_area = Rect { x: x + 2, y: box_top + 1, width: text_right.saturating_sub(x + 2), height: shown_rows as u16 };
         page.composer_area = Some((text_area, first));
         let sel_bg = paint.selection();
         for (row, from, to) in page.composer.selected_cells() {
@@ -1216,19 +1266,21 @@ impl App {
                 }
             }
         }
-        let bottom = box_top + box_h - 1;
-        let mut bxx = x;
-        crate::overlay::put(buf, &mut bxx, bottom, right, &format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border);
-        // Both keys together at the right of the bottom edge: the one that
-        // sends, and just before it the one that does not.
-        let hint = " Shift+Enter: new line · ";
-        let send = "Enter: Send ";
-        let mut sx = right.saturating_sub(str_width(send) as u16 + 2);
-        let s0 = sx;
-        let mut hx = s0.saturating_sub(str_width(hint) as u16).max(x + 2);
-        crate::overlay::put(buf, &mut hx, bottom, s0, hint, Style::new().fg(paint.faint()));
-        crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if can_type { paint.accent() } else { paint.faint() }));
-        hits.push((Rect { x: s0, y: bottom, width: sx - s0, height: 1 }, Target::Send));
+        let bottom = if tile.is_some() { status_y } else { box_top + box_h - 1 };
+        if tile.is_none() {
+            let mut bxx = x;
+            crate::overlay::put(buf, &mut bxx, bottom, right, &format!("╰{}╯", "─".repeat(width.saturating_sub(2))), border);
+            // Both keys together at the right of the bottom edge: the one that
+            // sends, and just before it the one that does not.
+            let hint = " Shift+Enter: new line · ";
+            let send = "Enter: Send ";
+            let mut sx = right.saturating_sub(str_width(send) as u16 + 2);
+            let s0 = sx;
+            let mut hx = s0.saturating_sub(str_width(hint) as u16).max(x + 2);
+            crate::overlay::put(buf, &mut hx, bottom, s0, hint, Style::new().fg(paint.faint()));
+            crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if can_type { paint.accent() } else { paint.faint() }));
+            hits.push((Rect { x: s0, y: bottom, width: sx - s0, height: 1 }, Target::Send));
+        }
         let cursor = (can_type && focused)
             .then(|| Position { x: x + 2 + ccol as u16, y: box_top + 1 + (crow - first) as u16 })
             .filter(|p| p.x < right && p.y < bottom);
@@ -1292,7 +1344,7 @@ impl App {
         let mut dock = notice;
         match &page.tuner {
             Some(t) => dock.extend(t.lines(width, most.saturating_sub(dock.len()), paint, instant)),
-            None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), page.scroll > 0 || !edged)),
+            None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), page.scroll > 0 || !edged, stop_label)),
         }
         dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
@@ -1313,7 +1365,7 @@ impl App {
             all.push(Line::blank());
         }
         let now = unix_now();
-        let (frames, footers, ticking) = frames(&elements, working, page.activity(), page.can_stop(), page.status.as_ref(), now, paint, g.values);
+        let (frames, footers, ticking) = frames(&elements, working, page.activity(), page.can_stop().then_some(stop_label), page.status.as_ref(), now, paint, g.values);
         chat.tick |= ticking;
         // Where each of the person's messages starts, and its element.
         let mut prompt_at: Vec<(usize, usize, usize)> = Vec::new();
@@ -1717,7 +1769,7 @@ impl App {
                 }
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                let Some(w) = self.current_window() else { return };
+                let Some(w) = self.page_window(pane) else { return };
                 let (session, window) = (w.session.clone(), w.id.clone());
                 let (selected, message) = match self.h.chat.pages.get(pane) {
                     Some(page) => {
@@ -2007,7 +2059,7 @@ mod tests {
             end: None,
             live: Vec::new(),
             running: false,
-            stop: false,
+            stop: None,
             turn: Some(rows::Turn { requests: 1, input: 170_000, output: 1200, cache_lost: lost, ..Default::default() }),
             copy: String::new(),
         };
@@ -2043,7 +2095,7 @@ mod tests {
         ];
         let status = rows::Status { last_at: Some(9600), ..Default::default() };
         let values = HashMap::new();
-        let (frames, footers, ticking) = frames(&els, true, None, false, Some(&status), 9541, paint(), &values);
+        let (frames, footers, ticking) = frames(&els, true, None, None, Some(&status), 9541, paint(), &values);
         // Numbers on the frames; no length on them any more.
         assert_eq!(frames[&2].note[0].0, "#4");
         // Handed to the agent already: drawn as sent, marked mid-turn.
@@ -2075,8 +2127,8 @@ mod tests {
         let status = rows::Status { turn: Some(turn), ..Default::default() };
         let values = HashMap::new();
         let said = ("Honking…".to_string(), Some("42s · ↓ 1.3k tokens · thinking with xhigh effort".to_string()));
-        let edge = |activity, stop, width| {
-            let (_, footers, _) = frames(&els, true, activity, stop, Some(&status), 1040, paint(), &values);
+        let edge = |activity, stop: bool, width| {
+            let (_, footers, _) = frames(&els, true, activity, stop.then_some("Esc: Stop"), Some(&status), 1040, paint(), &values);
             let lines = footer_lines(&footers[&1], width, paint(), false);
             (text_of(&lines)[0].clone(), lines[0].runs.iter().any(|r| r.target == Some(Target::Stop)))
         };
@@ -2104,7 +2156,7 @@ mod tests {
         ];
         let status = rows::Status { last_at: Some(1070), turn: Some(rows::Turn { requests: 1, ..Default::default() }), ..Default::default() };
         let values = HashMap::new();
-        let (_, footers, _) = frames(&els, false, None, false, Some(&status), 5000, paint(), &values);
+        let (_, footers, _) = frames(&els, false, None, None, Some(&status), 5000, paint(), &values);
         assert_eq!(footers.keys().collect::<Vec<_>>(), [&1]);
         assert_eq!(footers[&1].took.as_ref().map(|(t, _)| t.as_str()), Some("took 1m10s"));
     }

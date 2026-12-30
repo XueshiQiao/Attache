@@ -24,6 +24,8 @@ pub enum Tag {
     Panes,
     /// Every pane's title, for the rail's headings.
     Titles,
+    /// `capture-pane` of a terminal on the grid, by its pane.
+    Screen(String),
     /// `new-session -P`: the new session's id, to switch to it.
     NewSession,
     /// `new-window -P`: the new window's id, to give it these tags.

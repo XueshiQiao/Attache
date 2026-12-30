@@ -17,6 +17,7 @@ mod desktop;
 mod embed;
 mod ending;
 mod github;
+mod grid;
 mod host;
 mod hosts;
 mod input;
@@ -276,6 +277,9 @@ pub enum Drag {
     Window { host: String, session: String, window: String, start: usize, over: Option<usize>, moved: bool },
     Content,
     Side,
+    /// A press that has done all it does: the rest of it, up to the
+    /// release, belongs to nothing else.
+    Done,
     /// A press on the chat page: a selection, until the release. The
     /// pane it started on: in a split window there is a page per agent
     /// pane, and the selection stays on the one it began in.
@@ -555,6 +559,8 @@ pub struct App {
     chat: chat::Chat,
     /// The agents dashboard (Ctrl-] a, `dashboard.rs`).
     dash: dashboard::Dash,
+    /// A tag's windows at once (Ctrl-] w, `grid.rs`).
+    grid: Option<grid::Grid>,
     focus: Focus,
     rail_scroll: u16,
     /// What a window row's second line shows: `sidebar_shows_git` and
@@ -909,6 +915,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         github: github::GitHub::default(),
         chat: chat::Chat::default(),
         dash: dashboard::Dash::default(),
+        grid: None,
         focus: Focus::Tmux,
         rail_scroll: 0,
         rail_git: settings.rail_git,
@@ -1000,6 +1007,9 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
                 a.h.chat.terminal = terminal;
             });
         }
+        if let Some((up, which)) = c.grid.take().filter(|_| c.front.as_ref().is_none_or(|f| *f == app.front)) {
+            app.grid = Some(grid::Grid::new(which, up));
+        }
         app.show_rail = c.show_rail.unwrap_or(app.show_rail);
         app.rail_width = c.rail_width.unwrap_or(app.rail_width);
         if let Some(look) = c.rail_look {
@@ -1031,6 +1041,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             show_rail: Some(app.show_rail),
             rail_width: Some(app.rail_width),
             rail_look: Some(rail::look::rail_look()),
+            grid: app.grid.as_ref().map(|g| (g.up, g.which.clone())),
             ..Default::default()
         };
         for name in app.host_names() {
@@ -1520,6 +1531,7 @@ impl App {
                 self.h.control = Some(control);
                 self.h.reported_panes.clear();
                 self.h.refresh_wanted = true;
+                self.grid_control_restarted();
             }
             Err(e) => self.status = Some((format!("no control client: {e}"), true)),
         }
@@ -1556,7 +1568,12 @@ impl App {
                         self.after_lists_changed();
                     }
                     Tag::Panes => self.report_pane_colours(&lines),
+                    Tag::Screen(pane) => self.captured(pane, lines),
                     Tag::NewWindow { tags } => {
+                        // Made to be used now: by itself, not on a tile.
+                        if self.grid_up() {
+                            self.grid_enlarge();
+                        }
                         // The window new-window just made carries the tags
                         // the rail was showing, on attache-host's cards.
                         if let Some(id) = lines.first().map(|l| l.trim().to_string()).filter(|id| tmux::is_id(id, '@')) {
@@ -1572,6 +1589,9 @@ impl App {
                 }
             }
             ControlEvent::Notify(line) => {
+                if self.on_activity(&line) {
+                    return;
+                }
                 let mut words = line.split(' ');
                 let kind = words.next().unwrap_or("");
                 match (kind, words.next()) {
@@ -1792,6 +1812,9 @@ impl App {
                     if let Some(pane) = self.chat_pane() {
                         return self.chat_paste(&pane, &text);
                     }
+                    if self.grid_up() {
+                        return;
+                    }
                 }
                 let which = self.focus;
                 if let Some(t) = self.term_mut(which) {
@@ -1937,6 +1960,9 @@ impl App {
             return self.dash_key(&key);
         }
         if self.focus == Focus::Tmux {
+            if self.grid_key(&key) {
+                return;
+            }
             if let Some(pane) = self.chat_pane() {
                 return self.chat_key(&pane, &key);
             }
@@ -1977,6 +2003,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = Some(String::new()),
             KeyCode::Char('a') => self.toggle_dashboard(),
+            KeyCode::Char('w') => self.toggle_grid(),
             KeyCode::Char('n') | KeyCode::Down => self.step_window(true),
             KeyCode::Char('p') | KeyCode::Up => self.step_window(false),
             KeyCode::Char('s') => self.step_session(true),
@@ -2025,6 +2052,15 @@ impl App {
                 }
                 _ => self.status = Some(("This window has one pane".into(), false)),
             },
+            // From the grid: that window's terminal, large.
+            KeyCode::Char('t') if self.grid_up() => {
+                if let Some(spot) = self.grid_focus() {
+                    if spot.page {
+                        self.h.chat.terminal.insert(spot.window);
+                    }
+                    self.grid_enlarge();
+                }
+            }
             KeyCode::Char('t') => match self.current_window().map(|w| (w.id.clone(), w.pane.clone())) {
                 // Split into panes: the active pane alone turns between its
                 // page and its terminal.
@@ -2206,14 +2242,21 @@ impl App {
             // A selection keeps going wherever the pointer goes.
             Drag::Chat(ref pane) if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
                 let pane = pane.clone();
-                let area = match self.tiles() {
-                    Some(tiles) => tiles.into_iter().find(|t| t.pane == pane).map(|t| t.rect),
-                    None => Some(layout.content),
+                let area = match (self.grid_spots(), self.tiles()) {
+                    (Some(spots), _) => spots.into_iter().find(|s| s.pane == pane).map(|s| s.rect),
+                    (_, Some(tiles)) => tiles.into_iter().find(|t| t.pane == pane).map(|t| t.rect),
+                    _ => Some(self.page_area(layout.content)),
                 };
                 if let Some(area) = area {
                     self.chat_mouse(&pane, mouse, area);
                 }
                 if let MouseEventKind::Up(_) = mouse.kind {
+                    self.drag = Drag::None;
+                }
+                return;
+            }
+            Drag::Done if !matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                if !matches!(mouse.kind, MouseEventKind::Drag(_)) {
                     self.drag = Drag::None;
                 }
                 return;
@@ -2237,6 +2280,12 @@ impl App {
             return self.side_mouse(mouse, side, &layout);
         }
         if layout.content.contains(at) {
+            if self.grid_up() {
+                return self.grid_mouse(mouse);
+            }
+            if self.grid_back_click(&mouse) {
+                return;
+            }
             // A window split into panes: a page answers inside its own pane;
             // a press on it makes that pane tmux's active one, as a click
             // in tmux would. Everywhere else — a pane showing its terminal,
@@ -2262,7 +2311,7 @@ impl App {
                         self.drag = Drag::Chat(pane.clone());
                     }
                 }
-                return self.chat_mouse(&pane, mouse, layout.content);
+                return self.chat_mouse(&pane, mouse, self.page_area(layout.content));
             }
             // A plain right-click on tmux opens the current window's menu —
             // the owner's "session" is the agent conversation in front of
@@ -2406,6 +2455,11 @@ impl App {
             }
             if self.split == Split::Rail {
                 cursor = None;
+            } else if self.grid_up() {
+                let at = self.draw_grid(buf, layout.content);
+                if self.focus == Focus::Tmux {
+                    cursor = at;
+                }
             } else if let Some(tiles) = self.tiles() {
                 // A window split into panes: tmux's drawing of all of it,
                 // then a page over each agent pane that shows one.
@@ -2425,13 +2479,13 @@ impl App {
                             }
                         }
                     }
-                    let at = self.draw_chat(buf, tile.rect, &tile.pane, true);
+                    let at = self.draw_chat(buf, tile.rect, &tile.pane, chat::view::Place::Pane);
                     if self.focus == Focus::Tmux && keyboard.as_ref() == Some(&tile.pane) {
                         cursor = at;
                     }
                 }
             } else if let Some(pane) = self.chat_pane().filter(|p| self.h.chat.pages.contains_key(p)) {
-                let at = self.draw_chat(buf, layout.content, &pane, false);
+                let at = self.draw_chat(buf, self.page_area(layout.content), &pane, chat::view::Place::Whole);
                 if self.focus == Focus::Tmux {
                     cursor = at;
                 }
@@ -2442,6 +2496,7 @@ impl App {
                     cursor = at;
                 }
             }
+            self.draw_grid_back(buf, layout.content);
             if self.focus == Focus::Side && layout.side.is_none() {
                 cursor = None;
             }

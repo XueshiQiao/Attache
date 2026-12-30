@@ -798,6 +798,7 @@ impl Dialog {
 /// label, what it does, and the key itself for a click on the row.
 pub const COMMAND_KEYS: &[(&str, &str, KeyCode)] = &[
     ("a", "agents dashboard", KeyCode::Char('a')),
+    ("w", "the lit tags' windows at once / back / close", KeyCode::Char('w')),
     ("n", "next window", KeyCode::Char('n')),
     ("p", "previous window", KeyCode::Char('p')),
     ("s", "next session", KeyCode::Char('s')),

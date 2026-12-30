@@ -285,12 +285,28 @@ impl App {
             let mut x = x0 + 1;
             put(buf, &mut x, y, end, if colour.is_some() { "● " } else { "○ " }, dot);
             let number = placed.count.to_string();
-            let count_x = end.saturating_sub(1 + number.width() as u16);
+            // A tag's windows at once (`grid.rs`), at the chip's end.
+            let grid_w = if self.chip_has_grid(&placed) { 2 } else { 0 };
+            let count_x = end.saturating_sub(1 + grid_w + number.width() as u16);
             let room = count_x.saturating_sub(x + 1) as usize;
             put(buf, &mut x, y, count_x, &truncate_end(&placed.name, room), name);
             let mut cx = count_x;
             put(buf, &mut cx, y, end, &number, count);
+            if grid_w > 0 {
+                cx += 1;
+                put(buf, &mut cx, y, end, "▦", count);
+            }
         }
+    }
+
+    /// Whether a chip offers its windows as a grid: a tag's, with any
+    /// window in it, on the machine the grid can show.
+    fn chip_has_grid(&self, placed: &crate::tag_filter::Placed) -> bool {
+        matches!(placed.chip, crate::tag_filter::Chip::Tag(_))
+            && placed.count > 0
+            && placed.width >= 12
+            && !self.h.tmux.is_remote()
+            && self.split != crate::Split::Rail
     }
 
     fn list_height(&self, rail: Rect) -> u16 {
@@ -1111,6 +1127,11 @@ impl App {
                     .into_iter()
                     .find(|p| p.line == line && (p.x..p.x + p.width).contains(&column));
                 if let Some(placed) = hit {
+                    if self.chip_has_grid(&placed) && column + 2 >= placed.x + placed.width {
+                        let mut which = crate::tag_filter::TagFilter::All;
+                        which.toggle(&placed.chip);
+                        return self.open_grid(which);
+                    }
                     self.h.tag_filter.toggle(&placed.chip);
                     self.rail_scroll = 0;
                 }
@@ -1820,7 +1841,7 @@ impl App {
     /// `Attache · fix/rail-flicker`: the repository and its branch, the
     /// branch left out when it is the main line; the folder's name outside
     /// a repository.
-    fn place(&self, window: &Window) -> String {
+    pub fn place(&self, window: &Window) -> String {
         match self.h.repos.get(&window.id) {
             Some(repo) if repo.branch == "main" || repo.branch == "master" => repo.name.clone(),
             Some(repo) => format!("{} · {}", repo.name, repo.branch),
@@ -2247,12 +2268,12 @@ fn tmux_word(agent: &crate::agents::AgentRow) -> Option<(String, Color)> {
     Some((format!("tmux:{state}"), colour))
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// `now`, `5m`, `3h`, `2d`: how long the agent has been in its state.
-fn age(since: i64, now: i64) -> String {
+pub fn age(since: i64, now: i64) -> String {
     let s = (now - since).max(0);
     match s {
         0..60 => "now".into(),

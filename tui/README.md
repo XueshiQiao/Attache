@@ -113,6 +113,7 @@ one are gone the children go too, and the entry is that agent's again.
 | key | does |
 |---|---|
 | `a` | the agents dashboard, over the rail and the content half (below) |
+| `w` | the grid: the lit tags' windows at once (below); from a window shown large, back to it; on it, close it |
 | `n` / `p` (or ↓ / ↑) | next / previous window, across sessions in rail order |
 | `1`–`9` | that window of the current session |
 | `s` / `S` | next / previous session |
@@ -168,6 +169,21 @@ press Enter) to go to its window; `n` goes to the newest finished one, `d`
 turns the shelf off and on, Esc puts the dashboard away. Every word on it is
 attache-host's, the same `agents --watch` the rail reads; a window under the
 dashboard does not count as looked at.
+
+The grid shows a tag's windows at once in the content half: click ▦ at the
+end of a tag's chip, or `Ctrl-] w` for whatever chips are lit. Each window is
+a tile with its conversation, its permission and question buttons, and a
+draft of its own; a click gives a tile the keyboard, which makes its window
+tmux's current one, so every other `Ctrl-]` command acts on that tile. A
+double click shows a window large, and Esc or `Ctrl-] w` goes back. Nine
+tiles at most, fewer in a small terminal (60 columns by 18 rows each at
+least), and no scrolling: the windows with no tile are names on one row at
+the bottom, one that needs you first and coloured, and a click shows it
+large. Nothing takes a tile by itself. While there is a grid Esc never stops
+an agent; Stop is a click. A window with no conversation shows its terminal,
+to look at only. tmux's windows are neither moved nor resized for any of it.
+It shows this machine's windows only, for now. `docs/tui-grid.md` has the
+design.
 
 Tags, projects and usage come from attache-host (`~/.local/bin/attache-host`,
 which the TUI installs at start from `host/dist/` — see "Other machines");

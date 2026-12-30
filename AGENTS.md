@@ -461,6 +461,26 @@ case. Run after touching `chat/composer.rs` or the draft's clicks in
 (cd tui && cargo build --release) && Tools/TuiComposerCheck/run.sh
 ```
 
+**The TUI's grid has one.** `Tools/TuiGridCheck/run.sh` runs the TUI
+against a `-L` server with a scratch HOME, twelve windows tagged Dev and one
+tagged Daily: stand-in Claudes (`claude.sh`) that are idle, working or asking
+permission, and a plain terminal. It holds that ▦ on a chip opens the grid;
+that nine windows are tiles and three are names at the bottom, the one that
+asks first; that a click on a tile makes its window tmux's current one and
+what is typed reaches that agent and no other; that a permission is answered
+on its tile; that a double click shows a window large, Esc comes back and no
+Esc reaches a working agent; that a terminal's tile follows its output; that
+left alone it starts no process; that a smaller terminal has four tiles; that
+a restart in place keeps the grid; and that tmux's windows are where they
+were. Mutation, measured 2026-12-30: letting Esc
+through to the page on the grid fails the Esc case; not reading a terminal
+again when tmux says it had output fails the follow case. Run after touching
+`tui/src/grid.rs`, `draw_chat`'s `Place`, or `select`:
+
+```sh
+(cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh
+```
+
 **Switching the model has two.** `Tools/TuiModelCheck/run.sh` runs the TUI
 against a `-L` server with a scratch HOME and a stand-in Claude that draws
 the `/model` picker as captured from 2.1.358, and logs every key it gets. It

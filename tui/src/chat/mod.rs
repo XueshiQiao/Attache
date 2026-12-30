@@ -59,6 +59,8 @@ pub enum Later {
     Watch { pane: String, generation: u64 },
     Follow { pane: String, generation: u64 },
     Unconfirmed { pane: String, id: u64 },
+    /// A terminal on the grid, read once more (`grid.rs`).
+    Screen { pane: String },
 }
 
 pub enum Owner {
@@ -400,6 +402,7 @@ impl App {
 
     pub fn on_later(&mut self, what: Later) {
         match what {
+            Later::Screen { pane } => self.capture_again(&pane),
             Later::HostAgents => {
                 if self.h.chat.watch.is_none() {
                     self.start_agents();
@@ -514,6 +517,10 @@ impl App {
         if self.split == crate::Split::Rail {
             return None;
         }
+        // On the grid, the page of the tile with the keyboard.
+        if self.grid_up() {
+            return self.grid_focus().filter(|s| s.page).map(|s| s.pane);
+        }
         let window = self.current_window()?;
         if self.h.chat.terminal.contains(&window.id) {
             return None;
@@ -529,10 +536,36 @@ impl App {
     /// Every page in view: one per agent pane shown as a page when the
     /// window is split into panes, else the one page in front.
     pub fn shown_panes(&self) -> Vec<String> {
+        if let Some(spots) = self.grid_spots() {
+            return spots.into_iter().filter(|s| s.page).map(|s| s.pane).collect();
+        }
         match self.tiles() {
             Some(tiles) => tiles.into_iter().filter(|t| t.chat).map(|t| t.pane).collect(),
             None => self.chat_pane().into_iter().collect(),
         }
+    }
+
+    /// The pages kept live: every one in view, and the grid's while one of
+    /// its windows is shown large, so going back to it finds them as they
+    /// are instead of starting every one again.
+    fn live_panes(&self) -> Vec<String> {
+        let mut out = self.shown_panes();
+        if self.grid_behind() {
+            let (spots, _) = self.grid_layout().unwrap_or_default();
+            for s in spots.into_iter().filter(|s| s.page) {
+                if !out.contains(&s.pane) {
+                    out.push(s.pane);
+                }
+            }
+        }
+        out
+    }
+
+    /// The window a page's agent is in; the current one when the agent is
+    /// gone from the host's list.
+    pub fn page_window(&self, pane: &str) -> Option<&crate::model::Window> {
+        let theirs = self.h.chat.agents.iter().find(|a| a.pane == pane).and_then(|a| self.window(&a.window));
+        theirs.or_else(|| self.current_window())
     }
 
     /// The current window's panes where tmux draws them in the content
@@ -545,7 +578,7 @@ impl App {
     /// client made it bigger): then the page is drawn the old way, one at a
     /// time with tabs.
     pub fn tiles(&self) -> Option<Vec<Tile>> {
-        if self.split == crate::Split::Rail {
+        if self.split == crate::Split::Rail || self.grid_up() {
             return None;
         }
         let window = self.current_window()?;
@@ -632,7 +665,10 @@ impl App {
         // seen, and calling it seen took it off every client before they
         // came back. It is seen on the first frame after the terminal gains
         // the focus. A terminal that never reports focus counts as focused.
-        let looking = !self.dash.open && self.refresher.focused();
+        // On the grid only the tile with the keyboard counts: nine at once
+        // are glanced at, and a finished one that lost its mark for that
+        // would be missed.
+        let looking = !self.dash.open && self.refresher.focused() && (!self.grid_up() || self.grid_focus().is_some());
         if let Some(window) = self.current_window().map(|w| w.id.clone()).filter(|_| looking) {
             // On a chat page only its own agent is in view; the terminal
             // shows every pane, and so does a window split into panes.
@@ -653,7 +689,7 @@ impl App {
             }
         }
 
-        let shown = self.shown_panes();
+        let shown = self.live_panes();
         let agents = self.h.chat.agents.clone();
         for (pane, page) in self.h.chat.pages.iter_mut() {
             if let Some(found) = agents.iter().find(|a| &a.pane == pane) {

@@ -1101,6 +1101,7 @@ impl App {
         if self.split == crate::Split::Rail && self.own_client().is_none() {
             self.status = Some(("No content pane found: run attache-tui --content-only beside this one".into(), true));
         }
+        self.grid_before_select(window);
         if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
             self.command(format!("select-window -t {window}"));
         }

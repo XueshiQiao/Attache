@@ -298,8 +298,53 @@ fn notify(wake: &AtomicBool, proxy: &Proxy) {
 /// Copy the emulator's screen into `area` of the frame. Returns where the
 /// cursor is, when it is shown.
 pub fn draw(term: &Term<Proxy>, buf: &mut Buffer, area: Rect, truecolor: bool) -> Option<Position> {
+    draw_from(term, 0, buf, area, truecolor)
+}
+
+/// The end of a pane's screen as `capture-pane -e` gave it: its last rows
+/// that have something on them, cut at the right. For a pane drawn smaller
+/// than it is, and never written to (`grid.rs`).
+pub fn draw_captured(lines: &[String], cols: u16, buf: &mut Buffer, area: Rect, truecolor: bool) {
+    let blank = |l: &String| {
+        let mut rest = l.as_str();
+        while let Some(at) = rest.find('\x1b') {
+            if !rest[..at].trim().is_empty() {
+                return false;
+            }
+            rest = rest[at..].find(|c: char| c.is_ascii_alphabetic()).map_or("", |end| &rest[at + end + 1..]);
+        }
+        rest.trim().is_empty()
+    };
+    let rows = lines.iter().rposition(|l| !blank(l)).map_or(0, |i| i + 1);
+    if rows == 0 || area.width == 0 || area.height == 0 {
+        return;
+    }
+    // Every row is fed, not only the ones drawn: colours carry over from
+    // one captured line to the next. The width is the pane's own, or a long
+    // line would wrap.
+    let size = TermSize { cols: cols.max(area.width) as usize, lines: rows };
+    let config = term::Config { scrolling_history: 0, ..Default::default() };
+    // Nothing answers what a screen might ask: the other end is gone.
+    let nobody = Proxy { tx: std::sync::mpsc::channel().0, generation: 0 };
+    let mut term = Term::new(config, &size, nobody);
+    let (mut parser, mut clusters): (Processor<StdSyncHandler>, _) = (Processor::new(), ClusterState::default());
+    for (i, line) in lines[..rows].iter().enumerate() {
+        let row = format!("\x1b[{};1H{line}", i + 1);
+        parser.advance(&mut Clustering { term: &mut term, state: &mut clusters }, row.as_bytes());
+    }
+    draw_from(&term, rows.saturating_sub(area.height as usize) as i32, buf, area, truecolor);
+    // Half a wide character at the edge would lie over what is beside it.
+    for y in area.top()..area.bottom() {
+        if let Some(cell) = buf.cell_mut((area.right() - 1, y)).filter(|c| unicode_width::UnicodeWidthStr::width(c.symbol()) > 1) {
+            cell.set_symbol(" ");
+        }
+    }
+}
+
+/// `draw`, with the first `skip` rows left out.
+fn draw_from(term: &Term<Proxy>, skip: i32, buf: &mut Buffer, area: Rect, truecolor: bool) -> Option<Position> {
     let content = term.renderable_content();
-    let offset = content.display_offset as i32;
+    let offset = content.display_offset as i32 - skip;
     for indexed in content.display_iter {
         let line = indexed.point.line.0 + offset;
         let col = indexed.point.column.0;
