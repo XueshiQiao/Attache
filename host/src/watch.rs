@@ -169,6 +169,82 @@ impl Kqueue {
     }
 }
 
+/// Waiting for something to happen to a few files and processes, for a
+/// command that ends when it has (`pane wait`): the same notifications the
+/// watch below runs on, without its schedule.
+pub struct Ear {
+    kq: Kqueue,
+    files: HashMap<PathBuf, RawFd>,
+    processes: HashSet<u32>,
+}
+
+impl Ear {
+    pub fn new() -> Option<Ear> {
+        Some(Ear { kq: Kqueue::new()?, files: HashMap::new(), processes: HashSet::new() })
+    }
+
+    /// Listens to exactly these from now on; true when one of them was not
+    /// listened to before, so what the caller last read may already be old.
+    pub fn listen(&mut self, files: &[PathBuf], pids: &[u32]) -> bool {
+        self.files.retain(|path, fd| {
+            let kept = files.contains(path);
+            if !kept {
+                // SAFETY: ours, opened below. Closing it drops its
+                // notification.
+                unsafe { libc::close(*fd) };
+            }
+            kept
+        });
+        let mut new = false;
+        for path in files {
+            if self.files.contains_key(path) {
+                continue;
+            }
+            let Some(fd) = open_for_events(path) else { continue };
+            if self.kq.change(kev(fd as usize, libc::EVFILT_VNODE, libc::EV_ADD | libc::EV_CLEAR, VNODE_CHANGES, 0)) {
+                self.files.insert(path.clone(), fd);
+                new = true;
+            } else {
+                // SAFETY: ours, opened just above.
+                unsafe { libc::close(fd) };
+            }
+        }
+        for &pid in pids {
+            if !self.processes.contains(&pid)
+                && self.kq.change(kev(pid as usize, libc::EVFILT_PROC, libc::EV_ADD | libc::EV_CLEAR, libc::NOTE_EXIT, 0))
+            {
+                self.processes.insert(pid);
+                new = true;
+            }
+        }
+        new
+    }
+
+    /// Returns at the first notification, or after `most`.
+    pub fn hear(&mut self, most: Duration) {
+        for ev in self.kq.wait(most) {
+            if ev.filter == libc::EVFILT_PROC {
+                self.processes.remove(&(ev.ident as u32));
+            } else if ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_REVOKE) != 0 {
+                // Replaced: `listen` opens the new one by its path.
+                let fd = ev.ident as RawFd;
+                self.files.retain(|_, f| *f != fd);
+                // SAFETY: ours, opened in `listen`.
+                unsafe { libc::close(fd) };
+            }
+        }
+    }
+}
+
+/// O_EVTONLY: for notifications only; O_NOCTTY: a tty opened here must never
+/// become this process's controlling terminal.
+fn open_for_events(path: &Path) -> Option<RawFd> {
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a NUL-terminated path.
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_EVTONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    (fd >= 0).then_some(fd)
+}
+
 /// What a watched file stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
@@ -204,19 +280,7 @@ impl Watches {
         if self.files.contains_key(path) {
             return;
         }
-        let Ok(c) = CString::new(path.as_os_str().as_bytes()) else { return };
-        // O_EVTONLY: for notifications only; O_NOCTTY: a tty opened here
-        // must never become this process's controlling terminal.
-        // SAFETY: a NUL-terminated path.
-        let fd = unsafe {
-            libc::open(
-                c.as_ptr(),
-                libc::O_EVTONLY | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return;
-        }
+        let Some(fd) = open_for_events(path) else { return };
         let ev = kev(
             fd as usize,
             libc::EVFILT_VNODE,

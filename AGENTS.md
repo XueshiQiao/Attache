@@ -217,6 +217,17 @@ off, a message pasted into a picker ends with an Enter that chooses — and the
 owner ruled every path to that a severe bug. Do not add a `send-keys` to an
 agent pane anywhere else.
 
+**An agent opens its own panes with `attache-host pane`, and is never told
+about tmux.** The owner's rule, 2026-12-31: an agent has no mouse for the
+menus, so `pane open`, `wait`, `read`, `say`, `close` do for it what they do
+for the person, and that is all it knows — a pane is `p42`, and neither an
+answer nor the skill that teaches it (`host/skill/SKILL.md`, installed by
+`attache-host setup`) names tmux. When an agent lacks something, add a verb;
+do not put a tmux command in the skill. It never takes the person's keyboard,
+types over their draft, closes a pane it did not open, or answers another
+agent's permission question. `host/README.md`, "Panes for agents", has the
+rules.
+
 **A message that was not sent is never lost.** The owner's rule, 2026-12-29,
 after long messages dictated on the phone were cleared and then refused: a
 client lets go of what the person typed only when attache-host has said
@@ -369,6 +380,23 @@ pane list in `host.rs`, or the recorder in `watch.rs`:
 
 ```sh
 (cd host && cargo test --test step8_restore)
+```
+
+**`pane` has one, with made-up Claudes on servers of its own.**
+`host/tests/step14_panes.rs` runs the commands as an agent would (its
+`$TMUX_PANE`, a scratch HOME, an `-L` server) against a bash named `claude`
+that takes a paste, writes the session file and the transcript, and can ask a
+permission. It holds where panes go, that the keyboard and a zoom stay the
+person's, that a prompt of several lines arrives whole, that `wait` returns
+for the answer to the latest message and tells a question once, that Ctrl-C
+ends a command and not its pane, that a quiet wait starts no tmux at all, and
+that nothing printed names tmux. Mutation, measured 2026-12-31: tidying the
+records by a pane list read before the lock fails the three-at-once case;
+real Claudes found that one first. Run after touching `host/src/panes.rs`,
+`Ear` in `watch.rs`, or `send_message` in `input.rs`:
+
+```sh
+(cd host && cargo test --test step14_panes)
 ```
 
 **The TUI's rail without sessions has one, and it drives the real TUI.**

@@ -33,6 +33,7 @@ use crate::host::RealHost;
 use crate::screen::{self, Reading};
 use crate::{paths, tmux};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,9 +100,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         _ => return usage(),
     };
-    let lock_path = paths::state_dir()
-        .join("input")
-        .join(format!("{}.lock", &pane[1..]));
+    let lock_path = lock_of(pane);
     let Ok(Some(_lock)) = Lock::acquire(&lock_path, Duration::from_secs(10)) else {
         return answer(Err("busy"));
     };
@@ -142,45 +141,59 @@ pub fn run(args: &[String]) -> i32 {
             leave_copy_mode(pane);
             answer(choose(pane, n, &fp))
         }
-        Ask::Text(text, enter) => {
-            let ready = match kind {
-                Some("claude") => text_allowed(&Reading::from_lines(&screen::capture(pane))),
-                Some("agy") => {
-                    if agy_state(&tmux::lines(&["capture-pane", "-p", "-J", "-t", pane])) == State::NeedsYou {
-                        Err("question")
-                    } else {
-                        Ok(())
-                    }
-                }
-                // An agent recognised by name only: no reader for its
-                // screen yet, so typed as the person asked.
-                Some(_) => Ok(()),
-                // No agent at all in the pane: nothing a chat sends to.
-                None => Err("no_agent"),
-            };
-            if let Err(why) = ready {
-                return answer(Err(why));
-            }
-            let claude = kind == Some("claude");
-            if !(claude && enter) {
-                return answer(type_text(pane, &text, enter, claude));
-            }
-            // The message whose Enter was withheld last time, sent again: it
-            // is still in the box, and a second paste would send it twice
-            // over. Only the Enter was missing.
-            let mark = lock_path.with_extension("left");
-            let left = std::fs::read_to_string(&mark).is_ok_and(|m| m == screen::fnv(&text))
-                && screen::claude_box_holds(&screen::capture(pane), &text);
-            let sent = if left { press_enter(pane, true) } else { type_text(pane, &text, true, true) };
-            match sent {
-                // Best effort: without the mark, a second send pastes again,
-                // as it always did.
-                Err("enter_withheld") => drop(std::fs::write(&mark, screen::fnv(&text))),
-                _ => drop(std::fs::remove_file(&mark)),
-            }
-            answer(sent)
-        }
+        Ask::Text(text, enter) => answer(put_text(pane, kind, &text, enter, &lock_path)),
     }
+}
+
+/// Sends `text` to the agent in `pane` as one message, under the pane's lock
+/// and by the same rules as `input --text --enter`: for a program here that
+/// has a message of its own to pass on (`pane say`).
+pub fn send_message(pane: &str, text: &str) -> Result<(), &'static str> {
+    let lock_path = lock_of(pane);
+    let Ok(Some(_lock)) = Lock::acquire(&lock_path, Duration::from_secs(10)) else {
+        return Err("busy");
+    };
+    let kind = discover(&RealHost, Some(pane)).first().map(|a| a.kind);
+    put_text(pane, kind, text, true, &lock_path)
+}
+
+fn lock_of(pane: &str) -> PathBuf {
+    paths::state_dir().join("input").join(format!("{}.lock", &pane[1..]))
+}
+
+/// The caller holds the pane's lock, `lock_path`.
+fn put_text(pane: &str, kind: Option<&str>, text: &str, enter: bool, lock_path: &Path) -> Result<(), &'static str> {
+    match kind {
+        Some("claude") => text_allowed(&Reading::from_lines(&screen::capture(pane)))?,
+        Some("agy") => {
+            if agy_state(&tmux::lines(&["capture-pane", "-p", "-J", "-t", pane])) == State::NeedsYou {
+                return Err("question");
+            }
+        }
+        // An agent recognised by name only: no reader for its screen yet,
+        // so typed as the person asked.
+        Some(_) => {}
+        // No agent at all in the pane: nothing a chat sends to.
+        None => return Err("no_agent"),
+    }
+    let claude = kind == Some("claude");
+    if !(claude && enter) {
+        return type_text(pane, text, enter, claude);
+    }
+    // The message whose Enter was withheld last time, sent again: it is
+    // still in the box, and a second paste would send it twice over. Only
+    // the Enter was missing.
+    let mark = lock_path.with_extension("left");
+    let left = std::fs::read_to_string(&mark).is_ok_and(|m| m == screen::fnv(text))
+        && screen::claude_box_holds(&screen::capture(pane), text);
+    let sent = if left { press_enter(pane, true) } else { type_text(pane, text, true, true) };
+    match sent {
+        // Best effort: without the mark, a second send pastes again, as it
+        // always did.
+        Err("enter_withheld") => drop(std::fs::write(&mark, screen::fnv(text))),
+        _ => drop(std::fs::remove_file(&mark)),
+    }
+    sent
 }
 
 fn condition(s: &str) -> Option<Condition> {

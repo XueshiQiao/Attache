@@ -1,7 +1,8 @@
 //! `attache-host setup` and `attache-host uninstall`: putting this program
 //! into the agents' configs, and taking it out again.
 //!
-//! For now that is Claude Code's status line. Its `statusLine` object in
+//! That is the skill that teaches agents `attache-host pane` (`skill.rs`),
+//! and Claude Code's status line. Its `statusLine` object in
 //! `settings.json` is recorded in `<state>/claude/statusline.json` and its
 //! command replaced by this program's; `statusline` runs the recorded one,
 //! and `uninstall` puts the object back as it was.
@@ -41,10 +42,16 @@ pub fn run_setup() -> i32 {
     for done in crate::guard::install::refresh() {
         eprintln!("attache-host setup: privacy guard installed again: {done}");
     }
+    for done in crate::skill::install() {
+        eprintln!("attache-host setup: {done}");
+    }
     code
 }
 
 pub fn run_uninstall() -> i32 {
+    for done in crate::skill::uninstall() {
+        eprintln!("attache-host uninstall: {done}");
+    }
     report("uninstall", with_lock(claude_statusline_uninstall))
 }
 

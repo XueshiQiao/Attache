@@ -57,6 +57,11 @@ exactly the same path a menu click does.
   effort from the chat page, for that session alone where the agent allows it.
 - **Split panes.** Split, zoom and close panes from a window's menu or with
   `Ctrl-] %`, `"`, `z` and `X`; agents side by side each keep their chat page.
+- **Agents open panes themselves.** Ask an agent for several things at once and
+  it can split panes beside its own, start another agent or a command in each,
+  wait for them and report back (`attache-host pane`; the skill that teaches it
+  is installed for Claude Code, Antigravity and Codex). You see every pane work,
+  and your keyboard stays where it is.
 - **Guarded input.** Every keystroke and message sent from the chat page goes
   through `attache-host input`, which targets the expected screen state and
   re-reads the pane before pressing anything — so an idle prompt never receives
@@ -183,6 +188,7 @@ MIT — see [LICENSE](LICENSE).
 - **一屏看多个窗口。** 按 `Ctrl-] w`，或点标签旁的 ▦，最多九个窗口以卡片形式排在同一屏，每张显示你最后的提问和它的回答。单击即可在那张卡片里输入，双击放大。tmux 里的窗口位置不会变。
 - **切换模型与 effort。** 在对话页按 `Ctrl-] e` 切换当前 Agent 的模型或推理强度；Agent 支持时只影响这一个会话。
 - **分屏。** 从窗口菜单或用 `Ctrl-] %`、`"`、`z`、`X` 分屏、放大和关闭面板；并排的多个 Agent 各有自己的对话页。
+- **Agent 自己开窗格。** 让 Agent 同时做几件事时，它可以在自己旁边分出窗格，在每个窗格里启动另一个 Agent 或一条命令，等它们做完再向你汇报（`attache-host pane`；教它用法的技能会自动装给 Claude Code、Antigravity 和 Codex）。每个窗格的过程你都看得到，键盘焦点不会被抢走。
 - **防误触输入。** 对话页发送的每一条消息和按键都走 `attache-host input`，按键前会重新校验当前屏幕状态 —— 确保空闲输入框绝不会收到误发的 `Esc` 或 `Tab`。
 - **多主机 SSH 管理。** 在 `~/.config/attache/config.toml` 中添加 `[[host]]` 配置（或通过左栏右键 **Add Host…** 添加）。所有主机汇集在同一侧栏中，复用单条 SSH Master 连接；远端 Mac 会自动装上 `attache-host`。暂不支持 Linux 主机。
 - **右侧工具栏。** 在当前窗口所在仓库打开 **Git**（默认 `lazygit`，可通过 `git_tool_command` 替换），或通过 `gh` 查看 **PRs** 与 **Issues**（仅在打开、切换筛选或手动刷新时请求，绝不定时轮询）。

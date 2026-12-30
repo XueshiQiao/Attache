@@ -42,7 +42,6 @@ pub fn run(args: &[String]) -> i32 {
             shell_words(&fresh_command(a.kind, &argv))
         })
     };
-    let shell = default_shell();
     let dir = tmux_literal(&dir);
     let mut tmux_args: Vec<String> = ["split-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", pane]
         .iter()
@@ -50,11 +49,9 @@ pub fn run(args: &[String]) -> i32 {
         .collect();
     tmux_args.push(if down { "-v" } else { "-h" }.into());
     tmux_args.extend(["-c".into(), dir]);
-    // As `project open` starts a command: the person's own shell, so their
-    // aliases and PATH are there, with a shell left when the agent ends.
     if let Some(cmd) = &command {
-        let script = format!("eval {}; exec {} -l", quote_for(&shell, cmd), quote_for(&shell, &shell));
-        tmux_args.extend(["--".into(), shell.clone(), "-l".into(), "-i".into(), "-c".into(), script]);
+        tmux_args.push("--".into());
+        tmux_args.extend(in_shell(cmd));
     }
     let out = match tmux::command().args(&tmux_args).stderr(Stdio::piped()).output() {
         Ok(out) => out,
@@ -67,6 +64,15 @@ pub fn run(args: &[String]) -> i32 {
     let mut ids = made.trim().split('\t');
     println!("{}", json!({ "split": true, "window": ids.next(), "pane": ids.next(), "command": command }));
     0
+}
+
+/// The words that start `command` in a new pane, as `project open` starts
+/// one: the person's own shell, so their aliases and PATH are there, with a
+/// shell left when the agent ends.
+pub fn in_shell(command: &str) -> Vec<String> {
+    let shell = default_shell();
+    let script = format!("eval {}; exec {} -l", quote_for(&shell, command), quote_for(&shell, &shell));
+    vec![shell, "-l".into(), "-i".into(), "-c".into(), script]
 }
 
 /// How each agent's command line is read: which options take a value,

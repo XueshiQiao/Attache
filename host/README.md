@@ -17,7 +17,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | Command | Called by | Does |
 |---|---|---|
 | `version` | clients | `{"version","protocol","os","arch"}` |
-| `setup` / `uninstall` | clients | puts `statusline` into Claude Code's `statusLine` (keeping the old one, which it runs), or takes it out |
+| `setup` / `uninstall` | clients | puts `statusline` into Claude Code's `statusLine` (keeping the old one, which it runs) and the `attache` skill into each agent's skills (0.6.0), or takes them out |
 | `agents [--pane %N]` | clients | every agent in tmux, one JSON object a line |
 | `agents --watch [--pane %N]` | clients | the same, pushed whenever it changes; with `--pane`, that pane's `screen` too |
 | `models <claude\|agy>` | clients | the models that agent offers and the effort levels each takes, from the agent itself (0.5.1) |
@@ -36,6 +36,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `project draft <@window>` | clients | what saving that window would start from: its name, its folder, how its agent was started |
 | `project commands [--set <base64>]` | clients | the person's often-used commands, offered when a project is saved; `--set` replaces the list (one command a line) |
 | `split <%pane> [--down] [--shell]` | clients | a new pane beside the pane (below with `--down`), in its folder, running the same agent as a new conversation, or the shell (0.3.52; "Splitting a pane" below) |
+| `pane open\|list\|say\|wait\|read\|close\|help` | agents | panes an agent opens beside its own, for a command or another agent (0.6.0; "Panes for agents" below) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
@@ -149,6 +150,63 @@ out of a title itself: what a title means is decided here. Renaming a
 window is `rename` on that same pane, and every client offers to give the
 title back once it is renamed. A client learns of a rename made elsewhere
 from the `cards` line.
+
+### Panes for agents
+
+`pane …` (0.6.0) is for an agent working in a pane, which has no mouse for
+the TUI's menus: it opens panes beside its own, runs a command or another
+agent in them, waits, reads, talks and closes. The text an agent is given
+about it is `skill/SKILL.md`; `setup` puts that where Claude Code
+(`~/.claude/skills`), Antigravity (`~/.gemini/config/skills`) and Codex
+(`~/.codex/skills`) look for skills, for those the machine has, and `pane
+help` prints it. `setup` never writes over a skill of that name it did not
+write; `skill = false` under `[agents]` in `config.toml` takes it out.
+
+**The agent is never told there is a tmux.** The owner's rule, 2026-12-31. A
+pane is `p42`, not `%42`; no answer, refusal or line of the skill names tmux
+(the tests hold that); what an agent turns out to need becomes a verb here.
+
+Which pane is asking comes from `$TMUX_PANE`, which everything an agent starts
+has. The rules:
+
+```text
+open   where: beside the caller; the next ones under the first, all the same
+         height, so the caller keeps its half
+         no room (under 40 columns or 10 rows each)  → a window of its own
+           in the caller's tmux session, with the caller's tags
+       never takes the keyboard, and leaves a zoom as it is
+       twelve panes at most, whoever opened them    → "too_many"
+       --prompt: waits for the agent's input box (60 s), then sends it by
+         `input`'s own rules; not on the command line, where
+         tmux-resurrect would run the task again after a restart
+         "prompt" is "sent", "unconfirmed" or "not_sent" with "why"
+say, close   only panes the caller opened           → else "not_yours"
+say    not over a draft of the person's             → "draft"
+close  not while it works or asks, but for --stop   → "working", "needs_person"
+wait   returns when all are done, or as soon as one asks the person
+       something; that question is told once, so the next `wait` waits for
+       the answer
+```
+
+`state` is `working`, `needs_person` (with `asks`, Claude only), `finished`
+(a turn has ended since it was last spoken to), `stopped` (idle for 30 s after
+that with no turn ended), `idle` (never spoken to), `ended` (a command, with
+`exit`), `quit`, `closed`, or `open` for a plain shell. Only Claude and agy
+can be given a prompt and waited for: nothing here reads another agent's
+state.
+
+An agent cannot answer another's permission question here, on purpose: it
+would be granting itself what it was refused.
+
+A command runs under `pane job`, which starts the person's own shell for it,
+writes down its exit code and leaves a shell. A line of shell around it would
+end with it on Ctrl-C and take the pane along (measured, zsh 5.9). Who opened
+what is in `~/.local/state/attache/panes/`, one file a pane, good for as long
+as the tmux server lives.
+
+`wait` runs on the notifications `agents --watch` runs on (kqueue), not on a
+timer: while nothing happens it starts no process, a safety look once a minute
+aside.
 
 `agents --watch`: `{"t":"agents","agents":[…]}` (the rows above) and, with
 `--pane`, `{"t":"screen",…}` (what `screen` prints), each sent at once and

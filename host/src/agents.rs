@@ -461,19 +461,8 @@ pub fn run_rename(args: &[String]) -> i32 {
         return 2;
     };
     let name = tidy_name(&name);
-    let answer = if name.is_empty() {
-        reset_title(pane)
-    } else {
-        set_title(pane, &name)
-    };
+    let answer = name_pane(pane, &name);
     let ok = answer.is_ok();
-    if ok {
-        // A running `agents --watch` hears of this through its state folder,
-        // as it hears `seen`, and reads the pane list again at once: tmux
-        // tells it nothing, and a client that names a window by the row's
-        // `name` would otherwise wait for the minute's safety net.
-        let _ = write_atomic(&paths::state_dir().join("names.changed"), now().to_string().as_bytes());
-    }
     println!(
         "{}",
         match answer {
@@ -486,6 +475,18 @@ pub fn run_rename(args: &[String]) -> i32 {
     } else {
         1
     }
+}
+
+/// Names the pane (an empty name gives the title back) and lets a running
+/// `agents --watch` know.
+pub fn name_pane(pane: &str, name: &str) -> Result<(), &'static str> {
+    if name.is_empty() { reset_title(pane)? } else { set_title(pane, name)? }
+    // A running `agents --watch` hears of this through its state folder,
+    // as it hears `seen`, and reads the pane list again at once: tmux
+    // tells it nothing, and a client that names a window by the row's
+    // `name` would otherwise wait for the minute's safety net.
+    let _ = write_atomic(&paths::state_dir().join("names.changed"), now().to_string().as_bytes());
+    Ok(())
 }
 
 /// One line, without the control characters a terminal would act on, and

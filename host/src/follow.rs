@@ -265,6 +265,19 @@ fn load(kind: &str, path: &Path, before: Option<u64>) -> (Box<dyn Transcript>, u
     (transcript, start, stopped)
 }
 
+/// The last thing the agent wrote since the person last spoke, or None when
+/// it has not answered yet. The last one only: what comes before it in a
+/// turn is said between tool calls, and the last is the answer.
+pub(crate) fn last_reply(kind: &str, path: &Path) -> Option<String> {
+    let (transcript, _, _) = load(kind, path, None);
+    let items = transcript.items();
+    let from = items.iter().rposition(|i| matches!(i, Item::User { .. })).map_or(0, |i| i + 1);
+    items[from..].iter().rev().find_map(|i| match i {
+        Item::Agent { text, .. } => Some(text.clone()),
+        _ => None,
+    })
+}
+
 /// How many of the person's messages the file holds before `start`, so the
 /// window's are numbered from the file's start. The count is the reader's
 /// own: only lines that can hold one are fed to a fresh reader (a cheap
