@@ -136,6 +136,14 @@ check "Dev's shows nine of its twelve windows" '[ "$(tiles)" = 9 ] && screen | g
 check "each tile has its own conversation" 'ok=1; for n in 1 2 3 4 5 7 8 9; do screen | grep -q "answer s$n\b" || ok=0; done; [ $ok = 1 ]'
 check "the rest are names at the bottom, the one that asks first" 'screen | tail -1 | grep -qE "\+3 +. win-s11 needs you +. win-s10 [a-z]+ +. win-s12 [a-z]+"'
 check "a working agent says so on one line of its tile" '[ "$(screen | grep -o "Honking… 42s" | wc -l | tr -d " ")" = 2 ]'
+# A name drawn in its border's faint grey is one nobody can read, which is
+# how the first build of the grid had it (2026-12-30).
+check "a tile's name is not in its border's colour" 'driver capture-pane -e -p -t drv | python3 -I -c "
+import re, sys
+line = next(l for l in sys.stdin if \"win-s3\" in l and \"\u256d\u2500\" in l)
+colour = lambda text: [m for m in re.findall(r\"\x1b\[([0-9;]*)m\", text) if \"38;\" in m or m in (\"\", \"0\", \"39\")][-1:]
+name = line.index(\"win-s3\"); edge = line.rindex(\"\u256d\", 0, name)
+sys.exit(colour(line[:name]) == colour(line[:edge]))"'
 show "nine tiles"
 
 click_on "win-s4"; until_ '[ "$(current)" = "$(window_of s4)" ]'

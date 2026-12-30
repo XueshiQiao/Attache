@@ -585,7 +585,9 @@ impl App {
         put(buf, &mut x, r.y, state_x, " ", edge);
         let room = state_x.saturating_sub(x + 2) as usize;
         let title = truncate_end(&self.heading(window), room);
-        put(buf, &mut x, r.y, state_x, &title, Style::new().add_modifier(Modifier::BOLD));
+        // Its colour said outright: the border under it is already in these
+        // cells, and a style without one leaves the border's faint grey.
+        put(buf, &mut x, r.y, state_x, &title, Style::new().fg(paint.mix(1.0)).add_modifier(Modifier::BOLD));
         let place = format!("  {}", self.place(window));
         if title.width() + place.width() < room {
             put(buf, &mut x, r.y, state_x, &place, Style::new().fg(paint.dim()));

@@ -384,9 +384,10 @@ fn heat(paint: Paint, i: usize, n: usize, glow: f32) -> Color {
     paint.rgb(mix(a.0, b.0, paint.bg.r), mix(a.1, b.1, paint.bg.g), mix(a.2, b.2, paint.bg.b))
 }
 
-/// The model and effort on the status line: the name, five small bars and
-/// the level. A click opens the card. A light crosses it when a switch has
-/// just landed.
+/// The model and effort on the status line, in words: `Opus 5.6 · xhigh`.
+/// Five small bars stood between them until 2026-12-30; the owner had them
+/// taken out, since the word says it and they matched nothing around them.
+/// A click opens the card. A light crosses it when a switch has just landed.
 pub fn chip(model: &str, level: Option<&str>, landed: Option<Instant>, paint: Paint, now: Instant) -> Vec<Run> {
     let on = |r: Run| r.on(Target::Tune(Tune::Open));
     let dim = Style::new().fg(paint.dim());
@@ -405,13 +406,7 @@ pub fn chip(model: &str, level: Option<&str>, landed: Option<Instant>, paint: Pa
         None => out.push(on(Run::new(model.to_string(), dim))),
     }
     if let Some(level) = level {
-        let lit = rank(level).saturating_sub(1);
-        out.push(on(Run::new(" ", dim)));
-        for (i, bar) in ["▂", "▃", "▅", "▆", "█"].into_iter().enumerate() {
-            let colour = if i < lit { heat(paint, i, 5, 1.0) } else { paint.mix(0.18) };
-            out.push(on(Run::new(bar, Style::new().fg(colour))));
-        }
-        out.push(on(Run::new(format!(" {level}"), dim)));
+        out.push(on(Run::new(format!(" · {level}"), dim)));
     }
     out
 }

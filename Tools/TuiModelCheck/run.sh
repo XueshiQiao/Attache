@@ -80,14 +80,14 @@ driver new-session -d -s drv -x 130 -y 42 "/bin/sh -c 'echo \$\$ > $RUN/tui.pid;
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS"
 shot() { [ -n "${SHOTS:-}" ] && driver capture-pane -p -e -t drv > "$SHOTS/$1.ansi"; return 0; }
 
-check "the status line says the model and effort" 'sees "Opus 5.6 .{5} high"'
+check "the status line says the model and effort" 'sees "Opus 5.6 · high"'
 card; check "Ctrl-] e opens the card on the current model" 'sees "❯ Opus 5.6 +● now"'
 sleep 0.4; shot open
 keys Down Down Right; sleep 0.4; shot picked
 if [ -n "${SHOTS:-}" ]; then hover " medium "; shot hover-effort; hover "Fable 5.2"; shot hover-model; fi
 echo 1.5 > "$SLOW"; keys Enter
 check "it waits for the agent" 'sees "waiting for the agent to say so"'; sleep 0.4; shot switching
-check "and shows what the agent then said" 'sees "Sonnet 5.6 .{5} xhigh" && gone "this session only"'; shot landed
+check "and shows what the agent then said" 'sees "Sonnet 5.6 · xhigh" && gone "this session only"'; shot landed
 check "the agent was told, for this session" 'agent | grep -q "Set model to Sonnet 5.6 for this session only with xhigh effort"'
 echo 0.1 > "$SLOW"
 
@@ -95,15 +95,15 @@ touch "$CACHED"; card; keys Up Up Enter
 check "a cached conversation is asked about in the card" 'sees "full history gets re-read" && sees "Enter: Switch"'; shot asking
 check "and the agent is back at its prompt" 'agent | grep -q "Kept model as Sonnet 5.6" && ! agent | grep -qE "Select model|Switch model"'
 keys Escape; sleep 0.3; keys Escape
-check "Esc keeps the model" 'gone "this session only" && sees "Sonnet 5.6 .{5} xhigh"'
+check "Esc keeps the model" 'gone "this session only" && sees "Sonnet 5.6 · xhigh"'
 card; keys Up Enter; sees "gets re-read"; keys Enter
-check "agreed to, it switches" 'sees "Fable 5.2 .{5} xhigh"'
+check "agreed to, it switches" 'sees "Fable 5.2 · xhigh"'
 
 card; keys Down Down Down Down Enter
-check "one folded under More models is reached" 'sees "Opus 4.6 .{5} xhigh" && gone "this session only"'
+check "one folded under More models is reached" 'sees "Opus 4.6 · xhigh" && gone "this session only"'
 click "Opus 4.6"; check "a click on the status line opens the card" 'sees "this session only"'
 click "Haiku 5.5"; click " low "; sleep 0.3; click "Enter: Switch"
-check "the mouse picks a model and an effort" 'sees "Haiku 5.5 .{5} low" && gone "this session only"'
+check "the mouse picks a model and an effort" 'sees "Haiku 5.5 · low" && gone "this session only"'
 driver send-keys -t drv -l "/model"; sleep 0.4; keys Enter
 check "a bare /model in the draft opens the card" 'sees "this session only"'; keys Escape
 driver send-keys -t "drv" -l "x"; sleep 0.3
