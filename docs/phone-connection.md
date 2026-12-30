@@ -89,8 +89,16 @@ the bill are the computer's.
 **Built so far (attache-host 0.5.3):** the settings, the speed test, and
 encrypted transfers both ways (`storage give`, `done`, `take`, `fetch`),
 checked against real storage with a script playing the phone: 27.8 MB was
-encrypted and up in 5.3 s, down in 0.7 s and the same after decrypting. The
-app does not use them yet.
+encrypted and up in 5.3 s, down in 0.7 s and the same after decrypting.
+
+**The app uses it since b164.** It asks for each file which way it reaches
+the host (`TailscaleManager.pathTo`), and only behind a Peer Relay or DERP
+asks the host for the storage. A download the storage drops is carried on by
+SFTP from the last whole piece. Checked on the emulator with a pretended
+relay and a stand-in storage (`scripts/emulator-check.sh`); how much faster
+it is on a phone behind the real relay is still to be measured: the "receive
+file" timing says `via=storage` and its speed. A host reached through another
+VPN or a jump host counts as having no relay, since the app cannot see one.
 
 ## What the phone does now
 
