@@ -7,6 +7,9 @@
 //! The bucket is `files-1250000000` on `localhost`, so requests go to
 //! `files-1250000000.localhost`, which curl takes to this machine by itself.
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::Aes256Gcm;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -57,6 +60,7 @@ fn answer(stream: TcpStream, state: &Mutex<Cloud>) -> std::io::Result<()> {
             "content-length" => length = value.trim().parse().unwrap(),
             "host" => host = value.trim().to_owned(),
             "expect" => waits = true,
+            "transfer-encoding" => panic!("S3 takes no upload of unknown length"),
             _ => {}
         }
     }
@@ -239,7 +243,7 @@ fn setup_asks_tries_and_saves_without_showing_the_secret() {
     assert!(state.lock().unwrap().objects.is_empty(), "the trial file was left in the storage");
 
     let status = said(&run(home.path(), &["status"]));
-    assert_eq!(status.trim(), r#"{"configured":true,"type":"s3","keys":true}"#);
+    assert_eq!(status.trim(), r#"{"configured":true,"type":"s3","keys":true,"enabled":true}"#);
 }
 
 #[test]
@@ -317,4 +321,169 @@ fn a_refusal_is_said_without_what_the_storage_wrote() {
     assert!(said(&out).contains("AccessDenied"));
     let puts = state.lock().unwrap().seen.iter().filter(|s| s.starts_with("PUT")).count();
     assert_eq!(puts, 1, "a refused upload was tried again");
+}
+
+const CHUNK: usize = 1 << 20;
+
+fn b64(bytes: &[u8]) -> String {
+    let mut child = Command::new("/usr/bin/base64").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().split_whitespace().collect()
+}
+
+fn unb64(text: &str) -> Vec<u8> {
+    let mut child = Command::new("/usr/bin/base64").arg("-d").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    child.wait_with_output().unwrap().stdout
+}
+
+fn noise(n: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()
+    })
+    .flatten()
+    .take(n)
+    .collect()
+}
+
+/// The phone's half, written here again from the description of the format.
+fn nonce(i: usize, last: bool) -> [u8; 12] {
+    let mut n = [0; 12];
+    n[0] = last as u8;
+    n[8..].copy_from_slice(&(i as u32).to_be_bytes());
+    n
+}
+
+fn seal(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let c = Aes256Gcm::new_from_slice(key).unwrap();
+    let count = data.len().div_ceil(CHUNK);
+    data.chunks(CHUNK).enumerate().flat_map(|(i, p)| c.encrypt(&nonce(i, i + 1 == count).into(), p).unwrap()).collect()
+}
+
+fn unseal(key: &[u8], sealed: &[u8]) -> Vec<u8> {
+    let c = Aes256Gcm::new_from_slice(key).unwrap();
+    let count = sealed.len().div_ceil(CHUNK + 16);
+    sealed.chunks(CHUNK + 16).enumerate().flat_map(|(i, p)| c.decrypt(&nonce(i, i + 1 == count).into(), p).unwrap()).collect()
+}
+
+fn lines(out: &Output) -> Vec<Value> {
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn moving(home: &Path) -> usize {
+    fs::read_dir(home.join(".local/state/attache/storage/moving")).map(|d| d.count()).unwrap_or(0)
+}
+
+#[test]
+fn a_file_for_the_phone_is_encrypted_there_and_gone_after() {
+    let (port, state) = cloud();
+    let home = tempfile::tempdir().unwrap();
+    set_up(home.path(), port);
+    let data = noise(6_000_123);
+    fs::write(home.path().join("big file.bin"), &data).unwrap();
+    let give = |p: &str| lines(&run(home.path(), &["give", "--path", &b64(p.as_bytes())]));
+
+    let said = give("~/big file.bin");
+    assert_eq!(said[0], serde_json::json!({ "via": "storage", "size": data.len() }));
+    let ready = &said.last().unwrap()["ready"];
+    let id = ready["id"].as_str().unwrap();
+    assert!(ready["url"].as_str().unwrap().starts_with(&format!("http://{BUCKET}.localhost:{port}/files/{id}?")), "{ready}");
+    let kept = state.lock().unwrap().objects[&format!("/files/{id}")].clone();
+    assert!(!kept.windows(32).any(|w| w == &data[..32]), "the file is in the storage as it is");
+    assert_eq!(unseal(&unb64(ready["key"].as_str().unwrap()), &kept), data);
+    // The key is nowhere on this machine, and neither is the link.
+    let folder = home.path().join(".local/state/attache/storage");
+    let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["keys.json", "moving"]);
+    let note = fs::read_to_string(folder.join(format!("moving/{id}.json"))).unwrap();
+    assert!(note.contains(r#""key":"""#), "{note}");
+
+    assert_eq!(lines(&run(home.path(), &["done", id]))[0]["done"], true);
+    assert_eq!((state.lock().unwrap().objects.len(), moving(home.path())), (0, 0));
+
+    // What stays with SSH, and says why.
+    fs::write(home.path().join("small"), b"x").unwrap();
+    assert_eq!(give("small")[0], serde_json::json!({ "via": "ssh", "why": "small" }));
+    assert_eq!(give("nothing")[0]["why"], "no file");
+    let config = home.path().join(".config/attache/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}enabled = false\n")).unwrap();
+    assert_eq!(give("big file.bin")[0]["why"], "off");
+    fs::write(&config, format!("{text}min_size_mb = 7\n")).unwrap();
+    assert_eq!(give("big file.bin")[0]["why"], "small");
+    assert_eq!(state.lock().unwrap().seen.iter().filter(|s| s.starts_with("PUT")).count(), 1);
+}
+
+#[test]
+fn a_refused_upload_is_said_so_the_phone_can_use_ssh() {
+    let (port, state) = cloud();
+    let home = tempfile::tempdir().unwrap();
+    set_up(home.path(), port);
+    fs::write(home.path().join("big"), noise(6_000_000)).unwrap();
+    state.lock().unwrap().refuse = true;
+    let out = run(home.path(), &["give", "--path", &b64(b"big")]);
+    said(&out);
+    assert!(lines(&out).last().unwrap()["failed"].as_str().unwrap().contains("AccessDenied"));
+}
+
+#[test]
+fn a_file_from_the_phone_arrives_whole_or_not_at_all() {
+    let (port, state) = cloud();
+    let home = tempfile::tempdir().unwrap();
+    set_up(home.path(), port);
+    let data = noise(5_000_777);
+    let size = data.len().to_string();
+    let take = || lines(&run(home.path(), &["take", "--name", &b64("photo é.jpg".as_bytes()), "--size", &size])).remove(0);
+    let put = |t: &Value, bytes: Vec<u8>| {
+        let id = t["id"].as_str().unwrap().to_owned();
+        state.lock().unwrap().objects.insert(format!("/files/{id}"), bytes);
+        lines(&run(home.path(), &["fetch", &id])).remove(0)
+    };
+
+    let t = take();
+    assert_eq!(t["via"], "storage");
+    let got = put(&t, seal(&unb64(t["key"].as_str().unwrap()), &data));
+    let path = got["path"].as_str().unwrap();
+    assert!(path.starts_with("/tmp/attache-") && path.ends_with("-photo é.jpg"), "{path}");
+    assert_eq!(fs::read(path).unwrap(), data);
+    fs::remove_file(path).unwrap();
+    assert_eq!((state.lock().unwrap().objects.len(), moving(home.path())), (0, 0));
+
+    // Cut short: nothing is left where an agent would read half a file.
+    let t = take();
+    let mut half = seal(&unb64(t["key"].as_str().unwrap()), &data);
+    half.truncate(3 * (CHUNK + 16));
+    let id = t["id"].as_str().unwrap().to_owned();
+    assert!(put(&t, half)["failed"].as_str().unwrap().contains("cut short"));
+    assert!(!fs::read_dir("/tmp").unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(&format!("-{}-photo", &id[..4]))));
+
+    for bad in ["../x", "", "a\nb"] {
+        assert_eq!(run(home.path(), &["take", "--name", &b64(bad.as_bytes()), "--size", &size]).status.code(), Some(1), "{bad:?}");
+    }
+    assert_eq!(run(home.path(), &["fetch", "../../keys"]).status.code(), Some(1));
+}
+
+#[test]
+fn what_a_phone_that_went_away_left_is_removed_later() {
+    let (port, state) = cloud();
+    let home = tempfile::tempdir().unwrap();
+    set_up(home.path(), port);
+    let folder = home.path().join(".local/state/attache/storage/moving");
+    fs::create_dir_all(&folder).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let (old, new, this) = ("0".repeat(32), "1".repeat(32), "2".repeat(32));
+    for (id, at) in [(&old, now - 7 * 3600), (&new, now - 3600), (&this, now)] {
+        fs::write(folder.join(format!("{id}.json")), format!("{{\"at\":{at}}}")).unwrap();
+        state.lock().unwrap().objects.insert(format!("/files/{id}"), vec![1]);
+    }
+    run(home.path(), &["done", &this]);
+    let left: Vec<String> = state.lock().unwrap().objects.keys().cloned().collect();
+    assert_eq!(left, [format!("/files/{new}")]);
+    assert_eq!(moving(home.path()), 1);
 }

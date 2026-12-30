@@ -20,6 +20,8 @@
 //! COS they carry the account's number, and what this prints often lands in
 //! an agent's conversation.
 
+mod files;
+
 use crate::guard::vault::{hex, hmac};
 use crate::{config, fsutil, paths, time};
 use serde::{Deserialize, Serialize};
@@ -54,6 +56,10 @@ pub struct Place {
     /// buckets made since 2024, so it is off unless asked for.
     #[serde(default)]
     path_style: bool,
+    /// `false` turns it off without forgetting it.
+    enabled: Option<bool>,
+    /// Files smaller than this go over SSH; 5 when not said.
+    min_size_mb: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -211,19 +217,11 @@ impl Store {
     /// user of the machine, and curl's own messages are not passed on, since
     /// they name the host.
     fn curl(&self, method: &str, key: &str, send: Option<&Path>, into: Option<&Path>) -> Result<(), String> {
-        let curl = ["/usr/bin/curl", "/bin/curl", "/opt/homebrew/bin/curl", "/usr/local/bin/curl"]
-            .into_iter()
-            .find(|p| Path::new(p).exists())
-            .ok_or("there is no curl on this machine")?;
         make_folder()?;
         let answer = folder().join(format!(".answer.{}", std::process::id()));
         let body = into.unwrap_or(&answer);
-        let mut cmd = Command::new(curl);
-        // No limit on the whole: a big file on a slow line takes what it
-        // takes. One that has moved nothing for 30 s is given up.
-        cmd.args(["-q", "-s", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"])
-            .args(["-w", "%{http_code}", "-K", "-", "-o"])
-            .arg(body);
+        let mut cmd = curl_command()?;
+        cmd.args(["-K", "-", "-o"]).arg(body);
         match send {
             Some(file) => {
                 let kind = if key.ends_with(".bmp") { "image/bmp" } else { "application/octet-stream" };
@@ -245,18 +243,36 @@ impl Store {
         if !matches!(wrote, Some(Ok(()))) && out.status.success() {
             return Err("curl did not take the request".into());
         }
-        if !out.status.success() {
-            return Err(curl_words(out.status.code()));
-        }
-        match String::from_utf8_lossy(&out.stdout).trim() {
-            "200" | "204" => Ok(()),
-            code => {
-                if let Some(into) = into {
-                    let _ = fs::remove_file(into);
-                }
-                Err(refusal(code, &said))
+        judge(out.status, &out.stdout, &said).inspect_err(|_| {
+            if let Some(into) = into {
+                let _ = fs::remove_file(into);
             }
-        }
+        })
+    }
+}
+
+/// curl, saying nothing but the HTTP status. No limit on the whole: a big
+/// file on a slow line takes what it takes. One that has moved nothing for
+/// 30 s is given up.
+fn curl_command() -> Result<Command, String> {
+    let curl = ["/usr/bin/curl", "/bin/curl", "/opt/homebrew/bin/curl", "/usr/local/bin/curl"]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .ok_or("there is no curl on this machine")?;
+    let mut cmd = Command::new(curl);
+    cmd.args(["-q", "-s", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30", "-w", "%{http_code}"]);
+    Ok(cmd)
+}
+
+/// Whether a request worked: how curl ended, the status it wrote, and what
+/// the storage said.
+fn judge(ended: std::process::ExitStatus, status: &[u8], said: &str) -> Result<(), String> {
+    if !ended.success() {
+        return Err(curl_words(ended.code()));
+    }
+    match String::from_utf8_lossy(status).trim() {
+        "200" | "204" => Ok(()),
+        code => Err(refusal(code, said)),
     }
 }
 
@@ -352,8 +368,12 @@ pub fn run(args: &[String]) -> i32 {
         ["test"] => test(None),
         ["test", "--page", page] => test(Some(Path::new(page))),
         ["test", "--clean"] => clean(),
+        ["give", "--path", path] => files::give(path),
+        ["done", id] => files::done(id),
+        ["take", "--name", name, "--size", size] => files::take(name, size),
+        ["fetch", id] => files::fetch(id),
         _ => {
-            eprintln!("Usage: attache-host storage setup | status | test [--page <file.html>] | test --clean");
+            eprintln!("Usage: attache-host storage setup | status | test [--page <file.html>] | test --clean | give --path <base64> | done <id> | take --name <base64> --size N | fetch <id>");
             return 1;
         }
     };
@@ -369,7 +389,7 @@ pub fn run(args: &[String]) -> i32 {
 fn status() -> Result<(), String> {
     let said = match Place::from_config(&config::read()?) {
         Ok(None) => json!({ "configured": false }),
-        Ok(Some(p)) => json!({ "configured": read_keys().is_some(), "type": p.kind, "keys": read_keys().is_some() }),
+        Ok(Some(p)) => json!({ "configured": read_keys().is_some(), "type": p.kind, "keys": read_keys().is_some(), "enabled": p.enabled != Some(false) }),
         Err(why) => json!({ "configured": false, "error": why }),
     };
     println!("{said}");
@@ -645,7 +665,7 @@ mod tests {
             endpoint: "https://s3.amazonaws.com".into(),
             region: "us-east-1".into(),
             bucket: "examplebucket".into(),
-            path_style: false,
+            ..Place::default()
         }
     }
 

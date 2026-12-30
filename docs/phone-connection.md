@@ -86,8 +86,11 @@ Not "is it the same network": away from home but direct, the computer's own
 upload is the limit either way. The phone has no setting for it; the keys and
 the bill are the computer's.
 
-**Built so far (attache-host 0.5.3):** the settings, the links and the speed
-test. The encryption and the phone's side are not.
+**Built so far (attache-host 0.5.3):** the settings, the speed test, and
+encrypted transfers both ways (`storage give`, `done`, `take`, `fetch`),
+checked against real storage with a script playing the phone: 27.8 MB was
+encrypted and up in 5.3 s, down in 0.7 s and the same after decrypting. The
+app does not use them yet.
 
 ## What the phone does now
 

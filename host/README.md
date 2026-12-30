@@ -67,8 +67,10 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `connect` | clients over SSH | joins its stdin and stdout to the daemon, starting it first, or replacing an older build |
 | `sftp` | the phone | an SFTP server (version 3) on stdin and stdout, for files on the phone's second connection; ours, so a host's sshd needs no SFTP subsystem (0.5.0; `host/src/sftp.rs`) |
 | `storage setup` | the person, in a terminal | asks for the person's own cloud storage (Tencent COS, Cloudflare R2, or anything with an S3 interface), tries it with a small file, and only then saves it (0.5.3; "Cloud storage" below) |
-| `storage status` | clients | `{"configured","type","keys"}`; never the address, the bucket or a key |
+| `storage status` | clients | `{"configured","type","keys","enabled"}`; never the address, the bucket or a key |
 | `storage test [--page <file.html>]` / `storage test --clean` | people, agents | times 27.8 MB of noise up and back and removes it; with `--page`, leaves it there and writes a page that times the download on the device it is opened on, until `--clean` |
+| `storage give --path <base64>` / `storage done <id>` | the phone | encrypts a file into the storage and answers with a link and the file's key; `done` removes it ("Cloud storage" below) |
+| `storage take --name <base64> --size N` / `storage fetch <id>` | the phone | a link the phone may upload an encrypted file to; `fetch` brings it into `/tmp`, decrypted, and removes it from the storage |
 | `device list` | people, agents | the devices connected to the daemon now, one JSON array |
 | `device logs [--device ID] [-n N] [--follow]` | people, agents | a device's log as kept on this host, the last N lines (200), then with `--follow` each line as it arrives; no `--device`: the one that logged last |
 | `device timings [--device ID] [-n N] [--follow]` | people, agents | the interactions a device timed (opening a host, a chat page, sending a message, moving a file), step by step with each step's share, the last N (20) |
@@ -614,7 +616,26 @@ endpoint = "https://s3.example.com"
 region = "auto"
 bucket = "my-files"
 path_style = false              # true for a server with no name per bucket
+enabled = true                  # false: off, without forgetting it
+min_size_mb = 5                 # smaller files go over SSH
 ```
+
+A file on its way to the phone, then one from it:
+
+```
+give --path …   {"via":"ssh","why":"off|small|too big|no file|settings"}   the phone uses SSH, or
+                {"via":"storage","size"} · {"sent"}… · {"ready":{"id","url","key","size","chunk"}} or {"failed"}
+done <id>       {"done":true}
+
+take --name … --size N   {"via":"ssh","why"} or {"via":"storage","id","url","key","chunk"}
+fetch <id>      {"path","bytes"} or {"failed"}
+```
+
+What is in the storage is encrypted with a key made for that one file, which
+travels only over SSH: AES-256-GCM in pieces of `chunk` bytes (1 MiB), each
+followed by its 16-byte tag; the nonce is one byte that is 1 on the last
+piece, seven zeros, and the piece's number (big-endian, from 0). A transfer
+nobody finished is removed by the next one that ends, once it is 6 hours old.
 
 The two keys are in `storage/keys.json` in the state folder (0600), not in
 config.toml, which is meant for a dotfiles repository. The phone never gets
