@@ -99,7 +99,8 @@ relay and a stand-in storage (`scripts/emulator-check.sh`), and measured the
 same evening on the owner's phone on 5G behind the real relay: 27.8 MB in
 5.7 s (4.0 s of it the host's encrypting and uploading), where the relay
 takes 66 s. The "receive file" timing says `via=storage` and its speed. From
-the phone to the host is not measured there yet. A host reached through another
+the phone to the host, there too: a 14.6 MB video in 5.7 s, about 35 s at
+the relay's speed. A host reached through another
 VPN or a jump host counts as having no relay, since the app cannot see one.
 
 ## What the phone does now
