@@ -13,3 +13,6 @@ build/
 # config; neither belongs in history.
 Tools/testbed/keys/
 Tools/testbed/testbed.sshconfig
+
+# Real conversations, for looking at a mockup only (docs/mockups/grab-grid-data.py).
+*.local.js

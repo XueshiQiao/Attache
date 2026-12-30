@@ -3,18 +3,20 @@
 <meta charset="utf-8">
 <title>TUI grid — mockup</title>
 <!--
-  A mockup, not the TUI: every window, message and number in it is made up.
-  What is real is the size. It draws character cells, 270 columns by 62 rows,
-  the rail 44 wide, so a tile holds exactly as much text as it would in the
-  terminal; the colours are tui/src/chat/text.rs's steps from the background.
-  URL switches, for screenshots: ?n=9 ?dark ?still ?zoom=ID ?focus=ID ?drag
-  ?small (a terminal of 200 by 48, where four tiles fit)
+  A mockup of the TUI's grid, second round (the first is in git, a7d7d81):
+  how a tile says whose it is. It draws character cells at the size of the
+  owner's terminal, 257 columns by 64 rows with a rail of 34, in the TUI's
+  own colours, so a tile holds as much as it would there.
+
+  It shows the real windows when docs/mockups/tui-grid-data.local.js is there
+  (python3 docs/mockups/grab-grid-data.py writes it; git ignores it), and a
+  few made-up ones otherwise.
+  URL switches, for screenshots: ?look=cards|bands ?body=last|end ?dark ?still ?ask
 -->
 <style>
   html,body{margin:0;background:#d9d4c4;font:13px -apple-system,"PingFang SC",sans-serif;color:#222}
   body.dark{background:#0c0d10;color:#ccc}
   #bar{display:flex;gap:18px;align-items:center;padding:8px 14px;flex-wrap:wrap}
-  #bar b{font-weight:600}
   button{font:inherit;padding:2px 10px;border:1px solid #9995;border-radius:6px;background:#fff8;color:inherit;cursor:pointer}
   .dark button{background:#fff1}
   button.on{background:#2864be;color:#fff;border-color:#2864be}
@@ -25,492 +27,242 @@
 </style>
 <body>
 <div id="bar">
-  <b>网格预览（内容都是假的）</b>
-  <span>窗口数 <span id="counts"></span></span>
-  <span>终端 <button id="large">大</button> <button id="small">小</button></span>
-  <span><button id="theme">深色 / 浅色</button> <button id="reset">重来</button></span>
-  <span class="hint">单击一格：选中并打字 · 双击：放大，Esc 返回 · 点选项：批准 · 滚轮：翻看这一格 · 底部占位：单击放大，拖到某一格就换进去</span>
+  <span>外观 <span data-set="look"><button data-v="cards">图标卡片</button> <button data-v="bands">项目色条</button></span></span>
+  <span>内容 <span data-set="body"><button data-v="last">最后一问一答</button> <button data-v="end">对话结尾</button></span></span>
+  <span><button id="ask">假装有一个在等你</button> <button id="theme">深色 / 浅色</button></span>
+  <span class="hint" id="source"></span>
+  <span class="hint">单击：选中 · 双击：放大，Esc 返回 · 滚轮：翻看</span>
 </div>
 <div id="wrap"><canvas id="c"></canvas><textarea id="ime" autocomplete="off" spellcheck="false"></textarea></div>
+<script src="tui-grid-data.local.js" onerror="void 0"></script>
 <script>
 const Q = new URLSearchParams(location.search);
-let COLS = 270, ROWS = 62;
-const RAIL = 44, CW = 8, CH = 17, FS = 13;
-const still = Q.has('still');
-let dark = Q.has('dark');
-
-// ---- colours: steps from the background toward the text
-const hex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
-const css = c => `rgb(${c[0]},${c[1]},${c[2]})`;
-let P = {};
+const COLS = 257, ROWS = 64, RAIL = 34, CW = 8, CH = 17, FS = 13, still = Q.has('still');
+const opt = { look: Q.get('look') || 'cards', body: Q.get('body') || 'last' };
+let dark = Q.has('dark'), P = {};
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), css = c => `rgb(${c.map(Math.round).join()})`;
+const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 function paint() {
-  const bg = hex(dark ? '#1b1d22' : '#fff9e6'), fg = hex(dark ? '#d8dae0' : '#1a1a1a');
-  const mix = (t, to = fg) => css(bg.map((b, i) => Math.round(b + (to[i] - b) * t)));
-  const pick = (d, l) => css(dark ? d : l);
-  P = {
-    bg: css(bg), fg: css(fg), dim: mix(.55), faint: mix(.35), rule: mix(.18), card: mix(.07), hover: mix(.14), sel: mix(.12),
-    accent: pick([110,160,230],[40,100,190]), amber: pick([226,176,90],[176,112,10]),
-    green: pick([130,190,120],[40,130,50]), red: pick([230,110,110],[190,40,40]),
-    code: pick([232,168,124],[160,70,30]), claude: css([217,119,87]), agy: css([80,150,235]),
-    amberCard: mix(.13, dark ? [226,176,90] : [214,140,20]), white: '#fff',
-  };
+  const bg = hex(dark ? '#1b1d22' : '#fff9e6'), fg = hex(dark ? '#d8dae0' : '#1a1a1a'), mix = (t, to = fg) => css(mixc(bg, to, t)), pick = (d, l) => css(dark ? d : l);
+  P = { rgb: bg, bg: css(bg), fg: css(fg), dim: mix(.55), faint: mix(.35), rule: mix(.18), desk: mix(dark ? -.35 : .10, dark ? [0, 0, 0].map((_, i) => bg[i] * 2) : fg), code: mix(.07), hover: mix(.14),
+    accent: pick([110, 160, 230], [40, 100, 190]), amber: pick([226, 176, 90], [176, 112, 10]), green: pick([130, 190, 120], [40, 130, 50]), heading: pick([222, 140, 106], [176, 84, 48]),
+    codefg: pick([232, 168, 124], [160, 70, 30]), claude: css([217, 119, 87]), agy: css([80, 150, 235]), onAccent: dark ? css(bg) : '#fff', askGround: mix(.16, dark ? [226, 176, 90] : [224, 140, 10]) };
+  if (dark) P.desk = css(bg.map(v => v * .55));
 }
 paint();
 
-// ---- the made-up windows
-const TAGS = { dev: ['Dev', '#2f7fd6'], daily: ['Daily', '#2f9e55'] };
-const U = (u, t) => ({ u, t }), A = a => ({ a }), F = (f, live) => ({ f, live }), E = e => ({ e });
-function freshWindows(more) {
-  return [
-    { id: 1, title: '侧栏闪烁的修复', repo: 'Attache', branch: 'fix/rail-flicker', kind: 'claude', phase: 'working', secs: 192, tags: ['dev'], ctx: 41, cost: 3.18,
-      rows: [
-        U('侧栏在切换窗口的时候会闪一下，你查一下是哪里重画了', '14:02'), F('Thought · 9 steps'),
-        A('找到了：切换窗口时，**整个侧栏的每一行都被清空再画一遍**，中间有一帧是空的。\n\n- 窗口列表先收到「当前窗口变了」\n- 然后才收到新的标题，这两步之间画了一次空标题\n\n我准备让标题沿用上一次的值，直到新的到了再换。'),
-        E('1m 48s · Opus 5.6 · 96% cached · $0.61'),
-        U('可以，改吧，改完跑一下测试', '14:06'), F('4 steps'),
-        A('改好了 `rail.rs` 里取标题的地方，现在在跑测试。') , F('6 steps  Bash  cargo test --release', true) ] },
-    { id: 2, title: '手机端发长消息会丢字', repo: 'AttacheAndroid', branch: 'main', kind: 'claude', phase: 'ask', secs: 64, tags: ['dev'], ctx: 63, cost: 7.42,
-      rows: [
-        U('长消息发出去以后只剩前面一半，看看', '13:51'), F('Thought · 14 steps'),
-        A('原因是输入框在 agent 还没确认收到之前就清空了。\n\n要装一个新的测试包到模拟器上验证。') ],
-      ask: { q: 'Do you want to run this command?', s: ['./gradlew installDebug'], o: ['Yes', "Yes, and don't ask again for ./gradlew", 'No, and tell Claude what to do differently'] } },
-    { id: 3, title: '官网首页改版', repo: 'Website', branch: 'redesign', kind: 'claude', phase: 'done', secs: 300, tags: ['dev'], ctx: 28, cost: 1.95,
-      rows: [
-        U('首屏太空了，把产品截图放大，按钮放到标题下面', '13:40'), F('11 steps'),
-        A('改完了：\n\n- 截图从 640 宽放大到 1080，手机上占满整行\n- 「下载」和「看文档」两个按钮移到标题正下方\n- 首屏高度从 100vh 改成 88vh，下面能露出一点内容\n\n本地打开 `localhost:4321` 就能看到。'),
-        E('3m 02s · Opus 5.6 · 91% cached · $0.88') ] },
-    { id: 4, title: '剪贴板图片内存占用', repo: 'PastePaw', branch: 'perf/images', kind: 'agy', phase: 'working', secs: 47, tags: ['dev'], ctx: 19, cost: 0.74,
-      rows: [
-        U('复制几张大图之后内存涨到 900 MB，帮我降下来', '14:07'), F('Thought · 5 steps'),
-        A('每张图同时存了三份：原图、缩略图、还有一份没有用到的 tiff。先量一下去掉 tiff 能省多少。'),
-        F('3 steps  Read  ImageStore.swift', true) ] },
-    { id: 5, title: '发布 0.9.2', repo: 'Attache', branch: 'main', kind: 'claude', phase: 'ask', secs: 420, tags: ['dev'], ctx: 52, cost: 4.06,
-      rows: [
-        U('准备发 0.9.2，更新日志你先写一版', '13:55'), F('8 steps'),
-        A('更新日志写好了，一共 6 条，构建和测试都通过了。') ],
-      ask: { q: 'Which release notes style should 0.9.2 use?', s: [], o: ['Short — one line per change', 'Detailed — with before and after', 'Only the fixes people reported'] } },
-    { id: 6, title: 'pnpm dev', repo: 'Website', branch: 'redesign', kind: null, phase: 'term', secs: 0, tags: ['dev'],
-      term: ['  VITE v7.2.4  ready in 412 ms', '', '  ➜  Local:   http://localhost:4321/', '  ➜  press h + enter to show help', '',
-        '14:01:22 [hmr] update /src/pages/index.astro', '14:01:25 [hmr] update /src/styles/hero.css', '14:03:10 [hmr] update /src/components/Hero.astro',
-        '14:03:58 [200] / 31ms', '14:03:58 [200] /_image?href=/hero.png 88ms', '14:05:41 [hmr] update /src/styles/hero.css', '14:06:02 [200] / 24ms'] },
-    { id: 7, title: '键盘映射支持双击', repo: 'KeyTool', branch: 'double-tap', kind: 'claude', phase: 'working', secs: 731, tags: ['dev'], ctx: 74, cost: 9.3,
-      rows: [
-        U('加一个双击 Shift 触发的映射，间隔可以自己设', '13:30'), F('Thought 3× · 22 steps'),
-        A('配置格式定成这样：\n\n`double_tap: { key: shift, within_ms: 250 }`\n\n单独按一下 Shift 不受影响，因为要等第二下才算。'),
-        F('7 steps  Edit  src/tap.rs', true) ] },
-    { id: 8, title: '文档：安装说明', repo: 'Docs', branch: 'main', kind: 'claude', phase: 'idle', secs: 7200, tags: ['dev', 'daily'], ctx: 12, cost: 0.31,
-      rows: [
-        U('安装说明里加上 Homebrew 的装法', '11:58'), F('3 steps'),
-        A('加好了，放在「从源码构建」前面，因为大多数人会先看到它。'), E('41s · Opus 5.6 · 88% cached · $0.12') ] },
-    { id: 9, title: '登录超时的排查', repo: 'Server', branch: 'main', kind: 'claude', phase: 'done', secs: 1260, tags: ['dev'], ctx: 35, cost: 2.44,
-      rows: [
-        U('有人反馈登录偶尔要等 30 秒，查一下', '13:22'), F('Thought · 17 steps · 1 failed'),
-        A('查清楚了：**数据库连接池满了以后，新请求要等到超时**。\n\n1. 池子上限是 10，高峰时有 14 个请求\n2. 有一个接口忘了把连接还回去\n\n修了第 2 个，等待时间从 30 秒降到 0.2 秒以内。'),
-        E('6m 20s · Opus 5.6 · 94% cached · $1.37') ] },
-    { id: 10, title: '每天的数据汇总', repo: 'Scripts', branch: 'main', kind: 'claude', phase: 'done', secs: 3000, tags: ['daily'], ctx: 9, cost: 0.22,
-      rows: [ U('跑一下今天的汇总', '13:10'), F('2 steps'), A('今天下载 **128** 次，比昨天多 9 次；没有新的崩溃报告。'), E('22s · Opus 5.6 · $0.07') ] },
-    { id: 11, title: '整理 dotfiles', repo: 'dotfiles', branch: 'main', kind: 'claude', phase: 'idle', secs: 90000, tags: [], ctx: 22, cost: 0.9,
-      rows: [ U('把没有用到的 alias 删掉', '昨天'), F('6 steps'), A('删了 14 个，都是一年里没有用过的。') ] },
-    ...(more ? [
-      { id: 12, title: '崩溃报告整理', repo: 'Server', branch: 'main', kind: 'claude', phase: 'ask', secs: 95, tags: ['dev'], ctx: 17, cost: 0.66,
-        rows: [ U('把这周的崩溃报告按原因分一下类', '14:03'), F('7 steps'), A('分好了，一共 4 类。要把结果写进仓库的文档里。') ],
-        ask: { q: 'Do you want to create this file?', s: ['docs/crashes-week-52.md'], o: ['Yes', "Yes, and don't ask again this session", 'No, and tell Claude what to do differently'] } },
-      { id: 13, title: '图标换新', repo: 'PastePaw', branch: 'main', kind: 'claude', phase: 'working', secs: 156, tags: ['dev'], ctx: 8, cost: 0.4,
-        rows: [ U('把菜单栏图标换成新的那套', '14:04'), F('5 steps  Edit  Assets.xcassets', true) ] },
-      { id: 14, title: '依赖升级', repo: 'Website', branch: 'deps', kind: 'agy', phase: 'idle', secs: 14400, tags: ['dev'], ctx: 31, cost: 1.1,
-        rows: [ U('把依赖都升到最新的小版本', '10:12'), F('9 steps'), A('升好了 23 个，构建通过。') ] },
-    ] : []),
-  ].map(w => ({ draft: '', scroll: 0, ...w }));
-}
+// ---- the windows
+const TAG = { blue: '#4f7fd9', green: '#3f9e55', purple: '#a855d8', orange: '#f08020', red: '#d85050', gray: '#8a8a85', teal: '#2f9f9f', yellow: '#c9a020', pink: '#d8609a' };
+const MADE_UP = { tag: 'dev', tags: [{ id: 'dev', name: 'Dev', color: 'purple' }], windows: [
+  ['侧栏闪烁的修复', 'Attache', 'fix/rail', 'working', 192, '可以，改吧，改完跑一下测试', '改好了 `rail.rs` 里取标题的地方，现在在跑测试。'],
+  ['官网首页改版', 'Website', 'redesign', 'done', 300, '首屏太空了，把产品截图放大', '改完了：\n\n- 截图放大到 1080 宽\n- 按钮移到标题正下方\n\n本地打开 `localhost:4321` 就能看到。'],
+  ['剪贴板图片内存占用', 'PastePaw', 'main', 'idle', 9000, '复制几张大图之后内存涨到 900 MB', '每张图存了三份，去掉用不到的那份以后降到 310 MB。'],
+  ['登录超时的排查', 'Server', 'main', 'idle', 90000, '有人反馈登录偶尔要等 30 秒', '**数据库连接池满了以后，新请求要等到超时。** 有一个接口忘了把连接还回去，已经修好。'],
+].map(([title, repo, branch, phase, secs, u, a], i) => ({ id: '@' + i, title, repo, branch, phase, secs, tags: ['dev'], agents: 1, kind: 'claude', icon: {}, rows: [{ u, t: '14:02' }, { f: '6 steps' }, { a }], model: 'Opus 5.6', effort: 'high', ctx: 20 + i * 7, cost: 1.2 + i })) };
+const D = window.GRID_DATA || MADE_UP;
+document.getElementById('source').textContent = window.GRID_DATA ? '数据：你现在的真实窗口（只在本机）' : '数据：编的';
+const W = D.windows.map(w => ({ draft: '', scroll: 0, ...w })), win = id => W.find(w => w.id === id);
+const mine = W.filter(w => w.tags.includes(D.tag)).map(w => w.id);
+let focus = mine[Math.min(8, mine.length - 1)], view = 'grid', hoverAt, tick = 0, caret, asked = Q.has('ask');
+const ASK = { q: 'Do you want to run this command?', s: 'git push origin main', o: ['Yes', "Yes, and don't ask again for git push", 'No, and tell Claude what to do differently'] };
+const phase = w => asked && w.id === mine[3] ? 'ask' : w.phase;
 
-let W, chip, grid, view, focus, drag, hoverAt, toast;
-function reset(n) {
-  W = freshWindows(n > 9);
-  chip = 'dev'; view = 'grid'; drag = null; toast = null;
-  const ids = W.filter(w => w.tags.includes('dev')).map(w => w.id);
-  // Fewer windows: the more telling ones first.
-  grid = { name: 'Dev', tag: 'dev', ids: n < 9 ? [1, 2, 3, 6, 5, 4, 7, 9].slice(0, n) : ids };
-  focus = 1;
+// ---- pictures, and each project's own colour out of its picture
+const pics = {}, tone = {};
+const hue = s => { let n = 7; for (const c of s) n = n * 31 + c.charCodeAt(0) >>> 0; return n % 360; };
+function hsl(h, s, l) { const f = n => { const k = (n + h / 30) % 12, a = s * Math.min(l, 1 - l); return 255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))); }; return [f(0), f(8), f(4)]; }
+function hueOf([r, g, b]) { const M = Math.max(r, g, b), m = Math.min(r, g, b), d = M - m; if (!d) return [0, 0]; const h = M === r ? ((g - b) / d + 6) % 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4; return [h * 60, d / M]; }
+for (const w of W) {
+  tone[w.repo] ??= [hue(w.repo), .5];
+  if (!w.icon.image || pics[w.repo]) continue;
+  const img = pics[w.repo] = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = c.height = 24; const x = c.getContext('2d'); x.drawImage(img, 0, 0, 24, 24);
+    const d = x.getImageData(0, 0, 24, 24).data; let sum = [0, 0, 0], n = 0;
+    for (let i = 0; i < d.length; i += 4) { const [, s] = hueOf([d[i], d[i + 1], d[i + 2]]), k = s * s * d[i + 3]; for (let j = 0; j < 3; j++) sum[j] += d[i + j] * k; n += k; }
+    if (n) { const [h, s] = hueOf(sum.map(v => v / n)); tone[w.repo] = [h, Math.min(.75, s)]; }
+    draw();
+  };
+  img.src = w.icon.image;
 }
-const win = id => W.find(w => w.id === id);
-let count = +(Q.get('n') || 9);
-reset(count);
-if (Q.get('focus')) focus = +Q.get('focus');
-if (Q.get('zoom')) { view = 'one'; focus = +Q.get('zoom'); }
+const solid = w => hsl(tone[w.repo][0], Math.max(.25, tone[w.repo][1]) * .8, dark ? .36 : .40);
+const tint = (w, t) => css(mixc(P.rgb, solid(w), t));
 
 // ---- a buffer of cells
-let B, hits;
-const wide = ch => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch);
-const width = s => [...s].reduce((n, c) => n + (wide(c) ? 2 : 1), 0);
+let B, hits, drawn;
+const wide = ch => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]|[\u{1f300}-\u{1faff}]/u.test(ch);
+const width = s => { let n = 0; for (const c of s) n += wide(c) ? 2 : 1; return n; };
 const cell = (x, y) => B[y * COLS + x];
 function put(x, y, s, st = {}, right = COLS) {
   for (const ch of s) {
-    const w = wide(ch) ? 2 : 1;
-    if (x + w > right || y < 0 || y >= ROWS) break;
-    const c = cell(x, y); Object.assign(c, { ch, fg: st.fg || P.fg, b: st.b, i: st.i });
-    if (st.bg) { c.bg = st.bg; if (w === 2) cell(x + 1, y).bg = st.bg; }
-    if (w === 2) cell(x + 1, y).ch = '';
-    x += w;
+    const n = wide(ch) ? 2 : 1; if (x + n > right || y < 0 || y >= ROWS) break;
+    const c = cell(x, y); Object.assign(c, { ch, fg: st.fg || P.fg, b: st.b, u: st.u }); if (st.bg) { c.bg = st.bg; if (n === 2) cell(x + 1, y).bg = st.bg; }
+    if (n === 2) cell(x + 1, y).ch = ''; x += n;
   }
   return x;
 }
 const fill = (x, y, w, h, bg) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) Object.assign(cell(i, j), { ch: ' ', bg }); };
-const hit = (x, y, w, h, act) => hits.push({ x, y, w, h, act });
 const cutTo = (s, w) => { if (width(s) <= w) return s; let o = '', n = 0; for (const c of s) { n += wide(c) ? 2 : 1; if (n > w - 1) break; o += c; } return o + '…'; };
 const age = s => s < 60 ? 'now' : s < 3600 ? (s / 60 | 0) + 'm' : s < 86400 ? (s / 3600 | 0) + 'h' : (s / 86400 | 0) + 'd';
+const lw = l => l.reduce((n, r) => n + width(r.s), 0);
 
-// ---- a conversation as lines of runs [{s, st}]
+// ---- text to lines of runs; a line never starts with a closing mark
+const CLOSE = /^[，。、：；！？」』）】》〉”’…,.;:!?)\]]/;
 function wrap(runs, w) {
   const out = []; let line = [], n = 0;
-  const push = () => { out.push(line); line = []; n = 0; };
-  for (const { s, st } of runs) {
-    for (const tok of s.match(/[\u1100-\uffff]|[^\s\u1100-\uffff]+|\s+/gu) || []) {
-      const tw = width(tok);
-      if (n + tw > w && n > 0 && !/^[，。、：；！？」）]/.test(tok)) { push(); if (/^\s/.test(tok)) continue; }
-      line.push({ s: tok, st }); n += tw;
+  for (const { s, st } of runs) for (let tok of s.match(/[\u2e80-\uffff]|[\u{1f300}-\u{1faff}]|[^\s\u2e80-\uffff]+|\s+/gu) || []) {
+    while (width(tok) > w) { let head = '', k = 0; for (const c of tok) { if (k + (wide(c) ? 2 : 1) > w - n) break; k += wide(c) ? 2 : 1; head += c; } if (!head && !n) break; if (head) line.push({ s: head, st }); out.push(line); line = []; n = 0; tok = tok.slice(head.length); }
+    const tw = width(tok);
+    if (n + tw > w && n) {
+      const carry = CLOSE.test(tok) && line.length > 1 ? [line.pop()] : [];
+      out.push(line); line = carry; n = lw(line); if (/^\s+$/.test(tok) && !n) continue;
     }
+    line.push({ s: tok, st }); n += tw;
   }
-  push(); return out;
+  out.push(line); return out;
 }
-function md(text) {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean).map(p =>
-    p.startsWith('**') ? { s: p.slice(2, -2), st: { b: 1 } } : p.startsWith('`') ? { s: p.slice(1, -1), st: { fg: P.code } } : { s: p, st: {} });
-}
-function lines(w, width_) {
-  const out = [];
-  const read = Math.min(width_, 100);
-  for (const r of w.rows) {
-    if (out.length) out.push([]);
-    if (r.u != null) {
-      const inner = wrap([{ s: r.u, st: {} }], Math.floor(width_ * .8) - 4);
-      const tw = Math.max(...inner.map(l => l.reduce((n, x) => n + width(x.s), 0)), width(r.t) + 8);
-      const pad = { s: ' '.repeat(width_ - tw - 4), st: {} }, d = { fg: P.dim };
-      out.push([pad, { s: '╭' + '─'.repeat(tw + 2) + '╮', st: d }]);
-      for (const l of inner) { const lw = l.reduce((n, x) => n + width(x.s), 0); out.push([pad, { s: '│ ', st: d }, ...l, { s: ' '.repeat(tw - lw) + ' │', st: d }]); }
-      out.push([pad, { s: '╰' + '─'.repeat(tw - width(r.t) - 8) + ' ' + r.t + ' · ', st: d }, { s: 'Copy', st: { fg: P.accent } }, { s: ' ─╯', st: d }]);
-    } else if (r.a) {
-      for (const para of r.a.split('\n')) {
-        const m = para.match(/^(- |\d+\. )(.*)/);
-        if (m) wrap(md(m[2]), read - 3).forEach((l, i) => out.push([{ s: i ? '   ' : m[1].startsWith('-') ? ' • ' : m[1], st: { fg: P.accent } }, ...l]));
-        else out.push(...wrap(md(para), read));
-      }
-    } else if (r.f) out.push([...(r.live ? [{ s: '● ', st: { fg: P.amber } }] : []), { s: cutTo('▸ ' + r.f, read - 2), st: { fg: P.dim } }]);
-    else if (r.e) out.push([{ s: '╰─ ', st: { fg: P.faint } }, { s: r.e + ' · ', st: { fg: P.dim } }, { s: 'Copy', st: { fg: P.accent } }]);
+const inline = (text, base = {}) => text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/).filter(Boolean).map(p =>
+  p.startsWith('**') ? { s: p.slice(2, -2).replace(/`/g, ''), st: { ...base, b: 1 } } : p.startsWith('`') ? { s: p.slice(1, -1), st: { ...base, fg: P.codefg, bg: P.code } }
+  : /^\[.*\)$/.test(p) ? { s: p.match(/^\[([^\]]+)/)[1], st: { ...base, fg: P.accent, u: 1 } } : { s: p, st: base });
+function md(text, w) {
+  const out = []; let code = false, table = [];
+  const flush = () => {
+    if (!table.length) return;
+    const rows = table.filter(r => !/^[\s|:-]+$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim().replace(/\*\*|`/g, '')));
+    const n = Math.max(...rows.map(r => r.length)), want = [...Array(n)].map((_, i) => Math.max(...rows.map(r => width(r[i] || '')))), room = w - 3 * (n - 1);
+    const total = want.reduce((a, b) => a + b, 0), ws = total <= room ? want : want.map(v => Math.max(4, Math.floor(v * room / total)));
+    rows.forEach((r, k) => { const cells = ws.map((cw, i) => wrap([{ s: r[i] || '', st: k ? {} : { b: 1 } }], cw)); for (let j = 0; j < Math.max(...cells.map(c => c.length)); j++) { const l = []; ws.forEach((cw, i) => { const c = cells[i][j] || []; if (i) l.push({ s: ' │ ', st: { fg: P.rule } }); l.push(...c, { s: ' '.repeat(Math.max(0, cw - lw(c))), st: {} }); }); out.push(l); } });
+    table = [];
+  };
+  for (const raw of text.split('\n')) {
+    if (/^\s*```/.test(raw)) { flush(); code = !code; continue; }
+    if (code) { for (const l of wrap([{ s: raw.replace(/\t/g, '  ') || ' ', st: { bg: P.code } }], w)) out.push([...l, { s: ' '.repeat(Math.max(0, w - lw(l))), st: { bg: P.code } }]); continue; }
+    if (/^\s*\|/.test(raw)) { table.push(raw); continue; }
+    flush();
+    let m;
+    if (!raw.trim()) { if (out.length && out[out.length - 1].length) out.push([]); continue; }
+    if ((m = raw.match(/^#+\s+(.*)/))) out.push(...wrap(inline(m[1], { fg: P.heading, b: 1 }), w));
+    else if ((m = raw.match(/^(\s*)([-*]|\d+\.)\s+(.*)/))) { const ind = Math.min(4, m[1].length), mk = /\d/.test(m[2]) ? m[2] + ' ' : '• '; wrap(inline(m[3]), w - ind - mk.length).forEach((l, i) => out.push([{ s: ' '.repeat(ind) + (i ? ' '.repeat(mk.length) : mk), st: { fg: P.dim } }, ...l])); }
+    else out.push(...wrap(inline(raw.replace(/^>\s?/, '')), w));
   }
+  flush(); while (out.length && !out[out.length - 1].length) out.pop();
   return out;
 }
 
-const PHASE = { working: ['working', () => P.accent], ask: ['needs you', () => P.amber], done: ['done', () => P.green], idle: ['idle', () => P.dim], term: ['terminal', () => P.dim] };
-const mark = w => w.kind === 'claude' ? ['✳', P.claude] : w.kind === 'agy' ? ['✦', P.agy] : ['❯', P.dim];
-
-// ---- one tile
-function box(x, y, w, h, st, heavy) {
-  const [hz, v, a, b, c, d] = heavy ? ['━', '┃', '┏', '┓', '┗', '┛'] : ['─', '│', '╭', '╮', '╰', '╯'];
-  put(x, y, a + hz.repeat(w - 2) + b, st);
-  for (let j = 1; j < h - 1; j++) { put(x, y + j, v, st); put(x + w - 1, y + j, v, st); }
-  put(x, y + h - 1, c + hz.repeat(w - 2) + d, st);
+// ---- what a tile says
+const said = (text, w, most) => { const l = wrap([{ s: text.replace(/\s+/g, ' '), st: { fg: P.accent } }], w - 2); const cut = l.length > most; const k = l.slice(0, most); if (cut) k[most - 1] = [{ s: cutTo(k[most - 1].map(r => r.s).join('') + '……', w - 2), st: { fg: P.accent } }]; return k.map((x, i) => [{ s: i ? '  ' : '› ', st: { fg: P.accent, b: 1 } }, ...x]); };
+function body(w, width_, room) {
+  const w_ = Math.min(width_, 100), busy = phase(w) === 'working', live = busy ? [[{ s: `${'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[still ? 0 : tick % 10]} working ${age(w.secs)}`, st: { fg: P.accent } }]] : [];
+  if (opt.body === 'last' && view === 'grid') {
+    const at = w.rows.map(r => r.u != null).lastIndexOf(true), q = at < 0 ? [] : said(w.rows[at].u, width_, 2), a = [...w.rows.slice(at + 1)].reverse().find(r => r.a);
+    const text = a ? md(a.a, w_) : [], head = [...q, ...(q.length ? [[]] : [])], h = room - head.length - (busy ? 2 : 0);
+    // At work, the end of what it says is the news; finished, the answer starts with it.
+    const from = Math.max(0, Math.min(text.length - h, busy ? text.length - h - w.scroll : w.scroll)); w.scroll = busy ? Math.max(0, text.length - h - from) : from;
+    const shown = text.slice(from, from + h), more = text.length - from - h;
+    if (more > 0 && !busy) shown[h - 1] = [{ s: `↓ ${more + 1} more lines`, st: { fg: P.dim } }];
+    return [...head, ...shown, ...(busy ? [[], ...live] : [])];
+  }
+  const all = [];
+  for (const r of w.rows) { if (all.length) all.push([]); if (r.u != null) all.push(...said(r.u, width_, 6)); else if (r.a) all.push(...md(r.a, w_)); else if (r.f) all.push([{ s: '▸ ' + r.f, st: { fg: P.faint } }]); }
+  if (busy) all.push([], ...live);
+  w.scroll = Math.max(0, Math.min(w.scroll, all.length - room));
+  const from = Math.max(0, all.length - room - w.scroll); return all.slice(from, from + room);
 }
+const hit = (x, y, w, h, act) => hits.push({ x, y, w, h, act });
+function state(w) { const p = phase(w); return p === 'ask' ? ['● needs you', P.amber] : p === 'working' ? ['● working ' + age(w.secs), P.accent] : p === 'done' ? ['● done ' + age(w.secs), P.green] : p === 'term' ? ['terminal', P.dim] : [age(w.secs), P.dim]; }
+const icon = (w, x, y, cols, rows) => { if (pics[w.repo]) drawn.push([pics[w.repo], x, y, cols, rows]); else { const own = /^#[0-9a-f]{6}$/i.test(w.icon.color || ''), t = w.icon.letters || w.repo.slice(0, 2); fill(x, y, cols, rows, own ? w.icon.color : css(solid(w))); put(x + (cols - width(t) >> 1), y, t, { fg: own && hex(w.icon.color).reduce((a, b) => a + b) > 480 ? '#333' : '#fff', b: 1 }); } };
+
 function tile(w, x, y, tw, th) {
-  const on = focus === w.id, [word, col] = PHASE[w.phase];
-  const st = { fg: on ? P.accent : w.phase === 'ask' ? P.amber : P.rule };
-  box(x, y, tw, th, st, on);
-  hit(x, y, tw, th, { tile: w.id });
-  // The top edge: who it is and what it is doing.
-  const right = ` ${word}${w.phase === 'term' ? '' : ' ' + (w.secs < 60 ? w.secs + 's' : age(w.secs))} `;
-  const [m, mc] = mark(w);
-  let cx = put(x + 2, y, ' ', {});
-  cx = put(cx, y, m + ' ', { fg: mc });
-  const room = tw - 6 - width(right) - 4;
-  const name = cutTo(w.title, room);
-  cx = put(cx, y, name, { b: 1 });
-  const place = '  ' + w.repo + (w.branch === 'main' ? '' : ' · ' + w.branch);
-  if (width(name) + width(place) < room) cx = put(cx, y, place, { fg: P.dim });
-  put(cx, y, ' ', {});
-  put(x + tw - 2 - width(right), y, right, { fg: col(), b: w.phase === 'ask' || w.phase === 'done' });
-
-  const ix = x + 2, iw = tw - 4;
-  if (w.phase === 'term') {
-    const shown = w.term.slice(-(th - 2));
-    shown.forEach((l, i) => put(ix, y + 1 + i, l, { fg: /➜|ready/.test(l) ? P.green : P.fg }, x + tw - 1));
-    put(x + 2, y + th - 1, ' view only — double-click to use it ', { fg: P.dim });
-    return;
+  const on = focus === w.id, ask = phase(w) === 'ask', [word, col] = state(w), bands = opt.look === 'bands';
+  fill(x, y, tw, th, P.bg); hit(x, y, tw, th, { tile: w.id });
+  const head = bands ? 1 : 2, ground = on ? P.accent : ask ? (dark ? '#8a5a10' : '#d98a10') : bands ? css(solid(w)) : tint(w, dark ? .30 : .16);
+  const loud = on || ask || bands, ink = loud ? (on ? P.onAccent : '#fff') : P.fg, quiet = loud ? ink : P.dim;
+  fill(x, y, tw, head, ground);
+  const place = w.repo + (/^(main|master)$/.test(w.branch) ? '' : ' · ' + w.branch) + (w.agents > 1 ? ` · ${w.agents} agents` : ''), right = x + tw - 2 - width(word);
+  if (bands) {
+    let cx = put(x + 2, y, cutTo(w.title, tw - 8 - width(word)), { fg: ink, b: 1 });
+    if (w.title !== w.repo && cx + width(place) + 5 < right) put(cx + 2, y, place, { fg: ink });
+  } else {
+    icon(w, x + 1, y, 4, 2);
+    put(x + 6, y, cutTo(w.title, tw - 10 - width(word)), { fg: ink, b: 1 });
+    put(x + 6, y + 1, cutTo(place, tw - 8), { fg: quiet });
   }
-  // The bottom edge: the model, how full the context is, the cost.
-  put(x + 2, y + th - 1, ` ${w.kind === 'agy' ? 'Gemini' : 'Opus 5.6'} · context ${w.ctx}% · $${w.cost.toFixed(2)} `, { fg: P.dim });
+  put(right, y, word, { fg: loud ? ink : col, b: phase(w) !== 'idle' });
 
-  // The draft: one row, more as it fills.
-  const can = w.phase !== 'ask';
-  const dl = w.draft ? wrap([{ s: w.draft, st: {} }], iw - 3).slice(-4) : [[]];
-  let bottom = y + th - 1 - dl.length;
-  put(x, bottom - 1, (on ? '┠' : '├') + '─'.repeat(tw - 2) + (on ? '┨' : '┤'), st);
-  if (on) put(x, bottom - 1, '┠', st);
-  dl.forEach((l, i) => {
-    let dx = put(ix, bottom + i, i ? '  ' : '› ', { fg: can && on ? P.accent : P.faint, b: 1 });
-    if (!w.draft) put(dx, bottom + i, can ? (on ? 'Message ' + (w.kind === 'agy' ? 'Antigravity' : 'Claude') + '…' : 'Message…') : 'Answer above first', { fg: P.faint });
-    for (const r of l) dx = put(dx, bottom + i, r.s, {});
-    if (on && can && i === dl.length - 1) { caret = [dx, bottom + i]; }
-  });
-  bottom -= 1;
-
-  // What it asks, or what it is doing.
-  const dock = [];
-  if (w.ask) {
-    dock.push([{ s: ' ' + w.ask.q, st: { fg: P.amber, b: 1 } }]);
-    w.ask.s.forEach(s => dock.push([{ s: '   ' + s, st: { fg: P.dim } }]));
-    w.ask.o.forEach((o, i) => dock.push([{ s: ' ○ ' + (i + 1) + '  ', st: { fg: P.accent, b: 1 } }, { s: o, st: {} }, { act: { answer: w.id, n: i } }]));
-  } else if (w.phase === 'working') {
-    const spin = '✻✽✶✳'[still ? 0 : (tick % 4)];
-    dock.push([{ s: ` ${spin} Working`, st: { fg: P.amber, b: 1 } }, { s: `  ${w.secs >= 60 ? (w.secs / 60 | 0) + 'm ' : ''}${w.secs % 60}s`, st: { fg: P.dim } }]);
+  const ix = x + 2, iw = tw - 4; let bottom = y + th;
+  if (on) {
+    // Only the tile with the keyboard has a draft and its figures.
+    for (let j = y + head; j < y + th - 1; j++) { put(x, j, '┃', { fg: P.accent }); put(x + tw - 1, j, '┃', { fg: P.accent }); }
+    put(x, y + th - 1, '┗' + '━'.repeat(tw - 2) + '┛', { fg: P.accent });
+    put(x + 2, y + th - 1, ` ${[w.model, w.effort, w.ctx != null && `context ${w.ctx}%`, w.cost != null && `$${w.cost.toFixed(2)}`].filter(Boolean).join(' · ')} `, { fg: P.dim });
+    const dl = w.draft ? wrap([{ s: w.draft, st: {} }], iw - 2).slice(-4) : [[]]; bottom = y + th - 1 - dl.length - 1;
+    put(x + 1, bottom, '─'.repeat(tw - 2), { fg: P.rule });
+    dl.forEach((l, i) => { let dx = put(ix, bottom + 1 + i, i ? '  ' : '› ', { fg: P.accent, b: 1 }); if (!w.draft) put(dx, bottom + 1, 'Message ' + (w.kind === 'agy' ? 'Antigravity' : 'Claude') + '…', { fg: P.faint }); for (const r of l) dx = put(dx, bottom + 1 + i, r.s); caret = [dx, bottom + 1 + i]; });
   }
-  const top = bottom - dock.length;
-  dock.forEach((l, i) => {
-    const act = l.find(r => r.act), over = act && hoverAt && hoverAt[1] === top + i && hoverAt[0] > x && hoverAt[0] < x + tw - 1;
-    fill(x + 1, top + i, tw - 2, 1, over ? P.hover : w.ask ? P.amberCard : P.card);
-    let dx = x + 1;
-    for (const r of l) if (r.s) dx = put(dx, top + i, over ? r.s.replace('○', '●') : r.s, r.st, x + tw - 1);
-    if (act) hit(x + 1, top + i, tw - 2, 1, act.act);
-  });
-
-  // The conversation, its end at the bottom.
-  const all = lines(w, iw), h = top - y - 1;
-  w.scroll = Math.max(0, Math.min(w.scroll, all.length - h));
-  const from = Math.max(0, all.length - h - w.scroll);
-  all.slice(from, from + h).forEach((l, i) => { let dx = ix; for (const r of l) dx = put(dx, y + 1 + i, r.s, r.st, x + tw - 1); });
-  if (w.scroll) put(x + tw - 3 - width(`↓ ${w.scroll} more `), top - 1, ` ↓ ${w.scroll} more `, { fg: P.accent, bg: P.card });
+  if (ask) {
+    bottom -= 5; fill(x + (on ? 1 : 0), bottom, tw - (on ? 2 : 0), 5, P.askGround);
+    put(ix, bottom, ASK.q, { fg: P.amber, b: 1 }); put(ix + 2, bottom + 1, ASK.s);
+    ASK.o.forEach((o, i) => put(put(ix, bottom + 2 + i, `○ ${i + 1}  `, { fg: P.accent, b: 1 }), bottom + 2 + i, o)); hit(x, bottom + 2, tw, 3, { answer: 1 });
+  }
+  const top = y + head + 1, room = bottom - top - (on || ask ? 0 : 0);
+  body(w, iw, room).slice(0, room).forEach((l, i) => { let dx = ix; for (const r of l) dx = put(dx, top + i, r.s, r.st, x + tw - 1); });
 }
 
-// ---- the rail
-function counts() { return [['all', 'All', W.length], ['dev', 'Dev', W.filter(w => w.tags.includes('dev')).length], ['daily', 'Daily', W.filter(w => w.tags.includes('daily')).length], ['none', 'Untagged', W.filter(w => !w.tags.length).length]]; }
-const listed = () => W.filter(w => chip === 'all' || (chip === 'none' ? !w.tags.length : w.tags.includes(chip)));
 function rail() {
-  put(2, 0, 'Attaché', { b: 1 }); put(26, 0, ' Git  PRs  Issues ', { fg: P.dim });
-  counts().forEach(([id, name, n], i) => {
-    const x = 1 + (i % 2) * 21, y = 2 + (i >> 1), lit = chip === id, col = TAGS[id] ? TAGS[id][1] : P.dim;
-    if (lit) fill(x, y, 20, 1, TAGS[id] ? TAGS[id][1] : P.accent);
-    put(x + 1, y, TAGS[id] ? '● ' : '○ ', { fg: lit ? P.white : col });
-    put(x + 3, y, name, { fg: lit ? P.white : P.fg, b: lit });
-    put(x + 15 - (n > 9), y, String(n), { fg: lit ? P.white : P.dim });
-    hit(x, y, 16, 1, { chip: id });
-    if (TAGS[id]) { put(x + 17, y, '▦', { fg: lit ? P.white : P.dim }); hit(x + 16, y, 4, 1, { open: id }); }
-  });
-  put(2, 5, 'This machine', { b: 1, fg: P.dim });
-  let y = 7;
-  for (const w of listed()) {
-    const inGrid = view === 'grid' && shown().includes(w.id), sel = focus === w.id;
-    if (sel) fill(0, y, RAIL, 2, P.sel);
-    const [m, mc] = mark(w), [word, col] = PHASE[w.phase];
-    const hue = [...w.repo].reduce((n, c) => n * 31 + c.charCodeAt(0) >>> 0, 7) % 360, bg = `hsl(${hue} 42% ${dark ? 38 : 46}%)`;
-    fill(1, y, 4, 2, bg); put(2, y, w.repo.slice(0, 2), { fg: P.white, b: 1 });
-    put(4, y + 1, m, { fg: P.white });
-    const tail = (w.secs ? age(w.secs) : '').padStart(4);
-    put(6, y, cutTo(w.title, 26), { b: w.phase === 'done' });
-    w.tags.forEach((t, i) => put(37 - i, y, '●', { fg: TAGS[t][1] }));
-    put(39, y, tail, { fg: P.dim });
-    put(6, y + 1, cutTo(w.repo + (w.branch === 'main' ? '' : ' · ' + w.branch), 24), { fg: P.dim });
-    put(43 - word.length, y + 1, word, { fg: col() });
-    if (inGrid) put(0, y, '▌', { fg: P.accent }), put(0, y + 1, '▌', { fg: P.accent });
-    hit(0, y, RAIL, 2, { rail: w.id });
-    y += 3;
+  put(4, 0, 'Attaché', { b: 1 }); put(13, 0, 'Git  PRs  Issues  ⋯', { fg: P.dim });
+  D.tags.forEach((t, i) => { const x = 1 + (i % 2) * 16, y = 2 + (i >> 1), lit = t.id === D.tag, n = W.filter(w => w.tags.includes(t.id)).length, c = TAG[t.color] || P.dim; if (lit) fill(x, y, 15, 1, c); put(put(x + 1, y, '● ', { fg: lit ? '#fff' : c }), y, cutTo(t.name, 7), { fg: lit ? '#fff' : P.fg, b: lit }); put(x + 11 - (n > 9), y, String(n), { fg: lit ? '#fff' : P.dim }); put(x + 13, y, '▦', { fg: lit ? '#fff' : P.dim }); });
+  let y = 3 + (D.tags.length + 1 >> 1);
+  for (const id of mine) {
+    const w = win(id), sel = focus === id, [word, col] = state(w); if (sel) fill(0, y, RAIL, 2, P.accent);
+    icon(w, 1, y, 4, 2); const t = phase(w) === 'idle' ? 'idle' : phase(w) === 'ask' ? 'needs you' : phase(w);
+    put(6, y, cutTo(w.title, 22), { fg: sel ? P.onAccent : P.fg, b: phase(w) === 'done' }); put(33 - age(w.secs).length, y, age(w.secs), { fg: sel ? P.onAccent : P.dim });
+    put(6, y + 1, cutTo(w.repo, 17), { fg: sel ? P.onAccent : P.dim }); put(33 - t.length, y + 1, t, { fg: sel ? P.onAccent : phase(w) === 'idle' ? P.dim : col }); hit(0, y, RAIL, 2, { tile: id }); y += 3;
   }
   for (let j = 0; j < ROWS; j++) put(RAIL, j, '│', { fg: P.rule });
 }
-
-// ---- the content half
-// As many tiles as stay readable, 60 columns by 18 rows each; never a
-// scroll and never a page. The rest are names on one row at the bottom.
-const LEAST_W = 60, LEAST_H = 18;
-const most = n => Math.max(1, Math.min(3, Math.floor(n))); // nine at most, however big the terminal
-const across = () => most((COLS - RAIL - 1) / LEAST_W), down = () => most((ROWS - 2) / LEAST_H);
-const room = () => across() * down();
-const shown = () => grid.ids.slice(0, room());
-// As square as it goes, a column more before a row more: terminals are wide.
-function shape(n) { const c = Math.min(across(), Math.max(Math.ceil(Math.sqrt(n)), Math.ceil(n / down()))); return [c, Math.ceil(n / c)]; }
-let caret, tick = 0;
+const GX = 2, GY = 1;
 function content() {
-  const X = RAIL + 1, WX = COLS - X;
-  if (view === 'one') {
-    put(X + 1, 0, '← Back to the grid', { fg: P.accent, b: 1 }); put(X + 20, 0, 'Esc', { fg: P.dim });
-    hit(X, 0, 26, 1, { back: 1 });
-    tile(win(focus), X, 1, WX, ROWS - 1);
-    return;
-  }
-  const n = grid.ids.length, ids = shown(), rest = grid.ids.slice(ids.length);
-  let x = put(X + 1, 0, '▦ ' + grid.name, { b: 1 });
-  x = put(x, 0, `  ${n} windows${rest.length ? `, ${ids.length} shown` : ''}    `, { fg: P.dim });
-  for (const [k, label] of [['ask', 'need you'], ['working', 'working'], ['done', 'done']]) {
-    const c = grid.ids.filter(i => win(i).phase === k).length;
-    if (c) x = put(x, 0, `● ${c} ${label}   `, { fg: PHASE[k][1](), b: k === 'ask' });
-  }
-  const [c, r] = shape(ids.length), H = ROWS - 1 - (rest.length ? 1 : 0);
-  ids.forEach((id, i) => {
-    // A last row that is not full shares its whole width.
-    const row = i / c | 0, k = row === r - 1 ? ids.length - c * (r - 1) : c, col = i % c;
-    const x0 = X + Math.floor(WX * col / k), x1 = X + Math.floor(WX * (col + 1) / k), y0 = 1 + Math.floor(H * row / r), y1 = 1 + Math.floor(H * (row + 1) / r);
-    tile(win(id), x0, y0, x1 - x0, y1 - y0);
-  });
-  if (rest.length) strip(rest, X, ROWS - 1);
-}
-// The windows with no tile. One that needs you comes first, so it is never
-// the one that does not fit.
-function strip(rest, X, y) {
-  fill(X, y, COLS - X, 1, P.card);
-  let x = put(X + 1, y, `+${rest.length} `, { fg: P.dim, b: 1 });
-  const order = [...rest].sort((a, b) => (win(b).phase === 'ask') - (win(a).phase === 'ask'));
-  for (let i = 0; i < order.length; i++) {
-    const w = win(order[i]), [m, mc] = mark(w), [word, col] = PHASE[w.phase], name = cutTo(w.title, 20), ask = w.phase === 'ask';
-    const need = 2 + width(name) + 1 + width(word) + 2;
-    if (x + need > COLS - 5) { put(COLS - 5, y, `+${order.length - i}`, { fg: P.dim }); break; }
-    const over = hoverAt && hoverAt[1] === y && hoverAt[0] >= x && hoverAt[0] < x + need;
-    fill(x, y, need, 1, over ? P.hover : ask ? P.amberCard : P.card);
-    hit(x, y, need, 1, { rest: w.id });
-    let cx = put(x + 1, y, m + ' ', { fg: mc });
-    cx = put(cx, y, name + ' ', { b: ask });
-    put(cx, y, word, { fg: col(), b: ask });
-    x += need + 1;
-  }
-}
-const tileAt = ([x, y]) => hits.find(h => h.act.tile && x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h);
-function overlay() {
-  if (drag && drag.moved) {
-    const w = win(drag.id), [mx, my] = drag.at, over = mx > RAIL;
-    const full = view === 'grid' && (grid.ids.length >= room() || grid.ids.includes(w.id)), t = full && tileAt(drag.at);
-    if (over && (!full || (t && t.act.tile !== w.id))) {
-      // The place it would take: one tile, or anywhere while there is room.
-      const [x0, y0, x1, y1] = t ? [t.x, t.y, t.x + t.w, t.y + t.h] : [RAIL + 1, 1, COLS, ROWS];
-      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (x < x0 + 2 || x > x1 - 3 || y === y0 || y === y1 - 1) Object.assign(cell(x, y), { ch: ' ', bg: P.accent });
-      const tag = grid.tag && !grid.ids.includes(w.id) ? `, tag it ${grid.name}` : '';
-      const s = view === 'one' ? ' Drop: show it beside this window ' : t ? ` Drop: trade places${tag} ` : ` Drop: add to the grid${tag} `;
-      put(x0 + ((x1 - x0 - width(s)) >> 1), y0, s, { fg: P.white, bg: P.accent, b: 1 });
-    }
-    const label = `  ${cutTo(w.title, 30)}  `, lx = Math.min(mx + 1, COLS - width(label) - 1);
-    put(lx, Math.min(my + 1, ROWS - 1), label, { fg: P.white, bg: P.accent, b: 1 });
-  }
-  if (toast) { const s = `  ${toast}  `; put(COLS - width(s) - 2, ROWS - 2, s, { fg: P.white, bg: P.accent, b: 1 }); }
+  const X = RAIL + 1, WX = COLS - X; fill(X, 0, WX, ROWS, P.desk);
+  if (view === 'one') { put(X + 1, 0, '← ▦ Dev', { fg: P.accent, b: 1 }); put(X + 10, 0, 'Esc', { fg: P.dim }); hit(X, 0, 20, 1, { back: 1 }); return tile(win(focus), X + 1, 1, WX - 2, ROWS - 1); }
+  const n = mine.length, ids = mine.slice(0, 9), rest = mine.slice(9);
+  let x = put(X + 2, 0, '▦ ' + (D.tags.find(t => t.id === D.tag) || {}).name, { b: 1 }); x = put(x, 0, `  ${n} windows${rest.length ? `, ${ids.length} shown` : ''}   `, { fg: P.dim });
+  for (const [k, l] of [['ask', 'needs you'], ['working', 'working'], ['done', 'done']]) { const c = mine.filter(i => phase(win(i)) === k).length; if (c) x = put(x, 0, ` ● ${c} ${l}  `, { fg: k === 'ask' ? P.amber : k === 'done' ? P.green : P.accent, b: 1 }); }
+  put(COLS - 7, 0, 'Close', { fg: P.accent });
+  const c = Math.min(3, Math.ceil(Math.sqrt(ids.length))), r = Math.ceil(ids.length / c), top = 1, H = ROWS - top - (rest.length ? 1 : 0), L = X + 1, wide_ = WX - 2;
+  ids.forEach((id, i) => { const row = i / c | 0, k = row === r - 1 ? ids.length - c * (r - 1) : c, col = i % c, at = (a, whole, gap, of) => Math.floor((whole + gap) * a / of);
+    const x0 = L + at(col, wide_, GX, k), x1 = L + at(col + 1, wide_, GX, k) - GX, y0 = top + at(row, H, GY, r), y1 = top + at(row + 1, H, GY, r) - GY; tile(win(id), x0, y0, x1 - x0, y1 - y0); });
+  if (rest.length) { let x = put(X + 2, ROWS - 1, `+${rest.length}  `, { fg: P.dim, b: 1 }); for (const id of rest) { const w = win(id), [word, col] = state(w), x0 = x; icon(w, x, ROWS - 1, 2, 1); x = put(x + 3, ROWS - 1, cutTo(w.title, 28) + ' ', { b: phase(w) !== 'idle' }); x = put(x, ROWS - 1, word, { fg: col }); hit(x0, ROWS - 1, x - x0, 1, { large: id }); x += 3; } }
 }
 
-// ---- cells to pixels; the box characters are drawn as lines so they join
-const cv = document.getElementById('c'), g = cv.getContext('2d'), ime = document.getElementById('ime');
-const S = 2;
-function size(small) {
-  [COLS, ROWS] = small ? [200, 48] : [270, 62];
-  cv.width = COLS * CW * S; cv.height = ROWS * CH * S; cv.style.width = COLS / 270 * 100 + '%';
-  document.getElementById('small').classList.toggle('on', small); document.getElementById('large').classList.toggle('on', !small);
-}
-size(Q.has('small'));
-const LINES = { '─': 'lr', '│': 'ud', '╭': 'rd', '╮': 'ld', '╰': 'ru', '╯': 'lu', '├': 'udr', '┤': 'udl', '━': 'LR', '┃': 'UD', '┏': 'RD', '┓': 'LD', '┗': 'RU', '┛': 'LU', '┠': 'UDr', '┨': 'UDl' };
+// ---- cells to pixels
+const cv = document.getElementById('c'), g = cv.getContext('2d'), ime = document.getElementById('ime'), S = 2; cv.width = COLS * CW * S; cv.height = ROWS * CH * S;
+const LINES = { '─': 'lr', '│': 'ud', '━': 'LR', '┃': 'UD', '┗': 'RU', '┛': 'LU' };
 function draw() {
-  B = Array.from({ length: COLS * ROWS }, () => ({ ch: ' ', bg: null })); hits = []; caret = null;
-  rail(); content(); overlay();
-  g.setTransform(S, 0, 0, S, 0, 0); g.fillStyle = P.bg; g.fillRect(0, 0, COLS * CW, ROWS * CH);
-  g.textBaseline = 'middle';
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) { const c = cell(x, y); if (c.bg) { g.fillStyle = c.bg; g.fillRect(x * CW, y * CH, CW + .3, CH + .3); } }
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
-    const c = cell(x, y); if (!c.ch || c.ch === ' ') continue;
-    const px = x * CW, py = y * CH, dirs = LINES[c.ch];
-    if (dirs) {
-      const mx = px + CW / 2, my = py + CH / 2; g.strokeStyle = c.fg;
-      const round = '╭╮╰╯'.includes(c.ch);
-      if (round) {
-        g.lineWidth = 1; g.beginPath();
-        const ex = dirs.includes('r') ? px + CW : px, ey = dirs.includes('d') ? py + CH : py;
-        g.moveTo(ex, my); g.quadraticCurveTo(mx, my, mx, ey); g.stroke();
-      } else for (const d of dirs) {
-        g.lineWidth = d < 'a' ? 2 : 1; g.beginPath(); g.moveTo(mx, my);
-        const k = d.toLowerCase(); g.lineTo(k === 'l' ? px : k === 'r' ? px + CW : mx, k === 'u' ? py : k === 'd' ? py + CH : my); g.stroke();
-      }
-      continue;
-    }
-    if (c.ch === '▌') { g.fillStyle = c.fg; g.fillRect(px, py, 3, CH); continue; }
-    g.fillStyle = c.fg; g.font = `${c.b ? '600 ' : ''}${FS}px "SF Mono",Menlo,"PingFang SC",monospace`;
-    const w = wide(c.ch) ? CW * 2 : CW; g.textAlign = 'center'; g.fillText(c.ch, px + w / 2, py + CH / 2 + .5);
-  }
-  if (caret) {
-    if (still || tick % 2 === 0 || document.activeElement !== ime) { g.fillStyle = P.accent; g.fillRect(caret[0] * CW, caret[1] * CH + 1, 2, CH - 2); }
-    const k = cv.clientWidth / (COLS * CW); ime.style.left = caret[0] * CW * k + 'px'; ime.style.top = caret[1] * CH * k + 'px';
-  }
+  B = Array.from({ length: COLS * ROWS }, () => ({ ch: ' ', bg: null })); hits = []; drawn = []; caret = null; content(); rail();
+  g.setTransform(S, 0, 0, S, 0, 0); g.fillStyle = P.bg; g.fillRect(0, 0, COLS * CW, ROWS * CH); g.textBaseline = 'middle'; g.textAlign = 'center';
+  B.forEach((c, i) => { if (c.bg) { g.fillStyle = c.bg; g.fillRect(i % COLS * CW, (i / COLS | 0) * CH, CW + .3, CH + .3); } });
+  B.forEach((c, i) => {
+    if (!c.ch || c.ch === ' ') return; const px = i % COLS * CW, py = (i / COLS | 0) * CH, dirs = LINES[c.ch];
+    if (dirs) { const mx = px + CW / 2, my = py + CH / 2; g.strokeStyle = c.fg; for (const d of dirs) { const k = d.toLowerCase(); g.lineWidth = d < 'a' ? 2 : 1; g.beginPath(); g.moveTo(mx, my); g.lineTo(k === 'l' ? px : k === 'r' ? px + CW : mx, k === 'u' ? py : k === 'd' ? py + CH : my); g.stroke(); } return; }
+    g.fillStyle = c.fg; g.font = `${c.b ? '600 ' : ''}${FS}px "SF Mono",Menlo,"PingFang SC",monospace`; const n = wide(c.ch) ? CW * 2 : CW; g.fillText(c.ch, px + n / 2, py + CH / 2 + .5); if (c.u) g.fillRect(px, py + CH - 2, n, 1);
+  });
+  for (const [img, x, y, w, h] of drawn) if (img.complete && img.naturalWidth) { const s = Math.min(w * CW, h * CH), px = x * CW + (w * CW - s) / 2, py = y * CH + (h * CH - s) / 2; g.save(); g.beginPath(); g.roundRect(px, py, s, s, s * .22); g.clip(); g.drawImage(img, px, py, s, s); g.restore(); }
+  if (caret) { if (still || tick % 2 === 0) { g.fillStyle = P.accent; g.fillRect(caret[0] * CW, caret[1] * CH + 1, 2, CH - 2); } const k = cv.clientWidth / (COLS * CW); ime.style.left = caret[0] * CW * k + 'px'; ime.style.top = caret[1] * CH * k + 'px'; }
 }
-
-// ---- the mouse and the keyboard
 const at = e => { const r = cv.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * COLS), Math.floor((e.clientY - r.top) / r.height * ROWS)]; };
 const find = ([x, y]) => [...hits].reverse().find(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)?.act;
-function choose(id) { focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus(), 0); }
-// Back from a window with no tile: the keyboard goes to one that has.
-function back() { view = 'grid'; if (!shown().includes(focus)) choose(shown()[0]); }
-function say(t) { toast = t; setTimeout(() => { toast = null; draw(); }, 2600); }
-const trade = (a, i, j) => { [a[i], a[j]] = [a[j], a[i]]; };
-function drop(id, p) {
-  const w = win(id), t = tileAt(p)?.act.tile;
-  if (view === 'one') {
-    if (id === focus) return;
-    grid = { name: 'Side by side', ids: [focus, id] }; view = 'grid'; choose(id); return say('A temporary grid: it goes when you close it');
-  }
-  const had = grid.ids.includes(id), full = grid.ids.length >= room();
-  if (!had) {
-    // Last of the grid's windows, on the rail too: the two share one order.
-    W.splice(W.indexOf(w), 1); W.splice(Math.max(...grid.ids.map(i => W.indexOf(win(i)))) + 1, 0, w);
-    grid.ids.push(id);
-    if (grid.tag && !w.tags.includes(grid.tag)) { w.tags.push(grid.tag); say(`Added, and tagged ${grid.name}`); }
-  }
-  if ((had || full) && t && t !== id) { trade(grid.ids, grid.ids.indexOf(id), grid.ids.indexOf(t)); trade(W, W.indexOf(w), W.indexOf(win(t))); }
-  if (shown().includes(id)) choose(id);
-}
-cv.addEventListener('mousedown', e => { const p = at(e), a = find(p); if (a?.rail || a?.rest) drag = { id: a.rail || a.rest, from: p, at: p, moved: false }; e.preventDefault(); });
-addEventListener('mousemove', e => {
-  hoverAt = at(e);
-  if (drag) { drag.at = hoverAt; if (Math.abs(hoverAt[0] - drag.from[0]) + Math.abs(hoverAt[1] - drag.from[1]) > 1) drag.moved = true; }
-  cv.style.cursor = drag?.moved ? 'grabbing' : find(hoverAt) ? 'pointer' : 'default'; draw();
-});
-addEventListener('mouseup', e => {
-  const p = at(e), a = find(p), d = drag; drag = null;
-  if (d?.moved) { if (p[0] > RAIL) { draw(); drop(d.id, p); } return draw(); }
-  if (e.target !== cv || !a) return;
-  if (a.chip) chip = a.chip;
-  else if (a.open) { chip = a.open; grid = { name: TAGS[a.open][0], tag: a.open, ids: W.filter(w => w.tags.includes(a.open)).map(w => w.id) }; view = 'grid'; choose(grid.ids[0]); }
-  else if (a.rail) { if (view !== 'grid' || !shown().includes(a.rail)) view = 'one'; choose(a.rail); }
-  else if (a.rest) { view = 'one'; choose(a.rest); }
-  else if (a.back) back();
-  else if (a.answer) { const w = win(a.answer); w.rows.push(F('1 step', true)); w.ask = null; w.phase = 'working'; w.secs = 0; choose(w.id); }
-  else if (a.tile) choose(a.tile);
-  draw();
-});
-cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile && view === 'grid') { view = 'one'; choose(a.tile); draw(); } });
-cv.addEventListener('wheel', e => { const a = find(at(e)), id = a?.tile || a?.answer; if (id) { win(id).scroll += e.deltaY < 0 ? 1 : -1; draw(); } e.preventDefault(); }, { passive: false });
-ime.addEventListener('input', () => { const w = win(focus); if (w.phase === 'ask' || w.phase === 'term') ime.value = ''; else w.draft = ime.value; draw(); });
-addEventListener('keydown', e => {
-  if (e.isComposing) return;
-  if (e.key === 'Escape' && view === 'one') { back(); draw(); }
-  if (e.key === 'Enter' && !e.shiftKey && document.activeElement === ime) {
-    e.preventDefault(); const w = win(focus); if (!w.draft.trim()) return;
-    const d = new Date(); w.rows.push(U(w.draft.trim(), String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')), F('Thought', true));
-    w.draft = ime.value = ''; w.phase = 'working'; w.secs = 0; w.scroll = 0; draw();
-  }
-});
-
-// ---- something happens now and then, so it reads as watching
-const STEPS = ['Read  src/main.rs', 'Bash  cargo test', 'Edit  src/rail.rs', 'Grep  fn draw_', 'Bash  git diff --stat'];
-if (!still) setInterval(() => {
-  tick++;
-  if (tick % 2 === 0) for (const w of W) {
-    if (w.phase === 'working') {
-      w.secs++;
-      const last = w.rows[w.rows.length - 1];
-      if (last.live && w.secs % 5 === w.id % 5) { const n = (parseInt(last.f) || 1) + 1; last.f = `${n} steps  ${STEPS[(n + w.id) % STEPS.length]}`; }
-    }
-    if (w.phase === 'term' && tick % 14 === 0) w.term.push(new Date().toTimeString().slice(0, 8) + ' [200] / ' + (20 + tick % 17) + 'ms');
-  }
-  draw();
-}, 500);
-
-const bar = document.getElementById('counts');
-for (const n of [2, 3, 4, 5, 7, 9, 12]) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => { count = n; reset(n); mark_(); draw(); }; bar.append(b, ' '); }
-const mark_ = () => [...bar.children].forEach(b => b.classList.toggle('on', +b.textContent === count));
-for (const id of ['large', 'small']) document.getElementById(id).onclick = () => { size(id === 'small'); if (view === 'grid' && !shown().includes(focus)) choose(shown()[0]); draw(); };
-document.getElementById('theme').onclick = () => { dark = !dark; document.body.classList.toggle('dark', dark); paint(); draw(); };
-document.getElementById('reset').onclick = () => { reset(count); draw(); };
-document.body.classList.toggle('dark', dark); mark_();
-if (Q.has('drag')) drag = { id: 12, from: [60, ROWS - 1], at: [230, 30], moved: true };
-draw();
-document.fonts?.ready.then(draw);
+const choose = id => { focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus(), 0); };
+cv.addEventListener('mousedown', e => { const a = find(at(e)); e.preventDefault(); if (!a) return; if (a.back) view = 'grid'; else if (a.answer) asked = false; else if (a.large) { view = 'one'; choose(a.large); } else choose(a.tile); marks(); draw(); });
+cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile) { view = 'one'; choose(a.tile); draw(); } });
+cv.addEventListener('wheel', e => { const a = find(at(e)); if (a?.tile) { const w = win(a.tile), up = e.deltaY < 0, start = opt.body === 'last' && view === 'grid' && phase(w) !== 'working'; w.scroll = Math.max(0, w.scroll + (up !== start ? 1 : -1)); draw(); } e.preventDefault(); }, { passive: false });
+addEventListener('keydown', e => { if (e.key === 'Escape' && view === 'one') { view = 'grid'; if (!mine.slice(0, 9).includes(focus)) choose(mine[0]); draw(); } });
+ime.addEventListener('input', () => { win(focus).draft = ime.value; draw(); });
+function marks() { for (const k of ['look', 'body']) document.querySelectorAll(`[data-set=${k}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === opt[k])); document.getElementById('ask').classList.toggle('on', asked); document.body.classList.toggle('dark', dark); }
+document.querySelectorAll('[data-set]').forEach(s => s.addEventListener('click', e => { if (e.target.dataset.v) { opt[s.dataset.set] = e.target.dataset.v; for (const w of W) w.scroll = 0; view = 'grid'; marks(); draw(); } }));
+document.getElementById('ask').onclick = () => { asked = !asked; marks(); draw(); };
+document.getElementById('theme').onclick = () => { dark = !dark; paint(); marks(); draw(); };
+if (!still) setInterval(() => { tick++; draw(); }, 500);
+marks(); draw(); document.fonts?.ready.then(draw);
 </script>
 </body>
 </html>
