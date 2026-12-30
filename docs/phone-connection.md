@@ -37,6 +37,30 @@ What was slow is not SSH itself but how many channels are opened on it and
 how many round trips each thing costs. That is what the rest of this file is
 about.
 
+## Also decided against: a relay of our own, and a UDP transport for now
+
+Looked into on 2026-12-30, after a video blaming SSH for 3 s of lag per
+key. From documentation and from reading our code; nothing was measured.
+
+- **No relay of our own (the owner's decision).** iroh (QUIC, hole
+  punching, a relay as the fallback) would let a phone reach a computer
+  without Tailscale, but that is what Tailscale already does, and serving
+  people everywhere would take relays everywhere, which this project cannot
+  run. Someone who cannot reach their computer uses Tailscale, which the app
+  has built in.
+- **QUIC does not make a key show sooner.** The key still takes a round
+  trip, and QUIC doubles its wait on repeated timeouts as TCP does (RFC
+  9002, 6.2.1). SSH3's own README says keystroke latency is unchanged. What
+  hides the round trip is drawing the text locally, which the chat pages do.
+- **SSH3 is not a version of SSH.** It is a research project whose two
+  individual IETF drafts expired without being adopted; its last commit is
+  from 2024-09, and the IETF's SSH group has new transports out of scope.
+- **What QUIC would give** is streams that do not wait for each other's lost
+  packets. Worth trying for the daemon's protocol only if the phone's log
+  shows chat stalling for seconds while the round trip stays short.
+- **Mosh** cannot use the built-in Tailscale: `tsnet-bridge/main.go` forwards
+  TCP only (read in the code, not tried).
+
 ## What the phone does now
 
 ### What a host connection holds
@@ -363,7 +387,8 @@ own. Files moved to the second connection over SFTP at the same time
 
 Later, each its own decision: the TUI reading through the daemon; the
 same messages over a WebSocket; notifications pushed while the phone app
-is closed; a relay for people without Tailscale.
+is closed. Not a relay for people without Tailscale (decided 2026-12-30,
+above).
 
 Step 1 removes most of the slowness: no channel handshake to open a page,
 the project list in 0–1 round trips, and no way to reach the 10-channel
@@ -608,8 +633,8 @@ the thing that owns the terminals runs on its own:
 their own tunnel and relay instead of SSH:
     both add one so the phone works without the person setting anything up
     here SSH plus the app's built-in Tailscale already covers that for the
-    owner; a relay is a separate question, only for people without
-    Tailscale (see the WebSocket section above)
+    owner; a relay for people without Tailscale was decided against on
+    2026-12-30 (see above)
 notifications while the phone app is closed:
     Orca runs a push gateway, Rex has none → a separate question here too
 ```
