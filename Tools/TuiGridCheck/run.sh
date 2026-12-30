@@ -190,6 +190,17 @@ click_on "win-s4"; until_ '[ "$(current)" = "$(window_of s4)" ]'
 check "a click on a tile makes its window tmux's current one" '[ "$(current)" = "$(window_of s4)" ]'
 sleep 0.6
 check "and moves nothing on it, nor on the one that had it" '[ "$(echo "$WORDS" | wc -l)" -ge 20 ] && [ "$(words)" = "$WORDS" ]'
+# Its sides are block characters in the card's first and last columns, and its
+# bottom runs from the one to the other.
+check "its edge is as wide as its heading, all the way down" 'screen | python3 -I -c "
+import sys, unicodedata
+rows = [\"\".join(c * (2 if unicodedata.east_asian_width(c) in \"WF\" else 1) for c in l.rstrip(\"\n\")) for l in sys.stdin]
+name = [y for y, l in enumerate(rows) if \"win-s4\" in l[35:]][0]
+sides = [(y, l.index(\"▎\"), l.index(\"▊\")) for y, l in enumerate(rows) if \"▎\" in l and \"▊\" in l]
+last, left, right = sides[-1]
+under = rows[last + 1]
+sys.exit(not (rows[name].index(\"win-s4\", 35) == left + 6 and [y for y, *_ in sides] == list(range(name + 2, last + 1)) and {s[1:] for s in sides} == {(left, right)}
+    and under[left:right + 1] == \"▔\" * (right + 1 - left) and under.count(\"▔\") == right + 1 - left))"'
 driver send-keys -t drv -l "hello four"; sleep 0.5
 check "what is typed is in that tile's draft alone" '[ "$(screen | grep -o "› hello four" | wc -l | tr -d " ")" = 1 ]'
 driver send-keys -t drv Enter; until_ '[ -s "$RUN/keys/keys-s4" ]'; sleep 0.5

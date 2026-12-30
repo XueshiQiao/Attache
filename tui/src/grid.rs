@@ -106,7 +106,7 @@ pub fn arrange(n: usize, content: Rect) -> Vec<Rect> {
     let across = (content.width / (LEAST_W + GAP_W)).clamp(1, MOST) as usize;
     // Without the heading and the row of names, whether or not it is needed,
     // so that one window more never costs a row of tiles.
-    let down = ((content.height.saturating_sub(2) + GAP_H) / (LEAST_H + GAP_H)).clamp(1, MOST) as usize;
+    let down = (content.height.saturating_sub(2) / (LEAST_H + GAP_H)).clamp(1, MOST) as usize;
     let shown = n.min(across * down);
     if shown == 0 || content.height < 4 {
         return Vec::new();
@@ -114,9 +114,9 @@ pub fn arrange(n: usize, content: Rect) -> Vec<Rect> {
     let square = (1..).find(|c| c * c >= shown).unwrap_or(1);
     let columns = square.max(shown.div_ceil(down)).min(across);
     let rows = shown.div_ceil(columns);
-    // Each tile with the gap after it, so the gaps are even; the last one's
-    // falls outside.
-    let (width, height) = (content.width as usize, (content.height - 1 - u16::from(n > shown) + GAP_H) as usize);
+    // Each tile with the gap after it, so the gaps are even. The bottom row
+    // has one too: the edge of the tile with the keyboard is drawn in it.
+    let (width, height) = (content.width as usize, (content.height - 1 - u16::from(n > shown)) as usize);
     let cut = |whole: usize, i: usize, of: usize| (whole * i / of) as u16;
     (0..shown)
         .map(|i| {
@@ -567,19 +567,6 @@ impl App {
             }
         }
         let text = Rect { x: r.x + 2, y: r.y + HEAD + 1, width: r.width.saturating_sub(4), height: r.height.saturating_sub(HEAD + 1) };
-        // The edge of the tile with the keyboard, in columns and a row that
-        // every tile keeps clear.
-        if on {
-            let edge = Style::new().fg(paint.accent());
-            for y in r.y + HEAD..r.bottom() - 1 {
-                for x in [r.x, r.right() - 1] {
-                    let mut x = x;
-                    put(buf, &mut x, y, r.right(), "┃", edge);
-                }
-            }
-            let mut x = r.x;
-            put(buf, &mut x, r.bottom() - 1, r.right(), &format!("┗{}┛", "━".repeat(r.width.saturating_sub(2) as usize)), edge);
-        }
         let mut cursor = None;
         if spot.page && self.h.chat.pages.contains_key(&spot.pane) {
             cursor = self.draw_tile_page(buf, text, &spot.pane, on);
@@ -638,6 +625,25 @@ impl App {
         }
         let mut x = r.x + 6;
         put(buf, &mut x, r.y + 1, r.right() - 1, &truncate_end(&place, r.width.saturating_sub(8) as usize), quiet);
+        // The edge of the tile with the keyboard, flush with its heading:
+        // blocks against the outside of the card, since a box-drawing line
+        // runs down the middle of its cell and stood half a column inside
+        // the heading above it (the owner's screenshot, 2026-12-30). The
+        // right one is a left block reversed, there being no right quarter
+        // in the common set. What lies across the card, as the draft does,
+        // reaches the edge; the bottom is in the gap, under the card.
+        if on {
+            let edge = Style::new().fg(ground);
+            for y in r.y + HEAD..r.bottom() {
+                for (x, beside, block, style) in [(r.x, r.x + 1, "▎", edge), (r.right() - 1, r.right() - 2, "▊", edge.add_modifier(Modifier::REVERSED))] {
+                    let under = buf.cell((beside, y)).map_or(Color::Reset, |c| c.bg);
+                    let mut x = x;
+                    put(buf, &mut x, y, r.right(), block, style.bg(under));
+                }
+            }
+            let mut x = r.x;
+            put(buf, &mut x, r.bottom(), r.right(), &"▔".repeat(r.width as usize), edge.bg(paint.desk()));
+        }
         cursor
     }
 
@@ -750,18 +756,19 @@ mod tests {
                 assert_eq!(rects.len(), n.min(most), "{n} in {content:?}");
                 let names = u16::from(n > most);
                 for (i, a) in rects.iter().enumerate() {
-                    assert!(a.y > content.y && a.x > content.x && a.right() < content.right() && a.bottom() <= content.bottom() - names);
+                    assert!(a.y > content.y && a.x > content.x && a.right() < content.right() && a.bottom() < content.bottom() - names);
                     // One column and one row more all round, and still apart.
                     let near = Rect { x: a.x - 1, y: a.y, width: a.width + 2, height: a.height + 1 };
                     assert!(rects[i + 1..].iter().all(|b| near.intersection(*b).is_empty()));
                 }
-                // Every row runs from edge to edge, and the last to the bottom.
+                // Every row runs from edge to edge, and the last to the row
+                // kept under it.
                 for y in rects.iter().map(|r| r.y).collect::<HashSet<_>>() {
                     let row: Vec<_> = rects.iter().filter(|r| r.y == y).collect();
                     assert_eq!(row[0].x, content.x + 1);
                     assert_eq!(row[row.len() - 1].right(), content.right() - 1);
                 }
-                assert_eq!(rects[rects.len() - 1].bottom(), content.bottom() - names);
+                assert_eq!(rects[rects.len() - 1].bottom(), content.bottom() - names - 1);
             }
         }
     }

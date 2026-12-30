@@ -34,7 +34,7 @@ const DRAFT: usize = 4;
 
 impl App {
     /// `area` is the tile's text: under its heading, inside its margins,
-    /// down to the row of its bottom edge. `on` is whether it has the
+    /// down to its last row. `on` is whether it has the
     /// keyboard. Returns where the cursor goes when it has.
     pub fn draw_tile_page(&mut self, buf: &mut Buffer, area: Rect, pane: &str, on: bool) -> Option<Position> {
         let paint = self.paint();
@@ -121,8 +121,10 @@ impl App {
                 lines.truncate(QUESTION);
                 if let Some(last) = lines.last_mut() {
                     // Said to go on, whether or not this row was full.
-                    last.runs.push(Run::decor("……", style));
-                    last.runs = cut(std::mem::take(&mut last.runs), width);
+                    last.runs = cut(std::mem::take(&mut last.runs), width - 1);
+                    if last.runs.last().is_none_or(|r| !r.text.ends_with('…')) {
+                        last.runs.push(Run::decor("…", style));
+                    }
                 }
             }
             if let (Some(note), Some(last)) = (note, lines.last_mut()) {
@@ -283,7 +285,7 @@ impl App {
                 cursor = Some(Position { x: x + 2 + col as u16, y: top + (row - first) as u16 }).filter(|p| p.x <= right);
             }
 
-            // The model, how full the context is and the cost, on the edge.
+            // The model, how full the context is and the cost, under it.
             let mut facts: Vec<Run> = Vec::new();
             let (model, effort) = page.model_now();
             if let Some(m) = &model {
@@ -296,10 +298,7 @@ impl App {
                 }
             }
             if !facts.is_empty() {
-                let mut line = vec![Run::decor(" ", dim)];
-                line.extend(cut(facts, width.saturating_sub(2)));
-                line.push(Run::decor(" ", dim));
-                draw_line(buf, x, status_y, right, &Line::of(line), &mut hits);
+                draw_line(buf, x, status_y, right, &Line::of(cut(facts, width)), &mut hits);
             }
         } else if !page.composer.text.trim().is_empty() {
             // Not sent, and not forgotten: where it will be typed on.
