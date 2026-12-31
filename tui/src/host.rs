@@ -39,6 +39,9 @@ pub enum Request {
     FolderCreate { session: String },
     /// `split`: a new pane running the same agent.
     Split,
+    /// `fork`: a copy of a conversation of `window`'s; `session` when it
+    /// opens as a window there.
+    Fork { window: String, session: Option<String> },
     /// A new tag; when made from a window's menu, it goes on that window too.
     TagSave { put_on: Option<String> },
     TagRemove,

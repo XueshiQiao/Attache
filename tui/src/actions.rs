@@ -7,7 +7,8 @@ use ratatui::style::Color;
 use crate::host::{self, Request};
 use crate::overlay::{Choice, Dialog, Field, MenuItem};
 use crate::settings::Scope;
-use crate::{Action, App, MenuFor, Overlay, Purpose, tmux};
+use crate::chat::rows::ForkCut;
+use crate::{Action, App, ForkPlace, MenuFor, Overlay, Purpose, tmux};
 use ratatui::layout::Position;
 
 /// Add Tool…'s choice of what a tool follows, as the dialog words it.
@@ -16,6 +17,21 @@ const TOOL_SCOPES: [(Scope, &str); 3] = [
     (Scope::Host, "the window's host"),
     (Scope::Local, "nothing: always this machine"),
 ];
+
+/// Said while attache-host writes the copy.
+const FORKING: &str = "Copying the conversation…";
+
+/// Why attache-host made no copy, in words.
+fn fork_refusal(why: &str) -> String {
+    match why {
+        "nothing_said" => "Nothing to fork yet: no turn of this conversation is finished".into(),
+        "unfinished" => "This turn is not finished; fork from it when it is".into(),
+        "no_such_message" | "not_a_prompt" => "That message is not in the conversation any more".into(),
+        "no_agent" => "No agent runs in this pane any more".into(),
+        "not_supported" => "Only Claude's conversations can be forked".into(),
+        other => format!("Not forked: {other}"),
+    }
+}
 
 /// For the one place real text goes to tmux — a name. Control characters
 /// are dropped (a newline would split the command line); a single quote
@@ -40,13 +56,22 @@ impl App {
             }
             MenuFor::Rail => self.rail_menu(),
             MenuFor::Tools => self.tools_menu(),
-            MenuFor::Chat { session, window, pane, selected, message } => {
+            MenuFor::Chat { session, window, pane, selected, message, fork } => {
                 let mut items = Vec::new();
                 if *selected {
                     items.push(MenuItem::action("Copy", Action::CopySelection { pane: pane.clone() }));
                 }
                 if let Some(text) = message {
                     items.push(MenuItem::action("Copy Message", Action::CopyText { text: text.clone() }));
+                }
+                match fork {
+                    Some(Ok(cut)) => items.push(self.fork_item("Fork From Here", pane, cut)),
+                    Some(Err(why)) => {
+                        let mut item = MenuItem::disabled("Fork From Here").with_glyph("⑂");
+                        item.hint = Some(why.to_string());
+                        items.push(item);
+                    }
+                    None => {}
                 }
                 if !items.is_empty() {
                     items.push(MenuItem::separator());
@@ -191,6 +216,11 @@ impl App {
             sub.extend(second);
         }
         let mut items = vec![MenuItem::submenu("Split", sub).with_glyph("⊞")];
+        // Only Claude's, so far. One that has said nothing has nothing to
+        // copy, which attache-host answers.
+        if agent.is_some_and(|a| a.kind == "claude") {
+            items.push(self.fork_item("Fork", &pane, &ForkCut::AllTurns));
+        }
         if self.pane_count(window) > 1 {
             let mut zoom = MenuItem::action(
                 if self.window_zoomed(window) { "Restore Panes" } else { "Zoom Pane" },
@@ -203,6 +233,18 @@ impl App {
             items.push(close);
         }
         items
+    }
+
+    /// Fork ▸ and Fork From Here ▸: the same three places.
+    fn fork_item(&self, label: &str, pane: &str, cut: &ForkCut) -> MenuItem {
+        let places = [("New Window", ForkPlace::Window), ("Right", ForkPlace::Right), ("Down", ForkPlace::Down)];
+        let place_rows = places.map(|(place_name, place)| MenuItem::action(place_name, Action::Fork { pane: pane.to_string(), cut: cut.clone(), place }));
+        let mut item = MenuItem::submenu(label, place_rows.into()).with_glyph("⑂");
+        if self.h.cli.is_none() {
+            item = MenuItem::disabled(label).with_glyph("⑂");
+            item.hint = Some("needs attache-host".into());
+        }
+        item
     }
 
     pub fn pane_count(&self, window: &str) -> usize {
@@ -509,6 +551,26 @@ impl App {
                     }
                     self.cli_run(args, Request::Split);
                 }
+            }
+            Action::Fork { pane, cut, place } => {
+                let Some(source) = self.h.chat.agents.iter().find(|a| a.pane == pane).and_then(|a| self.window(&a.window)) else { return };
+                let (window, session) = (source.id.clone(), source.session.clone());
+                let mut args = vec!["fork", pane.as_str()];
+                match &cut {
+                    ForkCut::AllTurns => {}
+                    ForkCut::Before(key) | ForkCut::Through(key) if !host::is_safe_id(key) => return,
+                    ForkCut::Before(key) => args.extend(["--before", key]),
+                    ForkCut::Through(key) => args.extend(["--through", key]),
+                }
+                match place {
+                    ForkPlace::Window => args.extend(["--window", &session]),
+                    ForkPlace::Right => args.push("--right"),
+                    ForkPlace::Down => args.push("--down"),
+                }
+                let session = (place == ForkPlace::Window).then(|| session.clone());
+                self.cli_run(args, Request::Fork { window, session });
+                // A long conversation takes seconds to copy.
+                self.status = Some((FORKING.into(), false));
             }
             Action::Zoom { pane } => {
                 if tmux::is_id(&pane, '%') {
@@ -973,6 +1035,34 @@ impl App {
         self.h.refresh_wanted = true;
     }
 
+    /// A copy is open: the message it was made from in its draft, when it
+    /// was one, and a window of its own just under its original's and in
+    /// front. A pane is in front by itself, tmux having made it.
+    fn show_fork(&mut self, source_window: &str, session: Option<&str>, lines: &[String]) {
+        if self.status.as_ref().is_some_and(|(text, _)| text == FORKING) {
+            self.status = None;
+        }
+        let Some(made) = host::find(lines, "forked") else { return };
+        let word = |key: &str| made.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        if let (Some(pane), Some(draft)) = (word("pane").filter(|p| tmux::is_id(p, '%')), word("draft")) {
+            let draft = crate::chat::text::reveal(&draft, &self.h.chat.values);
+            self.give_draft(&pane, draft);
+        }
+        if let (Some(session), Some(window)) = (session, word("window").filter(|w| tmux::is_id(w, '@'))) {
+            // tmux may not have told of the window yet, so it is put in the
+            // order by name and not with `reorder`.
+            let mut ids: Vec<String> = self.ordered_windows().iter().map(|w| w.id.clone()).filter(|id| *id != window).collect();
+            let place = ids.iter().position(|id| id == source_window).map_or(ids.len(), |at| at + 1);
+            ids.insert(place, window.clone());
+            let mut args = vec!["restore", "order"];
+            args.extend(ids.iter().map(String::as_str));
+            self.cli_run(args, Request::RestoreOrder);
+            self.h.order = ids;
+            self.select(session, Some(&window));
+        }
+        self.h.refresh_wanted = true;
+    }
+
     /// Made, the dialog goes and the window is in front; refused, the
     /// dialog says why, as it was filled in. Someone who left it meanwhile
     /// is told in the status line.
@@ -1133,6 +1223,10 @@ impl App {
                 }
                 self.h.refresh_wanted = true;
             }
+            Request::Fork { window, session } => match host::refusal(&lines, "forked") {
+                Some(why) => fail(self, fork_refusal(&why)),
+                None => self.show_fork(&window, session.as_deref(), &lines),
+            },
             Request::ProjectOpen { session } => match host::refusal(&lines, "opened") {
                 Some(why) => fail(self, why),
                 None => self.show_made(&session, &lines, "opened"),

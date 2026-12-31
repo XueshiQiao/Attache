@@ -42,28 +42,35 @@ pub fn run(args: &[String]) -> i32 {
             shell_words(&fresh_command(a.kind, &argv))
         })
     };
-    let dir = tmux_literal(&dir);
+    match open_beside(pane, down, &dir, command.as_deref()) {
+        Ok((window, new_pane)) => {
+            println!("{}", json!({ "split": true, "window": window, "pane": new_pane, "command": command }));
+            0
+        }
+        Err(why) => fail("split", &why),
+    }
+}
+
+/// A new pane beside `pane` (below it with `down`) in the folder `dir`,
+/// running `command`, else the shell: its window's id and its own.
+pub(crate) fn open_beside(pane: &str, down: bool, dir: &str, command: Option<&str>) -> Result<(String, String), String> {
     let mut tmux_args: Vec<String> = ["split-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", pane]
         .iter()
         .map(|s| s.to_string())
         .collect();
     tmux_args.push(if down { "-v" } else { "-h" }.into());
-    tmux_args.extend(["-c".into(), dir]);
-    if let Some(cmd) = &command {
+    tmux_args.extend(["-c".into(), tmux_literal(dir)]);
+    if let Some(cmd) = command {
         tmux_args.push("--".into());
         tmux_args.extend(in_shell(cmd));
     }
-    let out = match tmux::command().args(&tmux_args).stderr(Stdio::piped()).output() {
-        Ok(out) => out,
-        Err(e) => return fail("split", &format!("cannot run tmux: {e}")),
-    };
+    let out = tmux::command().args(&tmux_args).stderr(Stdio::piped()).output().map_err(|e| format!("cannot run tmux: {e}"))?;
     if !out.status.success() {
-        return fail("split", String::from_utf8_lossy(&out.stderr).trim());
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     let made = String::from_utf8_lossy(&out.stdout);
-    let mut ids = made.trim().split('\t');
-    println!("{}", json!({ "split": true, "window": ids.next(), "pane": ids.next(), "command": command }));
-    0
+    let (window, new_pane) = made.trim().split_once('\t').ok_or("tmux did not say which pane it made")?;
+    Ok((window.to_owned(), new_pane.to_owned()))
 }
 
 /// The words that start `command` in a new pane, as `project open` starts

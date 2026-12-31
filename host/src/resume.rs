@@ -46,9 +46,9 @@ const TAIL_BYTES: [u64; 2] = [64 * 1024, 1024 * 1024];
 const LOADING_TIME: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq)]
-struct SavedConversation {
+pub(crate) struct SavedConversation {
     conversation_id: String,
-    title_text: String,
+    pub(crate) title_text: String,
     /// When it last moved, epoch seconds.
     moved_at: u64,
     branch_name: Option<String>,
@@ -122,7 +122,7 @@ fn epoch_seconds(system_time: SystemTime) -> u64 {
     system_time.duration_since(UNIX_EPOCH).map_or(0, |since_epoch| since_epoch.as_secs())
 }
 
-fn claude_saved(project_folder: &Path) -> Vec<SavedConversation> {
+pub(crate) fn claude_saved(project_folder: &Path) -> Vec<SavedConversation> {
     let mut transcript_files: Vec<(u64, PathBuf)> = fs::read_dir(project_folder)
         .into_iter()
         .flatten()
@@ -137,6 +137,11 @@ fn claude_saved(project_folder: &Path) -> Vec<SavedConversation> {
         transcript_files.iter().filter_map(|(modified_at, file_path)| claude_one(file_path, *modified_at)).collect();
     saved_list.sort_by_key(|saved_one| std::cmp::Reverse(saved_one.moved_at));
     saved_list
+}
+
+/// What a list calls the conversation in this transcript.
+pub(crate) fn claude_title(file_path: &Path) -> Option<String> {
+    claude_one(file_path, 0).map(|saved_one| saved_one.title_text)
 }
 
 /// What the end of a transcript says about it.

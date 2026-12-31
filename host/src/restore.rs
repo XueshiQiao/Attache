@@ -271,6 +271,15 @@ pub fn set_window_tags(window: &str, ids: &[String]) -> Result<usize, String> {
     })?
 }
 
+/// Puts the tags of one window on another, just made.
+pub fn copy_window_tags(from_window: &str, to_window: &str) -> Result<usize, String> {
+    let tag_list = with_cards(|doc, panes| panes.first().and_then(|p| window_tags_of(doc, &p.server, from_window)))?;
+    match tag_list.filter(|ids| !ids.is_empty()) {
+        Some(ids) => set_window_tags(to_window, &ids),
+        None => Ok(0),
+    }
+}
+
 /// The name a person gave `pane`, from its card.
 pub fn name_of(pane: &str) -> Option<String> {
     let panes = RealHost.panes();
@@ -1103,9 +1112,11 @@ pub fn resume_command(kind: &str, conversation: &str, command_line: &str) -> Opt
             continue;
         }
         match w {
-            "--resume" | "-r" => skip = true,
-            "--continue" | "-c" => {}
-            _ if w.starts_with("--resume=") || w.starts_with("--conversation=") => {}
+            "--resume" | "-r" | "--session-id" => skip = true,
+            // With --fork-session the resume below would be a copy again, and
+            // not the conversation this pane was on.
+            "--continue" | "-c" | "--fork-session" => {}
+            _ if ["--resume=", "--conversation=", "--session-id="].iter().any(|flag| w.starts_with(flag)) => {}
             _ if plain(w) => words.push(w),
             // A word that would need quoting: the saved line is not used.
             _ => {
@@ -1682,6 +1693,9 @@ mod tests {
                    "claude --dangerously-skip-permissions --resume abc-1");
         assert_eq!(resume_command("claude", "abc-1", "/opt/bin/claude --resume old --plugin-dir /x/y").unwrap(),
                    "/opt/bin/claude --plugin-dir /x/y --resume abc-1");
+        // Started by hand as a copy: gone back to, not copied again.
+        assert_eq!(resume_command("claude", "abc-1", "claude --resume old --fork-session --session-id abc-1 --verbose").unwrap(),
+                   "claude --verbose --resume abc-1");
         assert_eq!(resume_command("agy", "c2", "agy --dangerously-skip-permissions --conversation=old").unwrap(),
                    "agy --dangerously-skip-permissions --conversation=c2");
         // A word that would need quoting: back to the bare program.

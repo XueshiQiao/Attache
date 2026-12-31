@@ -34,6 +34,8 @@ pub struct ClaudeTranscript {
     steps: HashMap<String, usize>,
     said: Said,
     continued_in: Option<String>,
+    /// The conversation the messages being read were copied from.
+    forked_from: Option<String>,
     /// The time on the record being read.
     at: Option<u64>,
     at_ms: Option<u64>,
@@ -92,6 +94,21 @@ impl ClaudeTranscript {
         let Ok(Value::Object(root)) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        // A copy (`fork`, or Claude's own /branch) says on each message where
+        // it is from; the first record that does not is where it goes on by
+        // itself. Both write one right after the last message copied.
+        match root.get("forkedFrom").and_then(|from| from.get("sessionId")).and_then(Value::as_str) {
+            Some(other_id) => self.forked_from = Some(other_id.to_owned()),
+            None => {
+                if let Some(other_id) = self.forked_from.take() {
+                    self.items.push(Item::Note {
+                        key: format!("fork-{other_id}"),
+                        text: "Forked from another conversation".into(),
+                        conversation: Some(other_id),
+                    });
+                }
+            }
+        }
         // A subagent's conversation belongs to whatever spawned it.
         if bool_of(&root, "isSidechain") {
             return;
@@ -310,6 +327,7 @@ impl ClaudeTranscript {
             self.items.push(Item::Note {
                 key: uuid.into(),
                 text: "Earlier conversation was compacted".into(),
+                conversation: None,
             });
             return;
         }
@@ -389,6 +407,7 @@ impl ClaudeTranscript {
             self.items.push(Item::Note {
                 key: uuid.into(),
                 text: "Interrupted".into(),
+                conversation: None,
             });
         } else {
             self.person(uuid, body, false);
@@ -1087,9 +1106,27 @@ mod tests {
             items,
             vec![Item::Note {
                 key: "x".into(),
-                text: "Interrupted".into()
+                text: "Interrupted".into(),
+                conversation: None,
             }]
         );
+    }
+
+    #[test]
+    fn a_copy_says_where_it_left_its_original() {
+        let copied = |uuid: &str, kind: &str| {
+            format!(r#"{{"type":"{kind}","uuid":"{uuid}","message":{{"content":[{{"type":"text","text":"{uuid}"}}]}},"forkedFrom":{{"sessionId":"s1","messageUuid":"{uuid}"}}}}"#)
+        };
+        let title = r#"{"type":"custom-title","customTitle":"x","sessionId":"s2"}"#;
+        let own = r#"{"type":"user","uuid":"own","message":{"content":"on my own"}}"#;
+        let items = parse(&[&copied("q", "user"), &copied("a", "assistant"), title, own]);
+        let note = Item::Note { key: "fork-s1".into(), text: "Forked from another conversation".into(), conversation: Some("s1".into()) };
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[2], note);
+        assert_eq!(note.to_json()["conversation"], "s1");
+        assert!(matches!(&items[3], Item::User { key, .. } if key == "own"));
+        // Until it goes on by itself there is nothing to say.
+        assert_eq!(parse(&[&copied("q", "user"), &copied("a", "assistant")]).len(), 2);
     }
 
     #[test]

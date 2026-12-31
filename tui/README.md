@@ -69,7 +69,7 @@ always two lines, the picture's height.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Split ▸ (right or down, a new agent like the pane's or a shell), Zoom Pane / Restore Panes and Close Pane… (asks first) once the window has several panes, Open in Finder, Copy Path, Save as Project…, New Window, New Folder…, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Split ▸ (right or down, a new agent like the pane's or a shell), Fork ▸ (with Claude in it: a copy of its conversation in a new window, to the right or below), Zoom Pane / Restore Panes and Close Pane… (asks first) once the window has several panes, Open in Finder, Copy Path, Save as Project…, New Window, New Folder…, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
 | a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, New Folder…, Open Project ▸, New Project…, New Session… |
 | an agent's line inside a window | (a window split into panes with an agent in more than one) click makes that pane tmux's active one, and the chat page shows its conversation; double-click renames that agent; right-click: the window's menu, its Rename for that agent |
 | anywhere else on the rail | right-click: New Window, New Folder…, New Session…, Open Project ▸, New Project…, Show Hidden Windows, Tools ▸, Add Host…, Keyboard Commands… |
@@ -78,6 +78,16 @@ always two lines, the picture's height.
 | " Git ", " PRs ", " Issues " … at the top | opens that tool, or closes it when it is the one up; when they do not all fit, the last button is " ⋯ ", the Tools menu |
 | " ⋯ " in the tool's header | the Tools menu: every tool, grouped by what it follows, and Add Tool… |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
+
+**Fork** copies a conversation and leaves the original as it is. On the
+window's menu it copies every finished turn. On a message in the chat page,
+right-click has **Fork From Here**: on something you said, the copy has the
+turns before it and your words wait in its draft, to be changed and sent; on
+anything the agent said or did, the copy has that whole turn too. The copy is
+named `⑂` and the original's name, and says at the place it leaves the
+original what it was forked from; a click there goes back. Files are not
+copied: both work in the same folder. Claude only, so far
+([docs/fork-conversation.md](../docs/fork-conversation.md)).
 
 **New Folder…** makes a folder and opens a window in it with an agent
 already started: its name, the folder to make it in, and what to start.

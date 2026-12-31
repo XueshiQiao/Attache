@@ -162,6 +162,9 @@ pub enum Action {
     /// new conversation (`attache-host split`), or with `shell` the shell
     /// in its folder (docs/split-panes.md).
     Split { pane: String, down: bool, shell: bool },
+    /// A copy of the conversation in `pane`, opened as a window or a pane
+    /// (`attache-host fork`, docs/fork-conversation.md).
+    Fork { pane: String, cut: chat::rows::ForkCut, place: ForkPlace },
     /// tmux's zoom of `pane` (`resize-pane -Z`): it alone fills the
     /// window, or the window has all its panes back.
     Zoom { pane: String },
@@ -200,6 +203,7 @@ impl Action {
             Action::ResumeCard { .. } | Action::ResumeAll => "↻",
             Action::Reopen { .. } => "⊕",
             Action::Split { .. } => "⊞",
+            Action::Fork { .. } => "⑂",
             Action::Zoom { .. } => "⤢",
             Action::ClosePane { .. } => "⊗",
         }
@@ -213,6 +217,14 @@ impl Action {
             Action::DeleteTag { .. } | Action::RemoveProject { .. } | Action::Kill { .. } | Action::ClosePane { .. }
         )
     }
+}
+
+/// Where a copy of a conversation opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ForkPlace {
+    Window,
+    Right,
+    Down,
 }
 
 /// What New Folder… asks, filled in as far as it is.
@@ -268,7 +280,16 @@ pub enum MenuFor {
     /// Every tool, from a `⋯` or Ctrl-] T.
     Tools,
     /// A right-click on the chat page: copying, then the window's menu.
-    Chat { session: String, window: String, pane: String, selected: bool, message: Option<String> },
+    /// `fork`: what Fork From Here copies for the message clicked, or why
+    /// it cannot.
+    Chat {
+        session: String,
+        window: String,
+        pane: String,
+        selected: bool,
+        message: Option<String>,
+        fork: Option<Result<chat::rows::ForkCut, &'static str>>,
+    },
 }
 
 pub enum Overlay {

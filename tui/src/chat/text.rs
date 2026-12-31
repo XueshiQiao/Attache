@@ -39,6 +39,8 @@ pub enum Target {
     Send,
     /// The model and effort card, and what opens it.
     Tune(super::tuner::Tune),
+    /// Another conversation, by its id: the window it is open in.
+    Conversation(String),
     /// The card of earlier conversations.
     ResumeCard(super::resume_card::CardAction),
 }

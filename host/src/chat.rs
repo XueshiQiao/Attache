@@ -62,9 +62,12 @@ pub enum Item {
         error: bool,
         raw: String,
     },
+    /// `conversation`: the other one it is about, when it is (where a copy
+    /// leaves its original).
     Note {
         key: String,
         text: String,
+        conversation: Option<String>,
     },
 }
 
@@ -140,7 +143,13 @@ impl Item {
                 error,
                 raw,
             } => json!({ "type": "output", "key": key, "text": text, "error": error, "raw": raw }),
-            Item::Note { key, text } => json!({ "type": "note", "key": key, "text": text }),
+            Item::Note { key, text, conversation } => {
+                let mut note_row = json!({ "type": "note", "key": key, "text": text });
+                if let Some(other_id) = conversation {
+                    note_row["conversation"] = json!(other_id);
+                }
+                note_row
+            }
         }
     }
 }
@@ -502,6 +511,7 @@ mod tests {
         Item::Note {
             key: k.into(),
             text: k.into(),
+            conversation: None,
         }
     }
 

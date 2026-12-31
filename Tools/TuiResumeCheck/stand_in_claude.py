@@ -60,10 +60,10 @@ def said_lines():
         for record_line in open_file:
             one_record = json.loads(record_line)
             message_content = one_record.get("message", {}).get("content")
-            if one_record["type"] == "user":
-                shown_lines.append("❯ " + str(message_content).split("\n")[0])
+            if one_record["type"] == "user" and isinstance(message_content, str):
+                shown_lines.append("❯ " + message_content.split("\n")[0])
             elif one_record["type"] == "assistant":
-                shown_lines.append("⏺ " + message_content[0]["text"])
+                shown_lines.append("⏺ " + message_content[0].get("text", "Bash"))
     return shown_lines
 
 

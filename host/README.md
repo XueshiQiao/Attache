@@ -39,6 +39,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `project commands [--set <base64>]` | clients | the person's often-used commands, offered when a project is saved; `--set` replaces the list (one command a line) |
 | `folder create --name <base64> --in <base64> --command <base64> --session <$N>` | clients | makes a folder and a window in it running the command (0.6.1; under `projects` below) |
 | `split <%pane> [--down] [--shell]` | clients | a new pane beside the pane (below with `--down`), in its folder, running the same agent as a new conversation, or the shell (0.3.52; "Splitting a pane" below) |
+| `fork <%pane> [--before <key> \| --through <key>] [--right \| --down \| --window <$N>]` | clients | a copy of the conversation in the pane, opened beside it, below it or as a window (0.6.3; "Forking a conversation" below) |
 | `pane open\|list\|say\|wait\|read\|close\|help` | agents | panes an agent opens beside its own, for a command or another agent (0.6.0; "Panes for agents" below) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
@@ -153,6 +154,31 @@ out of a title itself: what a title means is decided here. Renaming a
 window is `rename` on that same pane, and every client offers to give the
 title back once it is renamed. A client learns of a rename made elsewhere
 from the `cards` line.
+
+### Forking a conversation
+
+`fork <%pane>` (0.6.3) copies the conversation of the Claude in the pane and
+opens the copy: `--right` (the default) and `--down` as a pane of the same
+window, `--window <$N>` as a window of that session, with the tags of the
+window it came from. The pane and its conversation are left alone. The rules
+and what was measured are in `docs/fork-conversation.md`.
+
+A copy holds whole turns. `--before <key>` takes the `key` of a `user` row:
+every turn before it, and the row's text comes back as `draft`, for the client
+to put in the new pane's draft (never into the agent). `--through <key>` takes
+any row's: every turn up to the end of the one it is in. With neither, every
+finished turn; one still going is left out.
+
+It answers `{"forked":true,"window","pane","conversation","draft","command"}`.
+`conversation` is the copy's id, or null when nothing was said before the
+message: then a new conversation is opened instead. `draft` is null except
+with `--before`. Or `{"forked":false,"why"}`: `no_agent`, `not_supported` (not
+Claude), `nothing_said` (no finished turn), `no_such_message`, `not_a_prompt`,
+`unfinished` (`--through` a turn still going), or words of tmux's.
+
+The copy is started as the original was, on the model and effort the original
+is on now, since another would read none of its prompt cache. Its title is the
+original's after `⑂ `, numbered when that is taken.
 
 ### Panes for agents
 
@@ -494,7 +520,9 @@ conversations have none yet.
 Rows: `user` (`text`, `queued`), `agent` (`text`), `narration` (`text`),
 `thinking` (`text`), `tool` (`name`, `summary`, `detail`, `result`,
 `error`, `diff` as `[kind, text]` pairs), `output` (`text`, `error`, `raw`),
-`note` (`text`); each has a `key` that stays the same across rereads.
+`note` (`text`); each has a `key` that stays the same across rereads. Where a
+copy goes on by itself (`fork`, or Claude's own `/branch`) there is a `note`
+with `conversation`, the id of the one it was copied from (0.6.3).
 A `user` row also carries, where the transcript says (0.3.27), `at`, when
 it was sent; `previous_at`, when the conversation last moved before it —
 the previous turn's last record, so the time from a message's `at` to the

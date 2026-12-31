@@ -134,6 +134,8 @@ pub struct Page {
     pub rendered: Vec<text::Line>,
     pub origins: Vec<Option<usize>>,
     pub sources: Vec<String>,
+    /// What Fork From Here means on each of those messages.
+    pub fork_cuts: Vec<Option<Result<rows::ForkCut, &'static str>>>,
     pub view: Option<(u16, u16, usize, u16)>,
     /// The first line of each of the person's own messages in `rendered`,
     /// top to bottom, for Alt+Up and Alt+Down.
@@ -208,6 +210,7 @@ impl Page {
             rendered: Vec::new(),
             origins: Vec::new(),
             sources: Vec::new(),
+            fork_cuts: Vec::new(),
             view: None,
             jumped: None,
             prompts: Vec::new(),
@@ -326,6 +329,8 @@ pub struct HostChat {
     watch: Option<Stream>,
     host_retry: Retry,
     pub pages: HashMap<String, Page>,
+    /// Words waiting for the page of a pane just made (`give_draft`).
+    first_drafts: HashMap<String, String>,
     /// Most recently shown last; the oldest go beyond `KEEP`.
     recent: Vec<String>,
     /// Windows switched to their terminal: this program's own, like the
@@ -682,6 +687,17 @@ impl App {
         Some(theirs.find(|a| Some(a.pane.as_str()) == active).unwrap_or(first))
     }
 
+    /// Puts words in the draft of a pane's page, which a pane just made has
+    /// only once its agent is seen. Nothing is typed into the agent.
+    pub fn give_draft(&mut self, pane: &str, draft_text: String) {
+        match self.h.chat.pages.get_mut(pane) {
+            Some(page) => page.composer.put_back(&draft_text),
+            None => {
+                self.h.chat.first_drafts.insert(pane.to_string(), draft_text);
+            }
+        }
+    }
+
     /// Every agent in a window's panes, in tmux's pane order. A window
     /// split into panes can hold a conversation in each.
     pub fn window_agents(&self, window: &str) -> Vec<&AgentRow> {
@@ -741,7 +757,11 @@ impl App {
         for pane in kept.iter().cloned() {
             if !self.h.chat.pages.contains_key(&pane) {
                 let agent = agents.iter().find(|a| a.pane == pane).cloned();
-                self.h.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
+                let mut page = Page::new(pane.clone(), agent);
+                if let Some(first_draft) = self.h.chat.first_drafts.remove(&pane) {
+                    page.composer.put_back(&first_draft);
+                }
+                self.h.chat.pages.insert(pane.clone(), page);
             }
             self.h.chat.recent.retain(|p| p != &pane);
             self.h.chat.recent.push(pane.clone());
@@ -892,9 +912,10 @@ impl App {
                     }
                 }
             }
+            // There is no file until something is said: not one being read.
             Some("waiting") => {
                 if page.rows.is_empty() {
-                    page.transcript = Transcript::Loading;
+                    page.transcript = Transcript::Missing;
                 }
             }
             Some("hello") => {

@@ -430,7 +430,7 @@ pub(super) fn frames(
         // above its note, not below it.
         let last = (i + 1..stop)
             .rev()
-            .find(|&k| !matches!(&elements[k], Element::Row(Row::Note { text, .. }) if text == COMPACTED))
+            .find(|&k| !matches!(&elements[k], Element::Row(Row::Note { text, conversation, .. }) if text == COMPACTED || conversation.is_some()))
             .unwrap_or(stop - 1);
         footers.insert(
             last,
@@ -705,6 +705,19 @@ pub(super) fn element_lines(el: &Element, width: usize, g: &mut Ctx, open: &Hash
             vec![Line::of(vec![Run::decor(" ".repeat(pad), Style::new()), Run::new(t, style)])]
         }
     }
+}
+
+/// Where a copy goes on by itself: what it was copied from, by the name the
+/// original has now when it is open somewhere, which a click goes to.
+fn fork_line(other_id: &str, open_name: Option<&str>, width: usize, paint: Paint) -> Vec<Line> {
+    let style = Style::new().fg(paint.dim()).add_modifier(Modifier::ITALIC);
+    let name = open_name.map_or_else(|| "another conversation".to_string(), |name| format!("“{}”", crate::rail::truncate_end(name, 40)));
+    let name_style = if open_name.is_some() { Style::new().fg(paint.accent()) } else { style };
+    let mut runs = vec![Run::decor("— ⑂ Forked from ", style), Run::decor(name, name_style).on(Target::Conversation(other_id.to_string())), Run::decor(" —", style)];
+    runs = cut(runs, width);
+    let used: usize = runs.iter().map(Run::width).sum();
+    runs.insert(0, Run::decor(" ".repeat(width.saturating_sub(used) / 2), Style::new()));
+    vec![Line::of(runs)]
 }
 
 /// The (line, column) of the conversation under `at`, or None outside it;
@@ -1168,6 +1181,15 @@ impl App {
         let cell = self.cell_px;
         let cwd = self.current_window().map(|w| w.path.clone());
         let graphics = self.outer.graphics;
+        // The original of a copy, by the name it has now.
+        let copied_from = self.h.chat.pages.get(pane).and_then(|page| {
+            page.rows.iter().find_map(|row| match row {
+                Row::Note { conversation: Some(other_id), .. } => Some(other_id.clone()),
+                _ => None,
+            })
+        });
+        let original = self.h.chat.agents.iter().find(|a| copied_from.is_some() && a.conversation == copied_from);
+        let original_name = original.map(|a| self.agent_heading(a));
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
         // Two pages in one frame can offer the same thing, an answer 1 each.
@@ -1413,6 +1435,10 @@ impl App {
         // Which message each line belongs to, for Copy Message.
         let mut origins: Vec<Option<usize>> = vec![None; all.len()];
         let mut sources: Vec<String> = Vec::new();
+        let forks = page.agent.as_ref().is_some_and(|a| a.kind == "claude");
+        let is_unfinished = matches!(page.phase(), Some(Phase::Working | Phase::NeedsYou));
+        let mut element_cuts = if forks { rows::fork_cuts(&elements, is_unfinished) } else { Vec::new() };
+        let mut fork_cuts = Vec::new();
         let mut prompts: Vec<usize> = Vec::new();
         for (i, el) in elements.iter().enumerate() {
             let key = el.key();
@@ -1426,6 +1452,10 @@ impl App {
             let framed = match (el, frames.get(&i)) {
                 (Element::Row(Row::User { text, .. }), Some(f)) => Some(user_box(text, width, &mut g, f)),
                 (Element::Pending(p), Some(f)) => Some(user_box(&p.text, width, &mut g, f)),
+                (Element::Row(Row::Note { conversation: Some(other_id), .. }), _) => {
+                    let open_name = original_name.as_deref().filter(|_| copied_from.as_ref() == Some(other_id));
+                    Some(fork_line(other_id, open_name, w, paint))
+                }
                 _ => None,
             };
             let lines = match page.cache.entries.get(&key) {
@@ -1444,12 +1474,14 @@ impl App {
             let source = match el {
                 Element::Row(r) | Element::Reply(r, _) => source_text(r),
                 Element::Pending(p) => Some(p.text.clone()),
-                Element::Fold(_) => None,
+                // Nothing to copy, but a turn to fork from.
+                Element::Fold(_) => Some(String::new()),
             };
             // Copied with the real values, as the page shows them and as
             // every copy from a conversation does (the owner's choice).
             let origin = source.map(|t| {
                 sources.push(super::text::reveal(&t, g.values));
+                fork_cuts.push(element_cuts.get_mut(i).and_then(Option::take));
                 sources.len() - 1
             });
             if matches!(el, Element::Row(Row::User { .. }) | Element::Pending(_)) {
@@ -1524,6 +1556,7 @@ impl App {
         page.rendered = all;
         page.origins = origins;
         page.sources = sources;
+        page.fork_cuts = fork_cuts;
         page.prompts = prompts;
         let wanted = g.wanted;
         let want_images = g.want_images;
@@ -1625,6 +1658,13 @@ impl App {
             Target::Pane(to) => {
                 if let Some(w) = self.current_window().cloned() {
                     self.select_pane(&w.session, &w.id, &to);
+                }
+            }
+            Target::Conversation(other_id) => {
+                let found = self.h.chat.agents.iter().find(|a| a.conversation.as_deref() == Some(&other_id)).map(|a| (a.window.clone(), a.pane.clone()));
+                match found.and_then(|(window, to)| Some((self.window(&window)?.session.clone(), window, to))) {
+                    Some((session, window, to)) => self.select_pane(&session, &window, &to),
+                    None => self.status = Some(("The original is not open in any window; /resume lists it".into(), false)),
                 }
             }
             Target::Earlier => self.load_earlier(pane),
@@ -1773,16 +1813,16 @@ impl App {
             MouseEventKind::Down(MouseButton::Right) => {
                 let Some(w) = self.page_window(pane) else { return };
                 let (session, window) = (w.session.clone(), w.id.clone());
-                let (selected, message) = match self.h.chat.pages.get(pane) {
+                let (selected, message, fork) = match self.h.chat.pages.get(pane) {
                     Some(page) => {
-                        let message = page_position(page, at, false)
-                            .and_then(|(line, _)| page.origins.get(line).copied().flatten())
-                            .and_then(|i| page.sources.get(i).cloned());
-                        (page.selection.is_some_and(|(a, b)| a != b), message)
+                        let origin = page_position(page, at, false).and_then(|(line, _)| page.origins.get(line).copied().flatten());
+                        let message = origin.and_then(|i| page.sources.get(i).cloned()).filter(|text| !text.is_empty());
+                        let fork = origin.and_then(|i| page.fork_cuts.get(i).cloned()).flatten();
+                        (page.selection.is_some_and(|(a, b)| a != b), message, fork)
                     }
-                    None => (false, None),
+                    None => (false, None, None),
                 };
-                let target = MenuFor::Chat { session, window, pane: pane.to_string(), selected, message };
+                let target = MenuFor::Chat { session, window, pane: pane.to_string(), selected, message, fork };
                 self.reload_projects();
                 self.overlay = Some(Overlay::Menu(Menu::new(at), target, Some(at)));
             }
@@ -1962,6 +2002,7 @@ impl App {
             Some(Target::Tune(super::tuner::Tune::Open)) => vec![("Switch the model and effort (Ctrl-] e)".into(), Style::new())],
             Some(Target::Zoom) => vec![("This pane alone, or every pane of the window back — tmux's zoom (Ctrl-] z)".into(), Style::new())],
             Some(Target::Pane(_)) => vec![("Show this pane's conversation (makes it tmux's active pane)".into(), Style::new())],
+            Some(Target::Conversation(_)) => vec![("Go to the conversation this one was copied from".into(), Style::new())],
             Some(Target::Link(url)) => vec![(url, Style::new())],
             Some(Target::OpenFile(path)) => vec![(path, Style::new()), ("Click to open it".into(), Style::new().fg(self.paint().dim()))],
             _ => Vec::new(),
@@ -2160,13 +2201,27 @@ mod tests {
         let els = vec![
             numbered("u1", false, 1000, None, 1, None),
             reply("a1", "done"),
-            Element::Row(Row::Note { key: "c".into(), text: COMPACTED.into() }),
+            Element::Row(Row::Note { key: "c".into(), text: COMPACTED.into(), conversation: None }),
         ];
         let status = rows::Status { last_at: Some(1070), turn: Some(rows::Turn { requests: 1, ..Default::default() }), ..Default::default() };
         let values = HashMap::new();
         let (_, footers, _) = frames(&els, false, None, None, Some(&status), 5000, paint(), &values);
         assert_eq!(footers.keys().collect::<Vec<_>>(), [&1]);
         assert_eq!(footers[&1].took.as_ref().map(|(t, _)| t.as_str()), Some("took 1m10s"));
+    }
+
+    /// Nor is the line where a copy leaves its original: the turn before it
+    /// ends above that line.
+    #[test]
+    fn a_copys_first_line_is_under_the_turn_before_it() {
+        let els = [
+            numbered("u1", false, 1000, None, 1, None),
+            reply("a1", "done"),
+            Element::Row(Row::Note { key: "fork-s".into(), text: "Forked".into(), conversation: Some("s".into()) }),
+        ];
+        let status = rows::Status { last_at: Some(1070), turn: Some(rows::Turn { requests: 1, ..Default::default() }), ..Default::default() };
+        let (_, footers, _) = frames(&els, false, None, None, Some(&status), 5000, paint(), &HashMap::new());
+        assert_eq!(footers.keys().collect::<Vec<_>>(), [&1]);
     }
 
     #[test]

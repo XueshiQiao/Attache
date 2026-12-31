@@ -114,6 +114,7 @@ impl App {
         page.rendered = all;
         page.origins = origins;
         page.sources = source.into_iter().collect();
+        page.fork_cuts = Vec::new();
         page.prompts = Vec::new();
 
         // The draft, in the rows kept for it. Longer than one row it lies

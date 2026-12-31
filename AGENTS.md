@@ -599,6 +599,24 @@ also when a new Claude Code or agy comes out:
 (cd host && cargo build) && Tools/ResumeCheck/run_check.py
 ```
 
+**Forking a conversation has two.** `Tools/ForkCheck/run_check.py` has the
+real Claude open the copies attache-host writes (a HOME of its own, a made-up
+transcript, no login): before a prompt, through a tool step, through an earlier
+answer, before the first prompt, a copy of a copy; their names, tags and
+effort; and that no message differs by a byte, which is what keeps the prompt
+cache. `Tools/TuiForkCheck/run_check.py` does it from the TUI's menus with a
+stand-in Claude: where the copy lands in the rail, the words in its draft and
+not sent, the way back, and what is not offered while a turn is going. Run
+both after touching `host/src/fork.rs`, the first also when a new Claude Code
+comes out, the second after the fork menus or `rows::fork_cuts`. The rule for
+what is copied can be tried on every transcript of this computer, counts only:
+`cargo test --bin attache-host -- --ignored --nocapture local_transcripts`.
+
+```sh
+(cd host && ./build-all.sh) && (cd tui && cargo build --release) && Tools/TuiForkCheck/run_check.py
+(cd host && cargo build) && Tools/ForkCheck/run_check.py
+```
+
 **The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
 runs the TUI in a shell that stays when it has gone, as a terminal tab
 does, against a `-L` server with a scratch HOME, and sends it SIGTERM and

@@ -43,7 +43,9 @@ pub enum Row {
     Thinking { key: String, text: String },
     Tool { key: String, name: String, summary: String, detail: String, result: Option<String>, error: bool, diff: Vec<DiffLine> },
     Output { key: String, text: String, error: bool },
-    Note { key: String, text: String },
+    /// `conversation` (attache-host 0.6.3): the one this was copied from,
+    /// on the line where a copy goes on by itself.
+    Note { key: String, text: String, conversation: Option<String> },
 }
 
 impl Row {
@@ -106,7 +108,7 @@ impl Row {
                     .unwrap_or_default(),
             },
             "output" => Row::Output { key, text: t, error: flag("error") },
-            "note" => Row::Note { key, text: t },
+            "note" => Row::Note { key, text: t, conversation: Some(text(o, "conversation")).filter(|id| !id.is_empty()) },
             _ => return None,
         })
     }
@@ -267,6 +269,48 @@ pub enum Element {
     Fold(Fold),
     /// A line of the agent's, then the run that came with it.
     Reply(Row, Fold),
+}
+
+/// How much of a conversation a copy of it has (docs/fork-conversation.md):
+/// whole turns, always.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ForkCut {
+    /// Every finished turn.
+    AllTurns,
+    /// Those before this message of the person's, which goes in the draft.
+    Before(String),
+    /// Those up to the end of the one this row is in.
+    Through(String),
+}
+
+/// What Fork From Here means on each element, or why it cannot be offered
+/// there; None where there is nothing to fork from. `is_unfinished`: the
+/// last turn is still going.
+pub fn fork_cuts(elements: &[Element], is_unfinished: bool) -> Vec<Option<Result<ForkCut, &'static str>>> {
+    let prompt_key = |element: &Element| match element {
+        Element::Row(Row::User { key, queued: false, .. }) => Some(key.clone()),
+        _ => None,
+    };
+    let last_prompt = elements.iter().rposition(|element| prompt_key(element).is_some());
+    let mut turn_key = None;
+    let cut_of = |(place, element): (usize, &Element)| {
+        if let Some(key) = prompt_key(element) {
+            turn_key = Some(key.clone());
+            return Some(Ok(ForkCut::Before(key)));
+        }
+        let row_key = match element {
+            Element::Row(Row::User { .. }) => return Some(Err("sent while the agent was working")),
+            Element::Row(Row::Note { .. }) | Element::Pending(_) => return None,
+            Element::Row(row) | Element::Reply(row, _) => Some(row.key().to_string()),
+            // A run has no row of its own; its turn has.
+            Element::Fold(_) => turn_key.clone(),
+        };
+        if is_unfinished && last_prompt.is_none_or(|prompt_place| place > prompt_place) {
+            return Some(Err("this turn is not finished"));
+        }
+        row_key.map(|key| Ok(ForkCut::Through(key)))
+    };
+    elements.iter().enumerate().map(cut_of).collect()
 }
 
 impl Element {
@@ -478,6 +522,28 @@ pub fn elements(rows: &[Row], pending: &[Pending], working: bool, open: &HashSet
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_is_offered_by_whole_turns() {
+        let user = |key: &str, queued: bool| {
+            Element::Row(Row::User { key: key.into(), text: "x".into(), queued, at: None, previous_at: None, cache_expired: None, number: None, previous_turn: None })
+        };
+        let agent = |key: &str| Element::Row(Row::Agent { key: key.into(), text: "x".into() });
+        let fold = Element::Fold(Fold { key: "where it fell".into(), thoughts: 0, steps: 1, failed: 0, live: false, open: false, progress: None, running: None });
+        let note = Element::Row(Row::Note { key: "n".into(), text: "x".into(), conversation: None });
+        let elements = [agent("a0"), user("q1", false), agent("a1"), note, user("q2", false), user("late", true), fold, agent("a2")];
+        let before = |key: &str| Some(Ok(ForkCut::Before(key.into())));
+        let through = |key: &str| Some(Ok(ForkCut::Through(key.into())));
+        let late = Some(Err("sent while the agent was working"));
+        // A run of steps goes by its turn's prompt: attache-host takes the
+        // turn a row is in, whichever row of it is named.
+        assert_eq!(
+            fork_cuts(&elements, false),
+            [through("a0"), before("q1"), through("a1"), None, before("q2"), late.clone(), through("q2"), through("a2")]
+        );
+        let going = Some(Err("this turn is not finished"));
+        assert_eq!(fork_cuts(&elements, true), [through("a0"), before("q1"), through("a1"), None, before("q2"), late, going.clone(), going]);
+    }
 
     fn user(k: &str) -> Row {
         Row::User { key: k.into(), text: "hi".into(), queued: false, at: None, previous_at: None, cache_expired: None, number: None, previous_turn: None }
