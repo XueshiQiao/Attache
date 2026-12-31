@@ -563,6 +563,9 @@ pub struct Dialog {
     pub destructive: bool,
     pub error: Option<String>,
     pub purpose: crate::Purpose,
+    /// The click that asked, for a question answered where the pointer
+    /// already is; none puts the dialog in the middle.
+    at: Option<Position>,
     focus: usize,
 }
 
@@ -585,7 +588,18 @@ impl Dialog {
             destructive: false,
             error: None,
             purpose,
+            at: None,
             focus: 0,
+        }
+    }
+
+    /// Called with the click that opened it. A question — nothing to fill
+    /// in, something to lose — is asked at the pointer, so neither the hand
+    /// nor the eyes cross the screen for a yes or no. A form is typed into,
+    /// and stays in the middle.
+    pub fn opened_by_click(&mut self, at: Position) {
+        if self.destructive && self.fields.is_empty() && self.choice.is_none() {
+            self.at = Some(at);
         }
     }
 
@@ -617,12 +631,31 @@ impl Dialog {
             + self.fields.len() + self.choice.is_some() as usize
             + self.error.is_some() as usize + 2;
         let height = (rows as u16 + 2).min(screen.height);
-        let rect = Rect {
-            x: screen.x + (screen.width.saturating_sub(width)) / 2,
-            y: screen.y + (screen.height.saturating_sub(height)) / 3,
-            width,
-            height,
+        let cancel_w = 10;
+        let confirm_w = self.confirm.width() as u16 + 4;
+        let buttons_w = confirm_w + 2 + cancel_w;
+        // How far into the box the buttons start: at its right end.
+        let inset = width.saturating_sub(3 + buttons_w);
+        let (x, y, buttons_x) = match self.at {
+            None => {
+                let x = screen.x + (screen.width.saturating_sub(width)) / 2;
+                (x, screen.y + (screen.height.saturating_sub(height)) / 3, x + inset)
+            }
+            // The pointer ends up on the blank row above the buttons, over
+            // the gap between them: a step from either and on neither, so
+            // the second click of a double click answers nothing.
+            Some(at) => {
+                let x = at.x.saturating_sub(inset + confirm_w).max(screen.x).min(screen.right().saturating_sub(width));
+                let y = (at.y + 3).saturating_sub(height).max(screen.y).min(screen.bottom().saturating_sub(height));
+                // Pushed up by the screen's last row, the buttons can land
+                // on the pointer's own row; one more puts them above it.
+                let y = if y + height == at.y + 2 && y > screen.y { y - 1 } else { y };
+                // Against the screen's left edge, where the rail is, the box
+                // cannot go far enough left, so the buttons do.
+                (x, y, at.x.saturating_sub(confirm_w).min(x + inset).max(x + inset.min(3)))
+            }
         };
+        let rect = Rect { x, y, width, height };
         let mut y = rect.y + 3 + self.message.len() as u16 + if self.message.is_empty() { 0 } else { 1 };
         let field_x = rect.x + 3 + label_w as u16 + 2;
         let field_w = rect.right().saturating_sub(field_x + 3);
@@ -637,10 +670,8 @@ impl Dialog {
             r
         });
         let buttons_y = rect.bottom().saturating_sub(2);
-        let cancel_w = 10;
-        let confirm_w = self.confirm.width() as u16 + 4;
-        let cancel = Rect { x: rect.right().saturating_sub(3 + cancel_w), y: buttons_y, width: cancel_w, height: 1 };
-        let confirm = Rect { x: cancel.x.saturating_sub(confirm_w + 2), y: buttons_y, width: confirm_w, height: 1 };
+        let confirm = Rect { x: buttons_x, y: buttons_y, width: confirm_w, height: 1 };
+        let cancel = Rect { x: confirm.right() + 2, y: buttons_y, width: cancel_w, height: 1 };
         DialogLayout { rect, fields, choice, confirm, cancel }
     }
 
@@ -1094,6 +1125,47 @@ mod tests {
         let placed = menu.draw(&root, &mut buf, narrow, Highlight(None));
         let keys: Vec<&str> = placed.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(keys, ["badge:claude"]);
+    }
+    #[test]
+    fn a_question_opened_by_a_click_is_answered_beside_it_and_never_by_it() {
+        let question = || {
+            let mut d = Dialog::new("Kill window 1:zsh?", crate::Purpose::KillWindow { window: "@1".into() });
+            d.message = vec!["Every process in the window ends, including any AI agent mid-run.".into(), "Hide it instead.".into()];
+            d.confirm = "Kill".into();
+            d.destructive = true;
+            d.ready()
+        };
+        let screen = Rect::new(0, 0, 150, 45);
+        let middle = question().layout(screen);
+        for y in 0..screen.height {
+            for x in 0..screen.width {
+                let at = Position::new(x, y);
+                let mut d = question();
+                d.opened_by_click(at);
+                let l = d.layout(screen);
+                assert_eq!(l.rect.intersection(screen), l.rect, "off the screen at {at}");
+                assert_eq!((l.rect.width, l.rect.height), (middle.rect.width, middle.rect.height));
+                assert!(l.rect.contains(at), "not at the pointer {at}");
+                assert!(l.confirm.x >= l.rect.x + 3 && l.cancel.right() <= l.rect.right() - 3, "buttons outside the box at {at}");
+                // The same spot clicked again answers nothing.
+                assert!(matches!(d.on_click(screen, at), DialogOutcome::Nothing), "answered by the click that asked at {at}");
+                // Near: the top rows have the message between.
+                let rows = l.confirm.y.abs_diff(at.y);
+                assert!(rows == 1 || (y < l.rect.height - 3 && l.rect.y == 0), "{rows} rows away at {at}");
+                // Right of where the left edge stops the buttons, and left
+                // of where the right edge stops the box, between the two.
+                if (l.rect.x + 3 + l.confirm.width..=screen.width - 15).contains(&x) {
+                    assert_eq!((l.confirm.right(), l.cancel.x), (x, x + 2), "not between the buttons at {at}");
+                }
+            }
+        }
+        // A form is typed into: it stays in the middle.
+        let mut form = Dialog::new("Rename tag", crate::Purpose::RenameTag { tag: "t".into() });
+        form.fields.push(Field::new("Name", "x"));
+        let mut form = form.ready();
+        let before = form.layout(screen).rect;
+        form.opened_by_click(Position::new(3, 40));
+        assert_eq!(form.layout(screen).rect, before);
     }
     #[test]
     fn every_row_has_a_symbol_and_its_label_starts_in_one_column() {

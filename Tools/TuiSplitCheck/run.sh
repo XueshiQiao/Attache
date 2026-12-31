@@ -4,7 +4,8 @@
 # make a shell beside and below the pane in front, in its folder; the
 # window's menu offers Split ▸, Zoom Pane and Close Pane…; Ctrl-] z zooms
 # and gives the panes back; Ctrl-] X asks first, Return alone keeps the
-# pane (Cancel has the focus), and only Close ends it.
+# pane (Cancel has the focus), and only Close ends it; asked for with the
+# mouse, the question is beside the click.
 #
 # Everything is scratch: HOME, "this machine" is `-L attache-tuisplit-<pid>`
 # (the settings' tmux_socket), and the TUI runs in a pane of
@@ -106,6 +107,41 @@ check "Return alone kept the pane (Cancel has the focus)" '[ "$(panes)" = 3 ]'
 prefix X
 driver send-keys -t drv Tab; sleep 0.3; driver send-keys -t drv Enter; sleep 1
 check "Close ended the pane" '[ "$(panes)" = 2 ] && ! local_ list-panes -t "$W" -F "#{pane_id}" | grep -qx "$THIRD"'
+
+# Asked for with the mouse, the question is where the mouse is: its buttons
+# are on the row under the click, one on each side of it, and a second
+# click on the same spot answers nothing.
+cell_of() { screen | python3 -I -c '
+import sys, unicodedata
+for y, l in enumerate(sys.stdin.read().split("\n"), 1):
+    i = l.find(sys.argv[1])
+    if i >= 0:
+        print(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l[:i]) + 1, y); break' "$1"; }
+click() { driver send-keys -t drv -l $'\e[<'"${3:-0};$1;$2M"; sleep 0.1; driver send-keys -t drv -l $'\e[<'"${3:-0};$1;$2m"; sleep 0.7; }
+# Of the button that does it and of Cancel: how many rows below the click,
+# and how many columns from it to the button's nearer end.
+beside() {
+    local cx cy kx ky
+    read -r kx ky < <(cell_of "[ $1 ]"); read -r cx cy < <(cell_of "[ Cancel ]")
+    [ -n "${kx:-}" ] && [ -n "${cx:-}" ] && echo "$((ky - Y)) $((cy - Y)) $((X - kx - ${#1} - 3)) $((cx - X))"
+}
+prefix '"'
+LAST=$(local_ display -p -t "$W" '#{pane_id}')
+click 110 32 2
+read -r X Y < <(cell_of "Close Pane…"); X=$((X + 4))
+click "$X" "$Y"
+check "Close Pane… from the menu asks where the click was" 'screen | grep -q "Close this pane?" && [ "$(beside Close)" = "1 1 1 2" ]'
+click "$X" "$Y"
+check "a second click on the spot answers nothing" '[ "$(panes)" = 3 ] && screen | grep -q "Close this pane?"'
+read -r BX BY < <(cell_of "[ Close ]"); click $((BX + 3)) "$BY"
+check "a click on Close closes the pane" '[ "$(panes)" = 2 ] && ! local_ list-panes -t "$W" -F "#{pane_id}" | grep -qx "$LAST"'
+# At the screen's left edge the box cannot go further left; its buttons do.
+click 8 "$(screen | grep -n -m1 "sleep\|Dev\|sh " | cut -d: -f1)" 2
+read -r X Y < <(cell_of "Kill This tmux Window…"); X=$((X + 4))
+click "$X" "$Y"
+check "Kill from the rail's menu asks where the click was" 'screen | grep -q "Kill window" && [ "$(beside Kill)" = "1 1 1 2" ]'
+read -r BX BY < <(cell_of "[ Cancel ]"); click $((BX + 3)) "$BY"
+check "Cancel there keeps the window" '! screen | grep -q "Kill window" && [ "$(panes)" = 2 ]'
 
 prefix X
 driver send-keys -t drv Tab; sleep 0.3; driver send-keys -t drv Enter; sleep 1

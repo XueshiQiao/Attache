@@ -1799,7 +1799,14 @@ impl App {
         }
         match event {
             Event::Key(key) => self.on_key(key),
-            Event::Mouse(mouse) => self.on_mouse(mouse),
+            Event::Mouse(mouse) => {
+                let asked = matches!(self.overlay, Some(Overlay::Dialog(_)));
+                self.on_mouse(mouse);
+                // A dialog this click opened, from whichever menu or button.
+                if let Some(Overlay::Dialog(dialog)) = self.overlay.as_mut().filter(|_| !asked) {
+                    dialog.opened_by_click(Position { x: mouse.column, y: mouse.row });
+                }
+            }
             Event::Paste(text) => {
                 if self.dash.open && self.overlay.is_none() {
                     return;

@@ -453,7 +453,9 @@ and below the pane in front, in that pane's folder (the session starts
 elsewhere, so the session's folder would show), that the window's menu
 offers Split, Zoom Pane / Restore Panes and Close Pane…, that `Ctrl-] z`
 zooms and gives the panes back, that `Ctrl-] X` asks first, Return
-alone keeps the pane and only Close ends it, and — with two stand-in
+alone keeps the pane and only Close ends it, that asked for from a menu
+with the mouse the question is at the click, its buttons on the row under
+it and a second click on the spot answering nothing, and — with two stand-in
 Claudes (a bash named `claude` writing a session file under the scratch
 HOME) — that their chat pages are side by side, one with the "Zoomed"
 banner when zoomed, and both again when restored; and that after a
@@ -465,7 +467,10 @@ folder case; dropping the `relayout` before the event loop fails the
 side-by-side cases (tmux stayed sized from a guessed rail width);
 dropping `claim_size` (and the always-sent `switch-client` in `select`)
 fails the two take-back cases; not dropping a late Kitty reply in
-`outer::Replies` puts `Gi=31` in the composer case. Splitting into an agent is `attache-host split`, covered by
+`outer::Replies` puts `Gi=31` in the composer case;
+not telling the dialog of its click (`opened_by_click`) fails the two
+click cases (2026-12-31).
+Splitting into an agent is `attache-host split`, covered by
 `host/tests/step10_split.rs`. Run after touching the pane menu, the
 split/zoom/close keys or `Action::Split`:
 
