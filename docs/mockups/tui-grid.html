@@ -13,7 +13,7 @@
   It shows the real windows when docs/mockups/tui-grid-data.local.js is there
   (python3 docs/mockups/grab-grid-data.py writes it; git ignores it), and a
   few made-up ones otherwise.
-  URL switches, for screenshots: ?at=two|one|grid|full ?spot=stay|swap ?dark ?still ?ask
+  URL switches, for screenshots: ?at=side|grid|full ?n=6|12|20|29 ?w=<columns of content> ?dark ?still ?ask
 -->
 <style>
   html,body{margin:0;background:#d9d4c4;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#222}
@@ -33,8 +33,9 @@
 </style>
 <body>
 <div id="bar">
-  <span>布局 <span data-set="at"><button data-v="two">中间 + 两列卡片</button> <button data-v="one">中间 + 一列卡片</button> <button data-v="grid">现在的九宫格</button> <button data-v="full">现在的双击全屏</button></span></span>
-  <span>点开以后 <span data-set="spot"><button data-v="stay">卡片留在原位</button> <button data-v="swap">和中间的交换</button></span></span>
+  <span>布局 <span data-set="at"><button data-v="side">中间 + 卡片</button> <button data-v="grid">现在的九宫格</button> <button data-v="full">现在的双击全屏</button></span></span>
+  <span>窗口数量 <span data-set="n"><button data-v="6">6</button> <button data-v="12">12</button> <button data-v="20">20</button> <button data-v="29">29</button></span></span>
+  <label>对话区宽度 <input type="range" id="w" min="110" max="243"> <span id="wn"></span></label>
   <span><button id="ask">假装有一个在等你</button> <button id="theme">深色 / 浅色</button></span>
   <span class="hint" id="source"></span>
 </div>
@@ -45,29 +46,39 @@
   <div><h2>点一下会发生什么</h2>
 <pre>单击右边的卡片，或者左边的一行：
     这个窗口在中间打开，键盘也到中间
-    右边的卡片一张都不动，只是蓝色标题换到这一张
-在卡片上滚滚轮：
-    只翻看这张卡片，中间不变
+    所有卡片都留在原位，蓝色标题换到这一张
 卡片在等你批准：
-    标题变成橙色，直接在卡片上点选项
-    中间正在看的对话不受影响</pre></div>
-  <div><h2>宽度不够时怎么办</h2>
-<pre>如果 对话区至少有 218 列：中间 + 两列卡片
-否则如果 至少有 162 列：中间 + 一列卡片
-否则：还是现在的九宫格，双击放大</pre>
-    <p>这样算下来，中间至少有 104 列，每张卡片至少有 54 列。列数由程序按宽度决定，不用你去选。</p></div>
-  <div><h2>卡片放不下时怎么办</h2>
-<pre>按你现在的窗口高度，两列最多放 12 张，一列最多放 6 张
-如果 窗口更多：
-    其余的在卡片下面排成一行名字，不滚动
-    正在等你的排在最前面，一行排不下的去左边找</pre>
-    <p>点左边的「All」可以看到窗口很多时的样子。</p></div>
+    标题变成橙色
+    如果 卡片够高：直接在卡片上点选项
+    否则：点开它，在中间批准</pre></div>
+  <div><h2>卡片很多时怎么显示</h2>
+<pre>所有卡片一样高，一起变矮，不滚动，也不藏
+12 张以内：标题 + 问题 + 一段回答
+20 张左右：标题 + 一行问题 + 两三行回答
+29 张：标题 + 一行问题，上面几排多一行
+超过 44 张：才会有放不下的，在最下面排成一行名字</pre>
+    <p>卡片只用来认出是谁、看它的状态。要细看，点开就在中间。</p></div>
+  <div><h2>宽度变了怎么办</h2>
+<pre>点 ▦ 的时候：
+    至少 162 列：打开这个新布局
+    不到 162 列：还是打开九宫格
+
+打开以后，右侧工具或者左栏会让对话区变窄：
+    至少 218 列：两列卡片
+    至少 162 列：一列卡片
+    再窄：      先不显示卡片，中间照常用
+宽度恢复，卡片自己回来
+中间打开的窗口一直不变，不会突然跳成九宫格
+
+判断得不合你的意：
+    右上角点「Grid」换成九宫格，点「Cards」换回来</pre></div>
 </section>
 <script src="tui-grid-data.local.js" onerror="void 0"></script>
 <script>
 const Q = new URLSearchParams(location.search);
 const COLS = 287, ROWS = 68, RAIL = 43, CW = 8, CH = 17, FS = 13, still = Q.has('still');
-const opt = { at: Q.get('at') || 'two', spot: Q.get('spot') || 'stay' };
+const opt = { at: Q.get('at') || 'side', n: Q.get('n') };
+let WX = +Q.get('w') || 243;
 let dark = Q.has('dark'), P = {};
 const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), css = c => `rgb(${c.map(Math.round).join()})`;
 const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -92,7 +103,10 @@ const D = window.GRID_DATA || MADE_UP;
 document.getElementById('source').textContent = window.GRID_DATA ? '数据：你现在的真实窗口（只在本机）' : '数据：编的';
 const W = D.windows.map(w => ({ draft: '', scroll: 0, ...w })), win = id => W.find(w => w.id === id);
 const of = tag => W.filter(w => !tag || w.tags.includes(tag)).map(w => w.id);
-let tagNow = D.tag, mine = of(tagNow), slots = [], tick = 0, caret, asked = Q.has('ask');
+// More windows than the tag has are the other real ones after them, to see a crowd.
+const crowd = n => [...of(D.tag), ...of('').filter(i => !of(D.tag).includes(i))].slice(0, n);
+opt.n ||= String(of(D.tag).length);
+let tagNow = D.tag, mine = crowd(+opt.n), tick = 0, caret, asked = Q.has('ask');
 // Open at first: the longest answer among them, a page worth looking at.
 const size = id => (win(id).rows.filter(r => r.a).pop() || { a: '' }).a.length + (win(id).kind === 'claude' ? 1e5 : 0);
 let focus = Q.get('open') || [...mine].filter(i => win(i).phase === 'idle').sort((a, b) => size(b) - size(a))[0] || mine[0];
@@ -155,7 +169,7 @@ function wrap(runs, w) {
   out.push(line); return out;
 }
 const inline = (text, base = {}) => text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/).filter(Boolean).map(p =>
-  p.startsWith('**') ? { s: p.slice(2, -2).replace(/`/g, ''), st: { ...base, b: 1 } } : p.startsWith('`') ? { s: p.slice(1, -1), st: { ...base, fg: P.codefg, bg: P.code } }
+  p.startsWith('**') ? { s: p.slice(2, -2).replace(/`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), st: { ...base, b: 1 } } : p.startsWith('`') ? { s: p.slice(1, -1), st: { ...base, fg: P.codefg, bg: P.code } }
   : /^\[.*\)$/.test(p) ? { s: p.match(/^\[([^\]]+)/)[1], st: { ...base, fg: P.accent, u: 1 } } : { s: p, st: base });
 function md(text, w) {
   const out = []; let code = false, table = [];
@@ -219,6 +233,13 @@ function talk(w, iw) {
   if (busy) all.push([], [{ s: '╰─ ', st: { fg: P.faint } }, { s: `${spin()} working ${age(w.secs)}`, st: { fg: P.accent } }, { s: ' · ', st: { fg: P.faint } }, { s: 'Stop', st: { fg: P.accent, b: 1 } }]);
   return all.length ? all : [[{ s: 'Nothing said yet.', st: { fg: P.dim } }]];
 }
+/** A card too low for that: the question on one row, then what rows there are of the answer. */
+function low(w, iw, room) {
+  const busy = phase(w) === 'working', at = w.rows.map(r => r.u != null).lastIndexOf(true), a = [...w.rows.slice(at + 1)].reverse().find(r => r.a), out = at < 0 ? [] : said(w.rows[at].u, iw, 1);
+  const text = a ? md(a.a, iw).filter(l => l.length) : [], h = room - out.length - (busy ? 1 : 0); if (h > 0) out.push(...(busy ? text.slice(-h) : text.slice(0, h)));
+  if (busy && room > 1) out.push([{ s: `${spin()} working ${age(w.secs)}`, st: { fg: P.accent } }]);
+  return out.length ? out : [[{ s: 'Nothing said yet.', st: { fg: P.dim } }]];
+}
 const hit = (x, y, w, h, act) => hits.push({ x, y, w, h, act });
 function state(w) { const p = phase(w); return p === 'ask' ? ['● needs you', P.amber] : p === 'working' ? ['● working ' + age(w.secs), P.accent] : p === 'done' ? ['● done ' + age(w.secs), P.green] : p === 'term' ? ['terminal', P.dim] : [age(w.secs), P.dim]; }
 const icon = (w, x, y, cols, rows) => { if (pics[w.repo]) drawn.push([pics[w.repo], x, y, cols, rows]); else { const own = /^#[0-9a-f]{6}$/i.test(w.icon.color || ''), t = w.icon.letters || w.repo.slice(0, 2); fill(x, y, cols, rows, own ? w.icon.color : css(solid(w))); put(x + (cols - width(t) >> 1), y, t, { fg: own && hex(w.icon.color).reduce((a, b) => a + b) > 480 ? '#333' : '#fff', b: 1 }); } };
@@ -244,7 +265,13 @@ function draft(w, x, y, iw) { let dx = x; const l = w.draft ? wrap([{ s: w.draft
 /** A card. `keys`: it has the keyboard, which only a tile of the nine can. */
 function card(w, x, y, tw, th, on, keys) {
   frame(w, x, y, tw, th, on, keys); hit(x, y, tw, th, { tile: w.id });
-  let bottom = y + th - (opt.at === 'grid' ? 2 : 1); const right = x + tw - 1;
+  const right = x + tw - 1;
+  if (th < 10) {
+    const room = th - 2; if (phase(w) !== 'ask') return lines(low(w, tw - 4, room).slice(0, room), x + 2, y + 2, right);
+    // The choices do not fit whole, so they are not here: they are in the middle, a click away.
+    fill(x, y + 2, tw, room, P.askGround); if (room) put(x + 2, y + 2, cutTo(ASK.q, tw - 4), { fg: P.amber, b: 1 }); if (room > 1) put(x + 4, y + 3, cutTo(ASK.s, tw - 6)); if (room > 2) put(x + 2, y + 4, 'Click to answer', { fg: P.accent }); return;
+  }
+  let bottom = y + th - (opt.at === 'grid' ? 2 : 1);
   if (keys) { fill(x + 1, y + th - 2, tw - 2, 1, P.code); put(x + 2, y + th - 2, '› ', { fg: P.accent, b: 1 }); draft(w, x + 4, y + th - 2, tw - 8); put(x + 2, y + th - 1, cutTo(facts(w), tw - 4), { fg: P.dim }); }
   if (phase(w) === 'ask') { bottom -= 5; question(w, x, bottom, tw); bottom--; }
   const room = bottom - y - 3; lines(brief(w, tw - 4, room).slice(0, room), x + 2, y + 3, right);
@@ -277,7 +304,7 @@ function rail() {
   for (let j = 0; j < ROWS; j++) put(RAIL, j, '│', { fg: P.rule });
 }
 
-const GX = 2, GY = 1, X = RAIL + 1, WX = COLS - X;
+const GX = 2, GY = 1, X = RAIL + 1;
 function names(rest, x, right) {
   if (!rest.length) return;
   rest = [...rest].sort((a, b) => (phase(win(b)) === 'ask') - (phase(win(a)) === 'ask'));
@@ -288,20 +315,25 @@ function content() {
   fill(X, 0, WX, ROWS, P.desk);
   let x = put(X + 2, 0, '▦ ' + ((D.tags.find(t => t.id === tagNow) || {}).name || 'All'), { b: 1 }); x = put(x, 0, `  ${mine.length} windows   `, { fg: P.dim });
   for (const [k, l] of [['ask', 'needs you'], ['working', 'working'], ['done', 'done']]) { const c = mine.filter(i => phase(win(i)) === k).length; if (c) x = put(x, 0, ` ● ${c} ${l}  `, { fg: k === 'ask' ? P.amber : k === 'done' ? P.green : P.accent, b: 1 }); }
-  put(COLS - 7, 0, 'Close', { fg: P.accent });
+  const end = X + WX;
+  put(end - 7, 0, 'Close', { fg: P.accent });
+  for (const [v, t, at] of [['side', 'Cards', 21], ['grid', 'Grid', 14]]) { put(end - at, 0, t, opt.at === v ? { b: 1 } : { fg: P.accent }); hit(end - at, 0, t.length, 1, { at: v }); }
+  if (end < COLS) { fill(end, 0, COLS - end, ROWS, P.bg); for (let j = 0; j < ROWS; j++) put(end, j, '│', { fg: P.rule }); put(end + 2, 0, 'Files', { b: 1 }); put(end + 2, 2, '(a tool open at the right)', { fg: P.faint }); }
   const L = X + 1, W_ = WX - 2, H = ROWS - 2;
   if (opt.at === 'full') return page(win(focus), L, 1, W_, H);
   if (opt.at === 'grid') {
     const ids = mine.slice(0, 9), n = ids.length, c = Math.min(3, Math.ceil(Math.sqrt(n))), r = Math.ceil(n / c), at = (a, whole, gap, of) => Math.floor((whole + gap) * a / of);
     ids.forEach((id, i) => { const row = i / c | 0, k = row === r - 1 ? n - c * (r - 1) : c, x0 = at(i % c, W_, GX, k), x1 = at(i % c + 1, W_, GX, k) - GX, y0 = at(row, H, GY, r), y1 = at(row + 1, H, GY, r) - GY; card(win(id), L + x0, 1 + y0, x1 - x0, y1 - y0, focus === id, focus === id); });
-    return names(mine.slice(9), L + 1, COLS - 1);
+    return names(mine.slice(9), L + 1, end - 1);
   }
-  // One window open, the rest at its right. Every card is the same size and
-  // none is under ten rows, so there are six to a column here.
-  const c = opt.at === 'two' ? 2 : 1, cw = c === 2 ? 54 : 70, side = c * cw + (c - 1) * GX, mid = W_ - side - GX, ids = slots.slice(0, 6 * c), r = Math.max(1, Math.ceil(ids.length / c)), tall = Math.min(H + GY, r * (24 + GY)), row = i => Math.floor(tall * i / r);
+  // One window open, every window a card at its right, in the rail's order and
+  // all of one height, the rows left over going to the first ones. The middle keeps 104 columns: the cards give way first.
+  const least = 104, spare = W_ - least - GX, c = spare >= 2 * 54 + GX ? 2 : spare >= 54 ? 1 : 0, cw = c === 2 ? 54 : Math.min(70, spare), side = c * cw + (c - 1) * GX;
+  if (!c) return page(win(focus), L, 1, W_, H);
+  const mid = W_ - side - GX, most = c * Math.floor((H + GY) / 3), ids = mine.slice(0, most), r = Math.ceil(ids.length / c), tall = Math.min(H + GY, r * (24 + GY)), row = i => i * Math.floor(tall / r) + Math.min(i, tall % r);
   page(win(focus), L, 1, mid, H);
   ids.forEach((id, i) => { const k = i / c | 0; card(win(id), L + mid + GX + (i % c) * (cw + GX), 1 + row(k), cw, row(k + 1) - row(k) - GY, focus === id, false); });
-  names(slots.slice(6 * c), L + mid + GX, COLS - 1);
+  names(mine.slice(most), L + mid + GX, end - 1);
 }
 
 // ---- cells to pixels
@@ -332,22 +364,21 @@ function draw() {
 }
 const at = e => { const r = cv.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * COLS), Math.floor((e.clientY - r.top) / r.height * ROWS)]; };
 const find = ([x, y]) => [...hits].reverse().find(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)?.act;
-/** Which windows are cards. Staying: all of them, in the rail's order. Changing places: all but the open one, which leaves its place to the one it takes over from. */
-function deal() { slots = opt.spot === 'stay' ? [...mine] : mine.filter(i => i !== focus); }
-function choose(id) { if (opt.spot === 'swap' && slots.includes(id)) slots[slots.indexOf(id)] = focus; focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus({ preventScroll: true }), 0); }
-function tag(id) { tagNow = id; mine = of(id); if (!mine.includes(focus)) focus = mine[0]; deal(); }
-let back = 'two';
-cv.addEventListener('mousedown', e => { const a = find(at(e)); e.preventDefault(); if (!a) return; if (a.answer) asked = false; else if (a.tag != null) { if (of(a.tag).length) tag(a.tag); } else choose(a.tile || a.page); marks(); draw(); });
+function choose(id) { focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus({ preventScroll: true }), 0); }
+function show(ids) { mine = ids; if (!mine.includes(focus)) focus = mine[0]; }
+let back = 'side';
+cv.addEventListener('mousedown', e => { const a = find(at(e)); e.preventDefault(); if (!a) return; if (a.answer) asked = false; else if (a.at) opt.at = a.at; else if (a.tag != null) { if (of(a.tag).length) { tagNow = a.tag; show(of(a.tag)); opt.n = ''; } } else choose(a.tile || a.page); marks(); draw(); });
 cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile && opt.at === 'grid') { back = 'grid'; opt.at = 'full'; choose(a.tile); marks(); draw(); } });
 cv.addEventListener('wheel', e => { const a = find(at(e)), up = e.deltaY < 0; if (!a?.tile && !a?.page) return; e.preventDefault(); const w = win(a.tile || a.page); if (a.page) w.up = Math.max(0, (w.up || 0) + (up ? 2 : -2)); else w.scroll = Math.max(0, w.scroll + (up === ['working', 'ask'].includes(phase(w)) ? 1 : -1)); draw(); }, { passive: false });
 addEventListener('keydown', e => { if (e.key === 'Escape' && opt.at === 'full') { opt.at = back; marks(); draw(); } });
 ime.addEventListener('input', () => { win(focus).draft = ime.value; draw(); });
-function marks() { for (const k in opt) document.querySelectorAll(`[data-set=${k}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === opt[k])); document.getElementById('ask').classList.toggle('on', asked); document.body.classList.toggle('dark', dark); }
-document.querySelectorAll('[data-set]').forEach(s => s.addEventListener('click', e => { if (!e.target.dataset.v) return; if (e.target.dataset.v !== 'full') back = 'two'; else back = opt.at === 'full' ? back : opt.at; opt[s.dataset.set] = e.target.dataset.v; for (const w of W) w.scroll = 0; deal(); marks(); draw(); }));
+function marks() { for (const k in opt) document.querySelectorAll(`[data-set=${k}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === opt[k])); document.getElementById('ask').classList.toggle('on', asked); document.body.classList.toggle('dark', dark); document.getElementById('w').value = WX; document.getElementById('wn').textContent = WX + ' 列'; }
+document.querySelectorAll('[data-set]').forEach(s => s.addEventListener('click', e => { if (!e.target.dataset.v) return; if (e.target.dataset.v === 'full' && opt.at !== 'full') back = opt.at; opt[s.dataset.set] = e.target.dataset.v; if (s.dataset.set === 'n') { tagNow = D.tag; show(crowd(+opt.n)); } for (const w of W) w.scroll = 0; marks(); draw(); }));
 document.getElementById('ask').onclick = () => { asked = !asked; marks(); draw(); };
 document.getElementById('theme').onclick = () => { dark = !dark; paint(); marks(); draw(); };
 if (!still) setInterval(() => { tick++; draw(); }, 500);
-deal(); marks(); draw(); document.fonts?.ready.then(draw);
+document.getElementById('w').oninput = e => { WX = +e.target.value; marks(); draw(); };
+marks(); draw(); document.fonts?.ready.then(draw);
 </script>
 </body>
 </html>

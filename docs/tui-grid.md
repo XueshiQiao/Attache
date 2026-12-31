@@ -62,20 +62,37 @@ short, tall columns, busy ones larger): commit ea0bc56 has them.
   tmux counts output in whole seconds, so each change is read at once and once
   more 1.2 s later.
 
-## Proposed, 2026-12-31: one window open, the rest as cards
+## One window open, the rest as cards (2026-12-31, not built yet)
 
-The owner's idea, on the mockup (`docs/mockups/tui-grid.html`) and not yet
-decided: on a wide terminal a double click filling the content half wastes
-most of it, since a reply is at most 100 columns wide (`reply_width`) and the
-owner's content half is 243. So one window stays open in the middle, as its
-page is now, and the tag's windows are cards at its right.
+On a wide terminal a double click that fills the content half wastes most of
+it: a reply is at most 100 columns wide (`reply_width`) and the owner's
+content half is 243. So one window stays open in the middle, as its page is
+now, and the tag's windows are cards at its right. On the mockup,
+`docs/mockups/tui-grid.html`.
 
+Decided by the owner:
+
+- Two columns of cards beside the middle.
 - A click on a card, or on the rail, opens that window in the middle and the
-  keyboard with it. The cards stay where they are, the open one's included;
-  the mockup also has them trade places, to compare.
-- A card never has the keyboard. A permission is answered on it.
-- Two columns of cards from 218 columns of content, one from 162, below that
-  the grid as it is. The middle keeps 104 or more, a card 54 or more.
+  keyboard with it. Every card stays where it is, the open one's included;
+  they never trade places.
+- On a wide terminal ▦ opens this at once, not the grid.
+
+Proposed, for the two things the owner asked to have dealt with:
+
+- Many windows: no scrolling and none left out. All cards get lower together,
+  the rows left over going to the first ones. From ten rows a card is as it is
+  on the grid; below that the question has one row and the answer what is
+  left. At 66 rows that is 12 whole cards, 20 with three or four rows of text,
+  29 with one or two, and 44 before any is only a name at the bottom. A
+  permission whose choices do not fit is not answered on the card: a click
+  opens it in the middle.
+- The width: two columns of cards from 218 columns of content, one from 162.
+  The middle keeps 104 or more, a card 54 or more. Below 162 ▦ opens the grid.
+  Once this is open and the content half gets narrower — a tool at the right,
+  a wider rail — the cards give way and come back, and the middle never turns
+  into the grid by itself. "Grid" and "Cards" at the top right change it by
+  hand.
 
 ## Not done yet
 
