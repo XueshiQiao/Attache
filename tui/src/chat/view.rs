@@ -1249,7 +1249,9 @@ impl App {
         let shown_rows = lines.len().clamp(1, 6);
         let box_h = shown_rows as u16 + 2;
         let box_top = status_y.saturating_sub(box_h);
-        let border = Style::new().fg(if can_type && focused { paint.accent() } else { paint.faint() });
+        // An open card has the keys, so the box is not lit as if it had.
+        let takes_keys = can_type && !page.has_card();
+        let border = Style::new().fg(if takes_keys && focused { paint.accent() } else { paint.faint() });
         let top_line = format!("╭{}╮", "─".repeat(width.saturating_sub(2)));
         let mut tx = x;
         crate::overlay::put(buf, &mut tx, box_top, right, &top_line, border);
@@ -1271,7 +1273,7 @@ impl App {
             } else if page.composer.text.is_empty() && r == 0 {
                 let hint = if can_type {
                     format!("Message {}…", page.agent.as_ref().map(|a| a.label()).unwrap_or("the agent"))
-                } else if page.phase() == Some(Phase::NeedsYou) {
+                } else if page.is_asking() {
                     "Answer above first".into()
                 } else if page.panel().is_some() {
                     "A panel is open over the agent's input box".into()
@@ -1307,7 +1309,7 @@ impl App {
         let s0 = sx;
         let mut hx = s0.saturating_sub(str_width(hint) as u16).max(x + 2);
         crate::overlay::put(buf, &mut hx, bottom, s0, hint, Style::new().fg(paint.faint()));
-        crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if can_type { paint.accent() } else { paint.faint() }));
+        crate::overlay::put(buf, &mut sx, bottom, right, send, Style::new().fg(if takes_keys { paint.accent() } else { paint.faint() }));
         hits.push((Rect { x: s0, y: bottom, width: sx - s0, height: 1 }, Target::Send));
         let cursor = (can_type && focused)
             .then(|| Position { x: x + 2 + ccol as u16, y: box_top + 1 + (crow - first) as u16 })
@@ -1365,17 +1367,27 @@ impl App {
         // conversation: an answer cut off the bottom of the card is one
         // that cannot be picked. Anything else keeps to half.
         if page.approval().is_some() || page.question().is_some() {
-            page.tuner = None;
+            page.close_cards();
         }
-        let asking = page.approval().is_some() || page.question().is_some() || page.tuner.is_some();
+        let asking = page.approval().is_some() || page.question().is_some() || page.has_card();
         let most = if asking { room.saturating_sub(4).max(room / 2) } else { room / 2 };
         let mut dock = notice;
-        match &page.tuner {
-            Some(t) => dock.extend(t.lines(width, most.saturating_sub(dock.len()), paint, instant)),
+        let notice_rows = dock.len() as u16;
+        match page.card_lines(width, most.saturating_sub(dock.len()), &mut g, instant) {
+            Some(card_lines) => dock.extend(card_lines),
             None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), page.scroll > 0 || !edged, stop_label)),
         }
         dock.truncate(most);
         let dock_top = box_top.saturating_sub(dock.len() as u16);
+        // While the card has the keys, the cursor is in its search.
+        let cursor = match &page.resume_card {
+            None => cursor,
+            Some(resume_card) => resume_card
+                .caret_place(width)
+                .filter(|_| focused)
+                .map(|(caret_column, caret_row)| Position { x: x + caret_column, y: dock_top + notice_rows + caret_row })
+                .filter(|caret_position| caret_position.y < box_top),
+        };
         for (i, line) in dock.iter().enumerate() {
             draw_line(buf, x, dock_top + i as u16, right, line, &mut hits);
         }
@@ -1633,6 +1645,7 @@ impl App {
             Target::PanelKey(k) => self.panel_key(pane, k),
             Target::Send => self.send_message(pane),
             Target::Tune(what) => self.tune(pane, what),
+            Target::ResumeCard(card_action) => self.do_card_action(pane, card_action),
         }
     }
 
@@ -1640,6 +1653,8 @@ impl App {
         let at = Position { x: mouse.column, y: mouse.row };
         match mouse.kind {
             MouseEventKind::Moved => self.chat.hover = self.chat_hit(at),
+            MouseEventKind::ScrollUp if self.scroll_card(pane, self.chat_hit(at).as_ref(), -1) => {}
+            MouseEventKind::ScrollDown if self.scroll_card(pane, self.chat_hit(at).as_ref(), 1) => {}
             MouseEventKind::ScrollUp => {
                 if let Some(page) = self.h.chat.pages.get_mut(pane) {
                     page.scroll += 3;
@@ -1836,6 +1851,9 @@ impl App {
                 _ => {}
             }
         }
+        if page.resume_card.is_some() {
+            return self.resume_card_key(pane, key);
+        }
         if page.tuner.is_some() && !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
             return self.tuner_key(pane, key);
         }
@@ -1926,6 +1944,9 @@ impl App {
     }
 
     pub fn chat_paste(&mut self, pane: &str, text: &str) {
+        if self.paste_into_card(pane, text) {
+            return;
+        }
         if let Some(page) = self.h.chat.pages.get_mut(pane) {
             page.composer.insert(text);
         }

@@ -50,6 +50,10 @@ pub enum Request {
     Models { pane: String },
     /// `model`: a switch to this one.
     Model { pane: String, model: String, level: Option<String> },
+    /// `conversations`: what this pane's agent can go back to.
+    Conversations { pane: String },
+    /// `resume`: this pane's agent, to one of them.
+    Resume { pane: String },
     Reveal(Vec<String>),
     Seen,
     /// A page of the repository's pull requests or issues; `append` when it

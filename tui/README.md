@@ -162,6 +162,17 @@ says it switched, and when Claude warns that the conversation is cached for
 the current model, its warning is shown there to agree to. An agent that is
 working, or has unsent text in its own input box, is not switched.
 
+A bare `/resume` (or `/continue`) in the draft opens a card that lists the
+conversations the agent can go back to, newest first, instead of the agent's
+own list in its terminal. ↑↓ or the wheel chooses, typing searches (every word,
+in titles and branches), Enter resumes, Esc closes; a click chooses and a
+second one resumes. The one this pane is on is marked, and one that is open in
+another window is gone to rather than opened twice. The page changes when the
+agent has. If Claude asks something first — it does for a long conversation
+left for long — its question is shown over the draft, to answer there. An agent
+that is working, or has unsent text in its own input box, is left alone. With
+an id or a name after it, `/resume` goes to the agent as typed.
+
 The agents dashboard (`Ctrl-] a`) shows every agent on every host at once:
 the ones waiting on you in a band at the top (only when someone is), a
 board below — a column per tag, the same tag on two hosts one column, a

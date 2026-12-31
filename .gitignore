@@ -19,3 +19,6 @@ Tools/testbed/testbed.sshconfig
 
 # What packaging/build-release.sh makes.
 packaging/out/
+
+# The Python checks under Tools/.
+__pycache__/

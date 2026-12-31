@@ -22,6 +22,8 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `agents --watch [--pane %N]` | clients | the same, pushed whenever it changes; with `--pane`, that pane's `screen` too |
 | `models <claude\|agy>` | clients | the models that agent offers and the effort levels each takes, from the agent itself (0.5.1) |
 | `model <%pane> --set <base64 id> [--effort <level>] [--reread]` | clients | switches the agent in a pane, and says what the agent answered (0.5.1) |
+| `conversations <%pane>` | clients | the saved conversations the agent in a pane can go back to, newest first (0.6.2) |
+| `resume <%pane> --to <id>` | clients | makes that agent go back to one, and says once it is there (0.6.2) |
 | `screen <%pane>` | clients | what Claude has on screen that a client may act on: its input box, a permission menu, a panel, the working line |
 | `seen <kind> <conversation>` | clients | the person looked at it: Done becomes Idle |
 | `rename <%pane> --name <base64>` | clients | makes the name the pane's title, which the program in it can then no longer change; an empty name gives the title back |
@@ -429,6 +431,41 @@ command with `--reread` agrees to it. The other reasons: `working`, `draft`
 `no_session_key` (Claude Code before 2.1.257, or the key bound elsewhere),
 `no_picker`, `picker_changed`, `refused` (`said` has its words),
 `unconfirmed` (it may have switched), `enter_withheld`, `busy`, `tmux`.
+
+`conversations` prints one line, for the folder the pane's agent is in:
+
+```text
+{"kind","conversations":[{"id","title","at","branch","here","open":{"pane","window"}|null}]}
+{"conversations":null,"why":"no_agent"|"not_supported"|"not_installed"|"no_answer"}
+```
+
+The list is the one the agent's own `/resume` opens on. For Claude, the
+transcripts of that project's folder without those of `claude -p`, the SDK and
+`/loop`, which its list leaves out too, nor those with nothing but commands in
+them; at most 300. For agy, the conversations a person typed in from that
+folder that `agy conversations list` still has. `title` is the name the person
+gave, else the agent's, else the last thing said, else the first; `at` is when
+it last moved, epoch seconds; `branch` is null for agy. `here` is the one this
+pane is on, and `open` says where another agent is on it: a client goes there
+rather than have two agents in one conversation, which do not see each other's
+work.
+
+`resume` types `/resume <id>` into the agent's own input box and prints
+`{"resumed":true}` once the agent's own record says it is on that conversation
+(Claude's session file, agy's presence lock), else
+`{"resumed":false,"why","said"}`. **It opens no picker and presses no key but
+the Enter after its own command**, checked to be alone in the box. The
+reasons: `asks` (Claude asks first whether a long conversation, left for long,
+is worth resuming; the question is left on its screen, a `panel` for a client
+to show), `open` (another agent is on it), `no_such_conversation`, `working`,
+`draft`, `question`, `panel`, `no_prompt`, `no_agent`, `not_supported`,
+`refused` (`said` has its words), `unconfirmed` (not there after 30 s),
+`enter_withheld`, `busy`, `tmux`.
+
+**A `/resume` that worked is written down nowhere**: Claude puts one that was
+cancelled or refused in the transcript, and nothing about one that succeeded
+in either conversation. A client that waits for a sent command to appear there
+lets go of it when the pane's `transcript` changes.
 
 `follow`'s `status` has a switch at once: Claude writes it into its
 transcript. agy's `model` there is the conversation's own, from its last step;

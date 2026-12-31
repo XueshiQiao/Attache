@@ -27,10 +27,10 @@ AGY_SET="$HOME/.gemini/antigravity-cli/settings.json"
 t() { env -u TMUX -u TMUX_PANE "$TMUX_BIN" -u -L "$SOCKET" -f /dev/null "$@"; }
 FAILED=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; FAILED=$((FAILED + 1)); fi; }
-put_back() { # copy, original: only when nothing but the model line differs
+put_back() { # copy, original: only when nothing but the model differs
     [ -f "$1" ] || return 0
     cmp -s "$1" "$2" && return 0
-    if [ "$(diff "$1" "$2" | grep '^[<>]' | grep -vc '"model"')" = 0 ]; then
+    if /usr/bin/python3 -I "$(dirname "$0")/same_but_model.py" "$1" "$2"; then
         /bin/cat "$1" > "$2"; echo "put back: $2"
     else
         cp "$1" "$2.before-modelcheck"; echo "NOT put back, more than the model changed: $2 (copy beside it)"
@@ -77,7 +77,10 @@ claude_checks() {
 
 agy_checks() {
     local p out
-    p=$(t new-window -d -P -F '#{pane_id}' -t c: -c "$ROOT" "$HOME/.local/bin/agy")
+    # In the main checkout, which it trusts: in a worktree it asks about the
+    # folder first, and every switch is refused for that question.
+    MAIN_CHECKOUT=$(git -C "$ROOT" worktree list --porcelain | head -1 | cut -d' ' -f2-)
+    p=$(t new-window -d -P -F '#{pane_id}' -t c: -c "$MAIN_CHECKOUT" "$HOME/.local/bin/agy")
     until_ "$p" '^>' || { check "agy starts" false; return; }
     sleep 1.5
     out=$(model "$p" gemini-4-neon --effort low); echo "     $out"

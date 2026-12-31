@@ -58,7 +58,6 @@ impl App {
         let images_version = chat.images.version;
         let (x, right, width) = (area.x, area.right(), area.width as usize);
         let dim = Style::new().fg(paint.dim());
-        let phase = page.phase();
         let status_y = area.bottom() - 1;
         let input_y = status_y - 1;
 
@@ -66,17 +65,18 @@ impl App {
         let room = (input_y - area.y) as usize;
         let asking = page.approval().is_some() || page.question().is_some();
         if asking {
-            page.tuner = None;
+            page.close_cards();
         }
-        let most = if asking || page.tuner.is_some() { room.saturating_sub(3).max(room / 2) } else { room / 2 };
+        let most = if asking || page.has_card() { room.saturating_sub(3).max(room / 2) } else { room / 2 };
         let mut dock = Vec::new();
         if let Some(n) = &page.notice {
             dock = wrap(&g.apply(plain(n, Style::new().fg(paint.amber()))), width, &[], &[]);
             dock.truncate(3);
         }
         let instant = std::time::Instant::now();
-        match &page.tuner {
-            Some(t) => dock.extend(t.lines(width, most.saturating_sub(dock.len()), paint, instant)),
+        let notice_rows = dock.len() as u16;
+        match page.card_lines(width, most.saturating_sub(dock.len()), &mut g, instant) {
+            Some(card_lines) => dock.extend(card_lines),
             None => dock.extend(dock_lines(page, width, &mut g, hover.as_ref(), false, "Stop")),
         }
         dock.truncate(most);
@@ -135,7 +135,7 @@ impl App {
                     }
                 }
                 let mut cx = x;
-                let mark = Style::new().fg(if can_type { paint.accent() } else { paint.faint() });
+                let mark = Style::new().fg(if can_type && !page.has_card() { paint.accent() } else { paint.faint() });
                 put(buf, &mut cx, y, right, if r == 0 { "› " } else { "  " }, bold(mark));
                 let faint = Style::new().fg(paint.faint());
                 if !page.composer.text.is_empty() {
@@ -148,7 +148,7 @@ impl App {
                     let name = page.agent.as_ref().map_or("the agent", |a| a.label());
                     let hint = match () {
                         _ if can_type => format!("Message {name}…"),
-                        _ if phase == Some(Phase::NeedsYou) => "Answer above first".into(),
+                        _ if page.is_asking() => "Answer above first".into(),
                         _ if page.panel().is_some() => "A panel is open over the agent's input box".into(),
                         _ => "The agent is not there to take a message".into(),
                     };
@@ -167,6 +167,10 @@ impl App {
             }
             if can_type && focused {
                 cursor = Some(Position { x: x + 2 + col as u16, y: top + (row - first) as u16 }).filter(|p| p.x <= right);
+            }
+            if let Some(resume_card) = page.resume_card.as_ref().filter(|_| focused) {
+                let caret_place = resume_card.caret_place(width);
+                cursor = caret_place.map(|(caret_column, caret_row)| Position { x: x + caret_column, y: dock_top + notice_rows + caret_row });
             }
 
             // The model, how full the context is and the cost, under it.
@@ -237,7 +241,7 @@ impl App {
 
         let mut placements = Vec::new();
         let mut dock = Vec::new();
-        if page.phase() == Some(Phase::NeedsYou) {
+        if page.is_asking() {
             dock = dock_lines(page, width, &mut g, hover.as_ref(), false, "Stop");
             if dock.len() > card.height as usize {
                 let (asks, about) = match (page.approval(), page.question()) {
@@ -302,6 +306,10 @@ impl App {
     /// The wheel over a tile or a card, or PageUp and PageDown on it: from the answer's
     /// beginning when it is finished, from its end while it is at work.
     pub fn scroll_tile(&mut self, pane: &str, up: bool, by: usize) {
+        let pointed_at = self.hover.and_then(|pointer_place| self.chat_hit(pointer_place));
+        if self.scroll_card(pane, pointed_at.as_ref(), if up { -1 } else { 1 }) {
+            return;
+        }
         if let Some(page) = self.h.chat.pages.get_mut(pane) {
             page.selection = None;
             let away = up == page.tile_of.1;

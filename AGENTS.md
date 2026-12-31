@@ -573,6 +573,32 @@ a new Claude Code or agy changes its picker:
 (cd host && cargo build) && Tools/ModelSwitchCheck/run.sh
 ```
 
+**Going back to a conversation has two.** `Tools/TuiResumeCheck/run_check.py`
+runs the TUI against `-L` servers with a scratch HOME and a stand-in Claude
+that does `/resume <id>` as the real one does. It holds that a bare `/resume`
+opens the page's own list and reaches the agent not at all, that a pick is
+sent as one `/resume <id>` and nothing else, that a `/resume <id>` typed whole
+leaves no "not confirmed yet" on the page, that a conversation open in another
+window is gone to, that Claude's own question is shown and answered on the
+page, and that a working agent and one with a draft are left alone. That
+question was never seen from the real Claude, which asks it only with a
+subscription, so the check has it as a panel and as a menu, with either
+status. Mutation, measured 2026-12-31: keeping sent commands when the
+conversation changes fails the "not confirmed yet" case; reading a menu only
+while Claude says it waits fails the question of an idle one.
+`Tools/ResumeCheck/run_check.py` does the list and the switch against the real
+Claude (a HOME of its own with made-up transcripts and no login, so nothing
+reaches a model) and the real agy (one one-word message, its conversation
+deleted by id afterwards), and compares our list with Claude's own, row for
+row. Run the first after touching `chat/resume_card.rs` or what a page does
+when its conversation changes, both after `host/src/resume.rs`, the second
+also when a new Claude Code or agy comes out:
+
+```sh
+(cd host && ./build-all.sh) && (cd tui && cargo build --release) && Tools/TuiResumeCheck/run_check.py
+(cd host && cargo build) && Tools/ResumeCheck/run_check.py
+```
+
 **The TUI's way out on a signal has one.** `Tools/TuiSignalCheck/run.sh`
 runs the TUI in a shell that stays when it has gone, as a terminal tab
 does, against a `-L` server with a scratch HOME, and sends it SIGTERM and

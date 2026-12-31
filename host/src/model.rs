@@ -96,7 +96,7 @@ fn list(kind: &str) -> Result<Value, &'static str> {
 
 /// A full path: a test's stand-in, PATH, then the usual places (an SSH
 /// command has the system's bare PATH; see `tmux::binary`).
-fn binary(kind: &str) -> Option<PathBuf> {
+pub(crate) fn binary(kind: &str) -> Option<PathBuf> {
     if let Some(named) = std::env::var_os(format!("ATTACHE_{}", kind.to_uppercase())).filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(named));
     }
@@ -111,7 +111,7 @@ fn binary(kind: &str) -> Option<PathBuf> {
 }
 
 /// Runs the agent's binary to its end or the timeout; what it printed.
-fn output(bin: &PathBuf, args: &[&str], stdin: &str) -> Option<String> {
+pub(crate) fn output(bin: &PathBuf, args: &[&str], stdin: &str) -> Option<String> {
     let mut child = Command::new(bin)
         .args(args)
         .current_dir(paths::home())
@@ -319,7 +319,7 @@ fn switch(pane: &str, id: &str, effort: Option<&str>, reread: bool) -> Result<En
     if agent.kind == "claude" {
         claude(&agent, model["label"].as_str().unwrap_or(id), effort, reread)
     } else {
-        agy(pane, id, effort)
+        agy(&agent, id, effort)
     }
 }
 
@@ -338,6 +338,34 @@ fn command(pane: &str, text: &str, boxed: impl Fn(&[String]) -> Option<String>) 
     press(pane, "Enter")
 }
 
+/// Whether a command of ours may be typed into the agent now: nothing is
+/// asked, no turn runs, and its own input box is there and empty — the
+/// command would join whatever the person has typed in it.
+pub(crate) fn may_type_into(this_agent: &Agent) -> Result<(), &'static str> {
+    let pane_id = this_agent.pane.id.as_str();
+    if this_agent.kind == "agy" {
+        match agy_state(&tmux::lines(&["capture-pane", "-p", "-J", "-t", pane_id])) {
+            State::NeedsYou => return Err("question"),
+            State::Working => return Err("working"),
+            _ => {}
+        }
+        return match screen::agy_box_is_empty(&screen::capture_styled(pane_id)) {
+            None => Err("no_prompt"),
+            Some(false) => Err("draft"),
+            Some(true) => Ok(()),
+        };
+    }
+    let screen_reading = Reading::from_lines(&screen::capture(pane_id));
+    input::text_allowed(&screen_reading)?;
+    if screen_reading.activity.is_some() || this_agent.state == State::Working {
+        return Err("working");
+    }
+    if !screen::claude_box_is_empty(&screen::capture_styled(pane_id)) {
+        return Err("draft");
+    }
+    Ok(())
+}
+
 fn press(pane: &str, key: &str) -> Result<(), End> {
     tmux::run(&["send-keys", "-t", pane, key]).map(|_| ()).ok_or(End::Not("tmux", None))
 }
@@ -345,7 +373,7 @@ fn press(pane: &str, key: &str) -> Result<(), End> {
 /// Asks until there is an answer. tmux says nothing to a one-shot command
 /// when a pane is redrawn, so the wait is a look every few hundredths of a
 /// second, and only while a switch is under way.
-fn wait<T>(most: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+pub(crate) fn wait<T>(most: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
     let until = Instant::now() + most;
     loop {
         if let Some(t) = look() {
@@ -362,17 +390,8 @@ const ANSWER: Duration = Duration::from_secs(4);
 
 fn claude(agent: &Agent, label: &str, effort: Option<&str>, reread: bool) -> Result<End, End> {
     let pane = agent.pane.id.as_str();
-    let rows = screen::capture(pane);
-    let read = Reading::from_lines(&rows);
-    input::text_allowed(&read).map_err(|why| End::Not(why, None))?;
-    if read.activity.is_some() || agent.state == State::Working {
-        return not("working");
-    }
-    // The command would join whatever the person has typed there.
-    if !screen::claude_box_is_empty(&screen::capture_styled(pane)) {
-        return not("draft");
-    }
-    let before = screen::claude_model_answers(&rows);
+    may_type_into(agent).map_err(|why| End::Not(why, None))?;
+    let before = screen::claude_model_answers(&screen::capture(pane));
     command(pane, "/model", screen::claude_box_text)?;
     if wait(ANSWER, || screen::picker(&screen::capture(pane))).is_none() {
         return not("no_picker");
@@ -386,7 +405,7 @@ fn claude(agent: &Agent, label: &str, effort: Option<&str>, reread: bool) -> Res
 
 /// The answer that was not there before. An earlier `/model` can still be on
 /// the screen, answered with the very words this one hopes for.
-fn newer(before: &[String], now: Vec<String>) -> Option<String> {
+pub(crate) fn newer(before: &[String], now: Vec<String>) -> Option<String> {
     (now.len() > before.len() || now.last() != before.last()).then(|| now.last().cloned()).flatten()
 }
 
@@ -494,17 +513,9 @@ fn back_out(pane: &str) {
     }
 }
 
-fn agy(pane: &str, id: &str, effort: Option<&str>) -> Result<End, End> {
-    match agy_state(&tmux::lines(&["capture-pane", "-p", "-J", "-t", pane])) {
-        State::NeedsYou => return not("question"),
-        State::Working => return not("working"),
-        _ => {}
-    }
-    match screen::agy_box_is_empty(&screen::capture_styled(pane)) {
-        None => return not("no_prompt"),
-        Some(false) => return not("draft"),
-        Some(true) => {}
-    }
+fn agy(agent: &Agent, id: &str, effort: Option<&str>) -> Result<End, End> {
+    let pane = agent.pane.id.as_str();
+    may_type_into(agent).map_err(|why| End::Not(why, None))?;
     let slug = effort.map_or_else(|| id.to_owned(), |e| format!("{id}-{e}"));
     let before = screen::agy_model_answers(&screen::capture(pane));
     command(pane, &format!("/model {slug}"), screen::agy_box_text)?;

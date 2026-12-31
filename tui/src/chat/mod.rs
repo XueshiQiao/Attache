@@ -15,6 +15,7 @@ pub mod autolink;
 pub mod composer;
 pub mod images;
 pub mod markdown;
+pub mod resume_card;
 pub mod rows;
 pub mod text;
 pub mod tile;
@@ -161,6 +162,9 @@ pub struct Page {
     /// The card that switches the model and effort, while it is open; and
     /// the last switch the agent confirmed, until its status says so itself.
     pub tuner: Option<tuner::Tuner>,
+    /// The card that goes back to an earlier conversation, while it is open;
+    /// never with the other one.
+    pub resume_card: Option<resume_card::ResumeCard>,
     pub picked: Option<tuner::Picked>,
 }
 
@@ -214,6 +218,7 @@ impl Page {
             composer_selecting: false,
             composer_press: None,
             tuner: None,
+            resume_card: None,
             picked: None,
         }
     }
@@ -222,11 +227,19 @@ impl Page {
         self.agent.as_ref().map(|a| a.phase)
     }
 
-    /// The docks follow the agent's phase as on the phone: a menu is
-    /// answered only while Claude says it waits, and a panel is offered
-    /// only while it neither waits nor works.
+    /// The docks follow the agent's phase: a menu is never one while a turn
+    /// runs, when a screen can be read halfway, and a panel is offered only
+    /// while the agent neither waits nor works. A menu does not need Claude
+    /// to say it waits: what it asks outside a turn ("Resume this
+    /// conversation?") is one too, and read as a menu it was not a panel
+    /// either, so a page with an idle agent showed nothing of it. The key is
+    /// pressed only on the very menu shown (`approval:<fp>`).
     pub fn approval(&self) -> Option<&agents::Approval> {
-        (self.phase() == Some(Phase::NeedsYou)).then_some(self.screen.approval.as_ref()).flatten()
+        self.screen.approval.as_ref().filter(|_| !matches!(self.phase(), Some(Phase::Working) | None))
+    }
+    /// Whether the person has something to answer before anything is sent.
+    pub fn is_asking(&self) -> bool {
+        self.phase() == Some(Phase::NeedsYou) || self.approval().is_some()
     }
     pub fn question(&self) -> Option<&agents::Question> {
         (self.phase() == Some(Phase::NeedsYou)).then_some(self.screen.question.as_ref()).flatten()
@@ -247,7 +260,9 @@ impl Page {
     pub fn panel(&self) -> Option<&Vec<String>> {
         // A switch goes through Claude's own picker, which is on its screen
         // for that moment: attache-host's to answer, nothing for the person.
-        if self.tuner.as_ref().is_some_and(|t| t.switching()) {
+        // So is what it draws while it opens another conversation.
+        let is_resuming = self.resume_card.as_ref().is_some_and(|resume_card| resume_card.is_resuming());
+        if is_resuming || self.tuner.as_ref().is_some_and(|t| t.switching()) {
             return None;
         }
         match self.phase() {
@@ -257,7 +272,7 @@ impl Page {
     }
 
     pub fn can_type(&self) -> bool {
-        self.agent.is_some() && self.phase() != Some(Phase::NeedsYou) && self.panel().is_none()
+        self.agent.is_some() && !self.is_asking() && self.panel().is_none()
     }
 
     /// Claude's suggested next message, while the composer is empty and a
@@ -832,6 +847,14 @@ impl App {
             page.transcript = Transcript::Loading;
             page.open.clear();
             page.scroll = 0;
+            // What was sent to the one before is not said in this one. A
+            // command that moved the agent here is over and nothing will
+            // write it down: Claude puts a `/resume` that worked in neither
+            // transcript, and it stood under the whole of the resumed
+            // conversation as "not confirmed yet" (the owner, 2026-12-31). A
+            // message may still arrive here, as one sent right after a
+            // `/clear` does, so it waits on.
+            page.pending.retain(|sent_one| !sent_one.text.starts_with('/'));
         }
         self.start_follow(pane, path, kind);
     }
@@ -954,7 +977,13 @@ impl App {
             page.composer.clear();
             return self.open_tuner(pane);
         }
-        if page.phase() == Some(Phase::NeedsYou) {
+        // So is the agent's list of conversations. With an id or a name after
+        // it, the command is the agent's own.
+        if matches!(words.as_str(), "/resume" | "/continue") && page.agent.as_ref().is_some_and(|this_agent| this_agent.is_followed()) {
+            page.composer.clear();
+            return self.open_resume_card(pane);
+        }
+        if page.is_asking() {
             page.notice = Some("Answer the question first".into());
             return;
         }

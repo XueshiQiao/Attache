@@ -362,10 +362,6 @@ pub fn panel(rows: &[String]) -> Option<Vec<String>> {
     if lines.is_empty() {
         return None;
     }
-    let names_dialog_keys = |rows: &[&str]| {
-        let footer = rows[rows.len().saturating_sub(3)..].join(" ").to_lowercase();
-        (footer.contains("esc to") && !footer.contains("esc to interrupt")) || footer.contains("enter to")
-    };
     // With the box drawn, only what is below it can name a dialog's keys
     // (a picker opened under it): the person's own draft, inside the box,
     // can say "press enter to confirm" too.
@@ -380,6 +376,20 @@ pub fn panel(rows: &[String]) -> Option<Vec<String>> {
             .map(|l| l.to_string())
             .collect(),
     )
+}
+
+fn names_dialog_keys(screen_rows: &[&str]) -> bool {
+    let last_rows = screen_rows[screen_rows.len().saturating_sub(3)..].join(" ").to_lowercase();
+    (last_rows.contains("esc to") && !last_rows.contains("esc to interrupt")) || last_rows.contains("enter to")
+}
+
+/// Whether Claude waits for a key of the person's: a panel that names the
+/// keys it takes, or a menu. A screen without the input box alone is not
+/// one; Claude has none either while it loads a conversation.
+pub fn waits_for_a_key(screen_rows: &[String]) -> bool {
+    approval(screen_rows).is_some()
+        || question(screen_rows).is_some()
+        || panel(screen_rows).is_some_and(|panel_rows| names_dialog_keys(&panel_rows.iter().map(String::as_str).collect::<Vec<_>>()))
 }
 
 // ---------------------------------------------------------------- activity
@@ -1320,17 +1330,20 @@ pub fn any_switch_question(rows: &[String]) -> Option<String> {
     switch_dialog(rows).map(|(words, _)| words)
 }
 
-/// What each `/model` on the screen was answered with, oldest first:
-/// `❯ /model` (`>` in agy) and the `⎿` under it, wrapped lines joined.
-fn model_answers(lines: &[&str], prompt: char) -> Vec<String> {
+/// What each such command on the screen was answered with, oldest first:
+/// `❯ /model` (`>` in agy) and the `⎿` under it, wrapped lines joined. In a
+/// narrow pane the command itself takes several rows.
+fn command_answers(lines: &[&str], prompt: char, is_command: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        if line.trim().strip_prefix(prompt).map(str::trim) != Some("/model") {
+        if !line.trim().strip_prefix(prompt).map(str::trim).is_some_and(&is_command) {
             continue;
         }
-        let Some(first) = lines.get(i + 1).and_then(|l| l.trim().strip_prefix('⎿')) else { continue };
+        let folded_rows = lines[i + 1..].iter().take(3).take_while(|l| l.starts_with("  ") && !l.trim().is_empty() && !l.trim().starts_with('⎿')).count();
+        let answer_row = i + 1 + folded_rows;
+        let Some(first) = lines.get(answer_row).and_then(|l| l.trim().strip_prefix('⎿')) else { continue };
         let mut said = first.trim().to_owned();
-        for more in lines[i + 2..].iter().take_while(|l| l.starts_with("     ") && !l.trim().is_empty()) {
+        for more in lines[answer_row + 1..].iter().take_while(|l| l.starts_with("     ") && !l.trim().is_empty()) {
             said = format!("{said} {}", more.trim());
         }
         out.push(said);
@@ -1339,11 +1352,17 @@ fn model_answers(lines: &[&str], prompt: char) -> Vec<String> {
 }
 
 pub fn claude_model_answers(rows: &[String]) -> Vec<String> {
-    model_answers(&trimmed(rows), '❯')
+    command_answers(&trimmed(rows), '❯', |typed_text| typed_text == "/model")
 }
 
 pub fn agy_model_answers(rows: &[String]) -> Vec<String> {
-    model_answers(&trimmed(rows), '>')
+    command_answers(&trimmed(rows), '>', |typed_text| typed_text == "/model")
+}
+
+/// The same for `/resume <id>`, which Claude keeps whole on its line and
+/// agy (1.6.6) shows without the id.
+pub fn resume_answers(screen_rows: &[String], is_agy: bool) -> Vec<String> {
+    command_answers(&trimmed(screen_rows), if is_agy { '>' } else { '❯' }, |typed_text| typed_text == "/resume" || typed_text.starts_with("/resume "))
 }
 
 /// agy's input box: a row that starts with `>` between two rules.
@@ -1356,6 +1375,16 @@ fn agy_box(lines: &[&str]) -> Option<(usize, usize)> {
 /// several rows.
 fn box_text(lines: &[&str], (top, bottom): (usize, usize), prompt: char) -> Option<String> {
     (bottom == top + 2).then(|| lines[top + 1].trim_start().strip_prefix(prompt)).flatten().map(|t| t.trim().to_owned())
+}
+
+/// Whether the agent's box holds `wanted_text` and nothing else, on however many
+/// rows a narrow pane folds it over.
+pub fn box_holds_only(screen_rows: &[String], is_agy: bool, wanted_text: &str) -> bool {
+    let shown_rows = trimmed(screen_rows);
+    let (found_box, prompt_mark) = if is_agy { (agy_box(&shown_rows), '>') } else { (input_box(&shown_rows), '❯') };
+    let Some((top_rule, bottom_rule)) = found_box else { return false };
+    let without_spaces = |any_text: &str| any_text.chars().filter(|one_char| !one_char.is_whitespace()).collect::<String>();
+    without_spaces(&shown_rows[top_rule + 1..bottom_rule].concat()).strip_prefix(prompt_mark) == Some(without_spaces(wanted_text).as_str())
 }
 
 pub fn claude_box_text(rows: &[String]) -> Option<String> {

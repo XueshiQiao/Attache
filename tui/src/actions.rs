@@ -1005,6 +1005,8 @@ impl App {
             Request::Input { pane, pending } => return self.on_input_result(pane, pending, result),
             Request::Models { pane } => return self.on_models(&pane, result),
             Request::Model { pane, model, level } => return self.on_model_set(&pane, model, level, result),
+            Request::Conversations { pane } => return self.on_conversations(&pane, result),
+            Request::Resume { pane } => return self.on_resumed(&pane, result),
             Request::Reveal(_) => return self.on_reveal(result),
             Request::Seen => return,
             Request::FolderCreate { session } => return self.on_folder_created(&session, result),
@@ -1163,6 +1165,8 @@ impl App {
             Request::Input { .. }
             | Request::Models { .. }
             | Request::Model { .. }
+            | Request::Conversations { .. }
+            | Request::Resume { .. }
             | Request::Reveal(_)
             | Request::Seen
             | Request::FolderCreate { .. }

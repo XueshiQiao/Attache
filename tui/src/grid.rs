@@ -506,7 +506,7 @@ impl App {
         if self.grid_behind() {
             let Some(pane) = self.chat_pane().filter(|_| esc) else { return false };
             // A card or a panel over the draft is what Esc closes first.
-            let open = self.h.chat.pages.get(&pane).is_some_and(|p| p.tuner.is_some() || p.panel().is_some());
+            let open = self.h.chat.pages.get(&pane).is_some_and(|p| p.has_card() || p.panel().is_some());
             if !open {
                 self.grid_back();
             }
@@ -520,7 +520,7 @@ impl App {
             return true;
         }
         match self.chat_pane() {
-            Some(pane) => esc && self.h.chat.pages.get(&pane).is_some_and(|p| p.can_stop() && p.tuner.is_none()),
+            Some(pane) => esc && self.h.chat.pages.get(&pane).is_some_and(|p| p.can_stop() && !p.has_card()),
             None => {
                 let why = if self.grid_focus().is_some() { "Double-click a terminal to use it" } else { "Click a tile first" };
                 self.status = Some((why.into(), false));

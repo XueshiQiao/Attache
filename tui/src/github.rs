@@ -309,7 +309,7 @@ fn explain(why: &str, detail: &str) -> String {
 }
 
 /// How long ago, short: `now`, `5m`, `3h`, `2d`, `6w`, `4mo`, `2y`.
-fn ago(at: i64, now: i64) -> String {
+pub(crate) fn ago(at: i64, now: i64) -> String {
     if at <= 0 {
         return String::new();
     }
