@@ -446,6 +446,23 @@ paused, not restarted. Run after touching `tui/src/sidebar.rs`:
 (cd tui && cargo build --release) && Tools/TuiToolsCheck/run.sh
 ```
 
+**New Folder… has one.** `Tools/TuiFolderCheck/run.sh` runs the TUI
+against a `-L` server with a scratch HOME, three saved projects and two
+stand-in commands. It holds that the rail's and a window's menu offer it,
+that it starts from the folder most projects are in and the first command,
+that Create makes the folder and a window in it, in front, running the
+command and carrying the lit tag, that ↑ ↓ and ▴ ▾ go through the other
+places without losing what was typed, that an empty name, a taken one and
+a place that is not there are said in the dialog as it was filled in and
+make nothing, and that no project is saved. What attache-host refuses, and
+that a folder whose window could not be made is taken away again, is
+`a_new_folder_…` in `host/tests/step6.rs`. Run after touching
+`host/src/folder.rs`, `new_folder_form`, or a dialog's fields:
+
+```sh
+(cd host && ./build-all.sh) && (cd tui && cargo build --release) && Tools/TuiFolderCheck/run.sh
+```
+
 **The TUI's splitting has one.** `Tools/TuiSplitCheck/run.sh` runs the
 TUI against a `-L` server with a scratch HOME and a window running
 `sleep`, and holds that `Ctrl-] %` and `Ctrl-] "` make a shell beside

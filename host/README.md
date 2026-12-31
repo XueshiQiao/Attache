@@ -35,6 +35,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `project open <id> --session <$N>` | clients | a new window in that session, in the folder, running the command in the person's own shell |
 | `project draft <@window>` | clients | what saving that window would start from: its name, its folder, how its agent was started |
 | `project commands [--set <base64>]` | clients | the person's often-used commands, offered when a project is saved; `--set` replaces the list (one command a line) |
+| `folder create --name <base64> --in <base64> --command <base64> --session <$N>` | clients | makes a folder and a window in it running the command (0.6.1; under `projects` below) |
 | `split <%pane> [--down] [--shell]` | clients | a new pane beside the pane (below with `--down`), in its folder, running the same agent as a new conversation, or the shell (0.3.52; "Splitting a pane" below) |
 | `pane open\|list\|say\|wait\|read\|close\|help` | agents | panes an agent opens beside its own, for a command or another agent (0.6.0; "Panes for agents" below) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
@@ -264,6 +265,20 @@ person has written a list, it is the commands their saved projects run.
 That line is always the last, so an answer without it was cut short; it
 carries `commands_why` when the list in the file cannot be edited from a
 client (written over several lines).
+That same line of `projects` has `parents` (0.6.1): the folders the saved
+projects are in, the one holding the most first, written with `~`, only
+those that are there now; the home folder when no project says otherwise.
+It is where a client offers to make a new folder.
+
+`folder create` (0.6.1) makes the folder `--name` inside the folder `--in`
+(a full path or `~/…`) and a window in it, named after it and selected,
+running the command as `project open` does (empty: a plain shell). It
+answers `{"created":true,"path","window","pane"}` or
+`{"created":false,"why"}`, and it is all or nothing: a name that is taken,
+by a folder or by anything else, is refused and what is there is not
+touched; `--in` has to exist already, since a slip in it would otherwise
+leave a wrong branch of folders behind; and when tmux makes no window the
+folder is taken away again. Nothing is saved as a project.
 
 `icons` (0.3.29): one line per `[[icon]]` of the file below, in its
 order — `folder` (a full path, `~` expanded, no trailing slash) and one of

@@ -221,6 +221,79 @@ fn opening_makes_a_window_in_the_folder_running_the_command() {
 }
 
 #[test]
+fn a_new_folder_is_made_with_a_window_in_it_or_not_at_all() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "folder");
+    let session = s.session();
+    let home = fs::canonicalize(s.home.path()).unwrap();
+    fs::create_dir(home.join("Code")).unwrap();
+    let create = |name: &str, parent: &str, command: &str, session: &str| {
+        s.json(&["folder", "create", "--name", &b64(name), "--in", &b64(parent), "--command", &b64(command), "--session", session])
+    };
+    let windows = || s.tmux(&["list-windows", "-a"]).lines().count();
+
+    // A name tmux would expand as a format; the command is an alias.
+    let o = create("it's #{pane_id}", "~/Code", "wsalias 'ran here'", &session);
+    assert_eq!(o["created"], true, "{o}");
+    let made = home.join("Code/it's #{pane_id}");
+    let (window, pane) = (o["window"].as_str().unwrap(), o["pane"].as_str().unwrap());
+    s.wait(pane, || made.join("ran here").exists());
+    assert_eq!(s.tmux(&["display-message", "-p", "-t", window, "#{window_name}|#{window_active}"]), "it's #{pane_id}|1");
+    s.wait(pane, || s.tmux(&["display-message", "-p", "-t", pane, "#{pane_current_path}"]) == made.to_str().unwrap());
+    // Nothing is saved: it is not a project until the person says so.
+    assert!(s.list().is_empty());
+
+    // No command: the shell, in the folder.
+    let o = create("plain", home.join("Code").to_str().unwrap(), "", &session);
+    let pane = o["pane"].as_str().unwrap().to_owned();
+    s.wait(&pane, || s.tmux(&["display-message", "-p", "-t", &pane, "#{pane_current_path}"]).ends_with("/Code/plain"));
+
+    // Refused, with a reason, no window and nothing made on the disk.
+    fs::write(home.join("Code/plain/kept"), "x").unwrap();
+    fs::write(home.join("Code/a file"), "x").unwrap();
+    let before = windows();
+    for (name, parent, session) in [
+        ("plain", "~/Code", session.as_str()),
+        ("a file", "~/Code", session.as_str()),
+        ("", "~/Code", session.as_str()),
+        ("..", "~/Code", session.as_str()),
+        ("a/b", "~/Code", session.as_str()),
+        ("new", "~/Cdoe", session.as_str()),
+        ("new", "Code", session.as_str()),
+        ("new", "~/Code/a file", session.as_str()),
+        // The folder is made and then there is no session for the window.
+        ("new", "~/Code", "$999"),
+    ] {
+        let o = create(name, parent, "", session);
+        assert_eq!(o["created"], false, "{name:?} in {parent}: {o}");
+        assert!(!o["why"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(windows(), before);
+    assert!(home.join("Code/plain/kept").exists());
+    assert!(!home.join("Code/new").exists() && !home.join("Cdoe").exists() && !home.join("Code/a").exists());
+    let odd = s.cli(&["folder", "create", "--name", &b64("x"), "--in", &b64("~"), "--command", "=", "--session", "probe"]);
+    assert_eq!(odd.status.code(), Some(2));
+}
+
+#[test]
+fn the_projects_say_which_folders_hold_them() {
+    let Some(tmux) = tmux_bin() else { return };
+    let s = Server::start(tmux, "parents");
+    let home = fs::canonicalize(s.home.path()).unwrap();
+    let parents = || {
+        let all = String::from_utf8_lossy(&s.cli(&["projects"]).stdout).into_owned();
+        serde_json::from_str::<Value>(all.lines().last().unwrap()).unwrap()["parents"].clone()
+    };
+    assert_eq!(parents(), serde_json::json!(["~"]));
+    fs::create_dir_all(home.join("Code")).unwrap();
+    // Home itself has no place beside it; a parent that is gone is no offer.
+    for path in ["~", "~/notes", "~/Code/a", "~/Gone/x", "/tmp/y", "~/Code/b"] {
+        assert_eq!(s.save("P", path, "")["saved"], true);
+    }
+    assert_eq!(parents(), serde_json::json!(["~/Code", "~", "/tmp"]));
+}
+
+#[test]
 fn a_draft_is_the_windows_name_and_folder() {
     let Some(tmux) = tmux_bin() else { return };
     let s = Server::start(tmux, "draft");

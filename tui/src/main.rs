@@ -134,6 +134,9 @@ pub enum Action {
     OpenProject { session: String, project: String },
     EditProject { project: String },
     NewProject,
+    /// A folder made now, and a window in it; `window` is the one whose
+    /// folder is offered as a place for it.
+    NewFolder { session: String, window: Option<String> },
     NewSession,
     ShowHidden,
     ShowTool(sidebar::Tool),
@@ -178,6 +181,7 @@ impl Action {
             Action::RestoreTitle { .. } => "↺",
             Action::ToggleTag { .. } => "◆",
             Action::NewTag { .. } | Action::NewWindow { .. } | Action::NewProject | Action::NewSession => "+",
+            Action::NewFolder { .. } => "+",
             Action::AddTool | Action::AddHost => "+",
             Action::TagColor { .. } => "◉",
             Action::DeleteTag { .. } | Action::RemoveProject { .. } => "✕",
@@ -211,6 +215,19 @@ impl Action {
     }
 }
 
+/// What New Folder… asks, filled in as far as it is.
+#[derive(Clone, Debug)]
+pub struct NewFolder {
+    pub session: String,
+    pub name: String,
+    /// The folder to make it in: any path, `places` being the ones offered.
+    pub inside: String,
+    pub places: Vec<String>,
+    /// What to start; `start` past the last one is the shell alone.
+    pub commands: Vec<String>,
+    pub start: usize,
+}
+
 /// What a dialog's confirm button does.
 #[derive(Clone, Debug)]
 pub enum Purpose {
@@ -224,6 +241,7 @@ pub enum Purpose {
     DeleteTag { tag: String },
     SaveProject { id: Option<String> },
     RemoveProject { project: String },
+    NewFolder(NewFolder),
     KillWindow { window: String },
     ClosePane { pane: String },
     /// Moving a session's only window into another, which ends the session.
@@ -366,6 +384,10 @@ pub struct HostState {
     pub cli: Option<host::Cli>,
     pub tags: Vec<host::Tag>,
     pub projects: Vec<host::Project>,
+    /// The person's often-used commands, and the folders their projects are
+    /// in: what New Folder… offers. No folders: an older attache-host.
+    pub commands: Vec<String>,
+    pub parents: Vec<String>,
     /// The pictures the person chose for their projects' folders.
     pub icons: Vec<host::ProjectIcon>,
     /// Each window's repository — its folder's name and the branch — read
@@ -454,6 +476,8 @@ impl HostState {
             cli: None,
             tags: Vec::new(),
             projects: Vec::new(),
+            commands: Vec::new(),
+            parents: Vec::new(),
             icons: Vec::new(),
             repos: HashMap::new(),
             repos_asked: 0,

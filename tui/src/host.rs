@@ -35,6 +35,8 @@ pub enum Request {
     ProjectSave,
     ProjectRemove,
     ProjectOpen { session: String },
+    /// `folder create`, whose dialog is still up, waiting for the answer.
+    FolderCreate { session: String },
     /// `split`: a new pane running the same agent.
     Split,
     /// A new tag; when made from a window's menu, it goes on that window too.
@@ -512,6 +514,18 @@ pub fn parse_projects(lines: &[String]) -> Vec<Project> {
         .collect()
 }
 
+/// The last line of `projects`: the person's often-used commands, and the
+/// folders their projects are in (empty from an attache-host before 0.6.1,
+/// which has no `folder create` either).
+pub fn parse_offers(lines: &[String]) -> (Vec<String>, Vec<String>) {
+    let Some(o) = find(lines, "commands") else { return Default::default() };
+    let list = |key: &str| -> Vec<String> {
+        let all = o.get(key).and_then(Value::as_array).into_iter().flatten();
+        all.filter_map(Value::as_str).filter(|s| !s.is_empty() && !s.contains(char::is_control)).map(str::to_string).collect()
+    };
+    (list("commands"), list("parents"))
+}
+
 pub struct Draft {
     pub name: String,
     pub path: String,
@@ -708,6 +722,15 @@ fn printable(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_last_line_of_projects_is_what_to_offer() {
+        let lines = |last: &str| vec![r#"{"id":"a1","path":"~/a","command":"x"}"#.to_string(), last.to_string()];
+        let (commands, parents) = super::parse_offers(&lines(r#"{"commands":["cyolo","claude --model 'x'"],"parents":["~/Code","~"]}"#));
+        assert_eq!((commands.len(), parents), (2, vec!["~/Code".to_string(), "~".to_string()]));
+        // An attache-host before 0.6.1.
+        assert_eq!(super::parse_offers(&lines(r#"{"commands":["cyolo"]}"#)), (vec!["cyolo".to_string()], Vec::new()));
+    }
+
     #[test]
     fn a_project_carries_its_folder_and_agent() {
         let lines = vec![

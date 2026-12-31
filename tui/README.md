@@ -69,15 +69,27 @@ always two lines, the picture's height.
 
 | where | what |
 |---|---|
-| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Split ▸ (right or down, a new agent like the pane's or a shell), Zoom Pane / Restore Panes and Close Pane… (asks first) once the window has several panes, Open in Finder, Copy Path, Save as Project…, New Window, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
-| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, Open Project ▸, New Project…, New Session… |
+| a window row | click opens it, double-click renames it, drag reorders it within its session or moves it into another (onto a session's row: first; onto a window: after it; a session's last window asks first, since tmux then ends that session), right-click: Show Terminal / Show Chat (with an agent in it), Rename…, Restore Title (once renamed: the program in the pane may title it again), Tags ▸, Split ▸ (right or down, a new agent like the pane's or a shell), Zoom Pane / Restore Panes and Close Pane… (asks first) once the window has several panes, Open in Finder, Copy Path, Save as Project…, New Window, New Folder…, Open Project ▸, New Project…, New Session…, Hide From The Sidebar, Kill This tmux Window… (asks first) |
+| a session row | click opens it, ▸/▾ folds it, double-click renames it, right-click: Rename…, New Window, New Folder…, Open Project ▸, New Project…, New Session… |
 | an agent's line inside a window | (a window split into panes with an agent in more than one) click makes that pane tmux's active one, and the chat page shows its conversation; double-click renames that agent; right-click: the window's menu, its Rename for that agent |
-| anywhere else on the rail | right-click: New Window, New Session…, Open Project ▸, New Project…, Show Hidden Windows, Tools ▸, Add Host…, Keyboard Commands… |
+| anywhere else on the rail | right-click: New Window, New Folder…, New Session…, Open Project ▸, New Project…, Show Hidden Windows, Tools ▸, Add Host…, Keyboard Commands… |
 | tmux in the middle | right-click: the current window's menu, ending in tmux's own menu |
 | "N hidden · show" | shows the session's hidden windows again (hiding never touches tmux) |
 | " Git ", " PRs ", " Issues " … at the top | opens that tool, or closes it when it is the one up; when they do not all fit, the last button is " ⋯ ", the Tools menu |
 | " ⋯ " in the tool's header | the Tools menu: every tool, grouped by what it follows, and Add Tool… |
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
+
+**New Folder…** makes a folder and opens a window in it with an agent
+already started: its name, the folder to make it in, and what to start.
+The place begins as the folder most saved projects are in and can be typed
+over; ↑ ↓ in it (or a click on ▴ ▾) go through the window's own folder and
+the folders the other projects are in. What to start is one of the
+`commands` in `~/.config/attache/config.toml` — the list the phone offers
+when a project is saved; without one, the commands the saved projects run —
+or a shell and nothing else. A name that is taken, or a place that does not
+exist, is said in the dialog and nothing is made. The folder is not saved
+as a project: Save as Project… on its window does that. It works on a
+remote host the same way, in that host's folders.
 
 A question that only needs a yes or no (Kill, Close Pane…, Delete Tag…,
 Remove Project…) is asked where the click that chose it was, with Cancel

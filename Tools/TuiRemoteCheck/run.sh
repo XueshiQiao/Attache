@@ -80,6 +80,10 @@ UsePAM no
 StrictModes no
 PidFile $RUN/sshd.pid
 SetEnv HOME=$RUN/farhome
+# sshd starts a command in the account's real home whatever HOME says, and
+# the TUI names attache-host from there: without the cd it ran the person's
+# own ~/.local/bin/attache-host, not the one it had just installed.
+ForceCommand cd "\$HOME" && exec "\$SHELL" -c "\$SSH_ORIGINAL_COMMAND"
 CFG
 mkdir -p "$RUN/farhome"
 /usr/sbin/sshd -f "$RUN/sshd_config" -E "$RUN/sshd.log" || { echo "sshd did not start"; exit 1; }
@@ -254,6 +258,16 @@ for _ in $(seq 1 10); do screen | grep -q "tool-[0-9]*-remote" && break; sleep 0
 [ -n "$far" ] && [ "$(screen | grep -o "tool-[0-9]*-remote" | head -1)" = "$far" ] && pass "back on testhost, its copy is shown again" || fail "back on testhost, its copy is shown again"
 prefix T
 click 0 "$(screen | grep -m1 'Close Echo' | python3 -c 'import sys;l=sys.stdin.read();print(l.index("Close Echo")+2)')" "$(row_of 'Close Echo')"
+
+# New Folder… makes the folder on the host its window is on, in that host's
+# home, not in this machine's.
+prefix m
+click 0 "$(screen | grep -m1 'New Folder…' | python3 -c 'import sys;l=sys.stdin.read();print(l.index("New Folder…")+2)')" "$(row_of 'New Folder…')"
+driver send-keys -t drv -l "far"; sleep 0.3; driver send-keys -t drv Enter
+for _ in $(seq 1 20); do [ "$(remote list-windows -a -F '#{pane_current_path}' | grep -c '/farhome/far$')" = 1 ] && break; sleep 0.5; done
+[ -d "$RUN/farhome/far" ] && [ ! -e "$RUN/home/far" ] && [ "$(remote display -p -t 北京: '#{pane_current_path}')" = "$(cd "$RUN" && pwd -P)/farhome/far" ] \
+    && pass "New Folder… makes the folder and its window on testhost" || fail "New Folder… makes the folder and its window on testhost ($(remote list-windows -a -F '#{pane_current_path}' | tr '\n' ' '))"
+remote kill-window -t 北京:; sleep 1.5
 
 # Clicking a host's heading folds its windows away under it; a restart
 # keeps it folded, and a second click brings them back.

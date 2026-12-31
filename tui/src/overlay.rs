@@ -460,13 +460,33 @@ pub struct Field {
     pub text: String,
     /// In characters, not bytes.
     cursor: usize,
+    /// Texts Up and Down (or a click on ▴ ▾) put in it, in a ring. Typing
+    /// anything else stays possible.
+    pub offers: Vec<String>,
 }
 
 impl Field {
     pub fn new(label: impl Into<String>, text: impl Into<String>) -> Field {
         let text = text.into();
         let cursor = text.chars().count();
-        Field { label: label.into(), text, cursor }
+        Field { label: label.into(), text, cursor, offers: Vec::new() }
+    }
+
+    /// The next offer, or the one before. What was typed joins the ring, so
+    /// looking through the offers does not lose it.
+    fn step(&mut self, back: bool) {
+        let n = self.offers.len();
+        let next = match self.offers.iter().position(|o| *o == self.text) {
+            Some(i) => (i + if back { n - 1 } else { 1 }) % n,
+            None => {
+                if !self.text.trim().is_empty() {
+                    self.offers.push(self.text.clone());
+                }
+                if back { n - 1 } else { 0 }
+            }
+        };
+        self.text = self.offers[next].clone();
+        self.cursor = self.text.chars().count();
     }
 
     fn byte_at(&self, chars: usize) -> usize {
@@ -537,6 +557,9 @@ impl Field {
     }
 }
 
+/// The cells ▴ ▾ take at the end of a field with offers, the gap included.
+const OFFER_ARROWS: u16 = 4;
+
 pub struct Choice {
     pub label: String,
     pub names: Vec<String>,
@@ -557,6 +580,12 @@ pub struct Dialog {
     pub message: Vec<String>,
     pub fields: Vec<Field>,
     pub choice: Option<Choice>,
+    /// A line under the fields that follows what is in them.
+    pub note: Option<fn(&Dialog) -> String>,
+    /// Confirmed, and waiting for the host's answer: it stays as it is, so
+    /// a refusal is said in it without it going and coming back, and takes
+    /// nothing but Cancel.
+    pub busy: bool,
     pub confirm: String,
     /// A destructive action: the first focus is Cancel, so Return alone
     /// never does it, and the button is drawn in red.
@@ -584,6 +613,8 @@ impl Dialog {
             message: Vec::new(),
             fields: Vec::new(),
             choice: None,
+            note: None,
+            busy: false,
             confirm: "OK".into(),
             destructive: false,
             error: None,
@@ -629,7 +660,7 @@ impl Dialog {
         let width = (text_w.max(self.title.width()).max(label_w + 34) + 6).max(44).min(screen.width as usize) as u16;
         let rows = 1 + 1 + self.message.len() + if self.message.is_empty() { 0 } else { 1 }
             + self.fields.len() + self.choice.is_some() as usize
-            + self.error.is_some() as usize + 2;
+            + if self.note.is_some() { 2 } else { 0 } + self.error.is_some() as usize + 2;
         let height = (rows as u16 + 2).min(screen.height);
         let cancel_w = 10;
         let confirm_w = self.confirm.width() as u16 + 4;
@@ -664,8 +695,9 @@ impl Dialog {
         let field_x = rect.x + 3 + label_w as u16 + 2;
         let field_w = rect.right().saturating_sub(field_x + 3);
         let mut fields = Vec::new();
-        for _ in &self.fields {
-            fields.push(Rect { x: field_x, y, width: field_w, height: 1 });
+        for field in &self.fields {
+            let width = if field.offers.is_empty() { field_w } else { field_w.saturating_sub(OFFER_ARROWS) };
+            fields.push(Rect { x: field_x, y, width, height: 1 });
             y += 1;
         }
         let choice = self.choice.as_ref().map(|_| {
@@ -703,6 +735,10 @@ impl Dialog {
             if focused {
                 cursor = Some(Position { x: r.x + at as u16, y: r.y });
             }
+            if !field.offers.is_empty() {
+                let mut x = r.right() + 1;
+                put(buf, &mut x, r.y, r.right() + OFFER_ARROWS, "▴ ▾", Style::new());
+            }
         }
         if let (Some(choice), Some(r)) = (&self.choice, l.choice) {
             let mut x = l.rect.x + 3;
@@ -719,6 +755,11 @@ impl Dialog {
             put(buf, &mut x, r.y, r.right(), &choice.names[choice.selected], Style::new());
             put(buf, &mut x, r.y, r.right(), " ", Style::new());
             put(buf, &mut x, r.y, r.right(), "›", arrows);
+        }
+        if let Some(note) = self.note {
+            let mut x = l.rect.x + 3;
+            let ny = l.cancel.y.saturating_sub(2 + self.error.is_some() as u16);
+            put(buf, &mut x, ny, l.rect.right() - 2, &note(self), Style::new().add_modifier(Modifier::DIM));
         }
         if let Some(error) = &self.error {
             let mut x = l.rect.x + 3;
@@ -745,12 +786,17 @@ impl Dialog {
         let count = self.cancel_index() + 1;
         match key.code {
             KeyCode::Esc => return DialogOutcome::Cancel,
+            _ if self.busy => {}
             KeyCode::Enter => {
                 return if self.focus == self.cancel_index() {
                     DialogOutcome::Cancel
                 } else {
                     DialogOutcome::Submit
                 };
+            }
+            KeyCode::Up | KeyCode::Down if self.fields.get(self.focus).is_some_and(|f| !f.offers.is_empty()) => {
+                self.fields[self.focus].step(key.code == KeyCode::Up);
+                self.error = None;
             }
             KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % count,
             KeyCode::BackTab | KeyCode::Up => self.focus = (self.focus + count - 1) % count,
@@ -776,6 +822,9 @@ impl Dialog {
     }
 
     pub fn on_paste(&mut self, text: &str) {
+        if self.busy {
+            return;
+        }
         if let Some(field) = self.fields.get_mut(self.focus) {
             field.insert(&text.replace(['\r', '\n'], " "));
         }
@@ -783,13 +832,21 @@ impl Dialog {
 
     pub fn on_click(&mut self, screen: Rect, at: Position) -> DialogOutcome {
         let l = self.layout(screen);
-        if l.confirm.contains(at) {
-            return DialogOutcome::Submit;
-        }
         if l.cancel.contains(at) {
             return DialogOutcome::Cancel;
         }
+        if self.busy {
+            return DialogOutcome::Nothing;
+        }
+        if l.confirm.contains(at) {
+            return DialogOutcome::Submit;
+        }
         for (i, r) in l.fields.iter().enumerate() {
+            if at.y == r.y && !self.fields[i].offers.is_empty() && (r.right()..r.right() + OFFER_ARROWS).contains(&at.x) {
+                self.focus = i;
+                self.fields[i].step(at.x < r.right() + 2);
+                self.error = None;
+            }
             if r.contains(at) {
                 self.focus = i;
                 let field = &mut self.fields[i];

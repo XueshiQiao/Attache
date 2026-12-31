@@ -132,6 +132,7 @@ impl App {
         // owner asked for these on every row (2026-12-07). New windows go
         // into this row's session.
         items.push(MenuItem::action("New Window", Action::NewWindow { session: session.into() }));
+        items.push(self.new_folder_item(session, Some(window)));
         items.push(self.projects_submenu(session));
         items.push(self.new_project_item());
         items.push(MenuItem::action("New Session…", Action::NewSession));
@@ -322,6 +323,8 @@ impl App {
         match self.current_session() {
             Some(session) => {
                 items.push(MenuItem::action("New Window", Action::NewWindow { session: session.clone() }));
+                let window = self.current_window().map(|w| w.id.clone());
+                items.push(self.new_folder_item(&session, window.as_deref()));
                 items.push(MenuItem::action("New Session…", Action::NewSession));
                 items.push(self.projects_submenu(&session));
             }
@@ -356,11 +359,24 @@ impl App {
         item
     }
 
+    /// New Folder…: a folder made now, and a window in it running what the
+    /// person picks. Unlike a project it opens at once and saves nothing.
+    fn new_folder_item(&self, session: &str, window: Option<&str>) -> MenuItem {
+        let action = Action::NewFolder { session: session.into(), window: window.map(str::to_string) };
+        let mut item = MenuItem::action("New Folder…", action);
+        item.enabled = self.h.cli.is_some() && !self.h.parents.is_empty();
+        if !item.enabled {
+            item.hint = Some("needs attache-host 0.6.1".into());
+        }
+        item
+    }
+
     fn session_menu(&self, session: &str) -> Vec<MenuItem> {
         vec![
             MenuItem::action("Rename…", Action::RenameSession { session: session.into() }),
             MenuItem::separator(),
             MenuItem::action("New Window", Action::NewWindow { session: session.into() }),
+            self.new_folder_item(session, None),
             self.projects_submenu(session),
             self.new_project_item(),
             MenuItem::action("New Session…", Action::NewSession),
@@ -647,6 +663,28 @@ impl App {
                 let home = std::env::var("HOME").unwrap_or_default();
                 self.overlay = Some(Overlay::Dialog(project_form("New project", None, "", &home, "")));
             }
+            Action::NewFolder { session, window } => {
+                // First where most projects are, then the window's own
+                // folder, then where the other projects are.
+                let mut places = self.h.parents.clone();
+                let here = window.and_then(|w| self.window(&w).map(|w| w.path.clone())).filter(|p| p.starts_with('/'));
+                if let Some(here) = here {
+                    let here = if self.h.tmux.is_remote() { here } else { with_tilde(&here) };
+                    places.retain(|p| *p != here || Some(p) == self.h.parents.first());
+                    if places.first() != Some(&here) {
+                        places.insert(places.len().min(1), here);
+                    }
+                }
+                // Someone who has saved no command and no project is still
+                // offered the two agents this program reads.
+                let mut commands = self.h.commands.clone();
+                if commands.is_empty() {
+                    commands = vec!["claude".into(), "agy".into()];
+                }
+                let inside = places.first().cloned().unwrap_or_default();
+                let form = crate::NewFolder { session, name: String::new(), inside, places, commands, start: 0 };
+                self.overlay = Some(Overlay::Dialog(new_folder_form(form)));
+            }
             Action::RemoveProject { project } => {
                 let Some(p) = self.h.projects.iter().find(|p| p.id == project) else { return };
                 let mut d = Dialog::new(format!("Remove project “{}”?", p.name), Purpose::RemoveProject { project: project.clone() });
@@ -748,6 +786,33 @@ impl App {
                 ]);
                 if let Some(cli) = self.h.cli.clone() {
                     cli.run(args, Request::ProjectSave, self.events.clone());
+                }
+            }
+            Purpose::NewFolder(mut form) => {
+                form.name = name;
+                form.inside = dialog.field(1).to_string();
+                form.start = dialog.choice.as_ref().map_or(0, |c| c.selected);
+                let wrong = if form.name.is_empty() {
+                    Some("The new folder needs a name.")
+                } else if form.name.contains('/') {
+                    Some("A name has no / in it; the folder to make it in goes in Inside.")
+                } else {
+                    None
+                };
+                if let Some(wrong) = wrong {
+                    dialog.error = Some(wrong.into());
+                    self.overlay = Some(Overlay::Dialog(dialog));
+                } else if tmux::is_id(&form.session, '$') && self.h.cli.is_some() {
+                    let command = form.commands.get(form.start).cloned().unwrap_or_default();
+                    let (name, inside, command) = (host::b64(&form.name), host::b64(&form.inside), host::b64(&command));
+                    let session = form.session.clone();
+                    self.cli_run(
+                        vec!["folder", "create", "--name", &name, "--in", &inside, "--command", &command, "--session", &session],
+                        Request::FolderCreate { session: session.clone() },
+                    );
+                    dialog.busy = true;
+                    dialog.error = None;
+                    self.overlay = Some(Overlay::Dialog(dialog));
                 }
             }
             Purpose::NewSession => {
@@ -893,6 +958,48 @@ impl App {
         self.reload_icons();
     }
 
+    /// The window attache-host made and names under `key` in its answer:
+    /// it carries the lit tags, so it lands in the list being looked at,
+    /// and comes to the front.
+    fn show_made(&mut self, session: &str, lines: &[String], key: &str) {
+        let window = host::find(lines, key)
+            .and_then(|o| o.get("window").and_then(|w| w.as_str()).map(str::to_string))
+            .filter(|w| tmux::is_id(w, '@'));
+        let tags = self.lit_tags();
+        if let (Some(w), false) = (&window, tags.is_empty()) {
+            self.set_window_tags(w, tags);
+        }
+        self.select(session, window.as_deref());
+        self.h.refresh_wanted = true;
+    }
+
+    /// Made, the dialog goes and the window is in front; refused, the
+    /// dialog says why, as it was filled in. Someone who left it meanwhile
+    /// is told in the status line.
+    fn on_folder_created(&mut self, session: &str, result: Result<Vec<String>, String>) {
+        let why = match &result {
+            Ok(lines) => host::refusal(lines, "created"),
+            Err(why) => Some(why.lines().next().unwrap_or("attache-host did not answer").to_string()),
+        };
+        let waiting = match &mut self.overlay {
+            Some(Overlay::Dialog(d)) if d.busy && matches!(d.purpose, Purpose::NewFolder(_)) => Some(d),
+            _ => None,
+        };
+        match (why, waiting) {
+            (Some(why), Some(d)) => {
+                d.busy = false;
+                d.error = Some(why);
+            }
+            (Some(why), None) => self.status = Some((format!("New folder: {why}"), true)),
+            (None, waiting) => {
+                if waiting.is_some() {
+                    self.overlay = None;
+                }
+                self.show_made(session, &result.unwrap_or_default(), "created");
+            }
+        }
+    }
+
     pub fn on_cli(&mut self, request: Request, result: Result<Vec<String>, String>) {
         let request = match request {
             Request::Input { pane, pending } => return self.on_input_result(pane, pending, result),
@@ -900,6 +1007,7 @@ impl App {
             Request::Model { pane, model, level } => return self.on_model_set(&pane, model, level, result),
             Request::Reveal(_) => return self.on_reveal(result),
             Request::Seen => return,
+            Request::FolderCreate { session } => return self.on_folder_created(&session, result),
             Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
             Request::GitHubOne { serial } => return self.github_read(serial, result),
             // An attache-host from before `restore` answers with an error;
@@ -931,7 +1039,10 @@ impl App {
                     self.h.tags = tags;
                 }
             }
-            Request::Projects => self.h.projects = host::parse_projects(&lines),
+            Request::Projects => {
+                self.h.projects = host::parse_projects(&lines);
+                (self.h.commands, self.h.parents) = host::parse_offers(&lines);
+            }
             Request::RestoreResume => match host::refusal(&lines, "resumed") {
                 Some(why) => fail(self, why),
                 None => {
@@ -1022,17 +1133,7 @@ impl App {
             }
             Request::ProjectOpen { session } => match host::refusal(&lines, "opened") {
                 Some(why) => fail(self, why),
-                None => {
-                    let window = host::find(&lines, "opened")
-                        .and_then(|o| o.get("window").and_then(|w| w.as_str()).map(str::to_string))
-                        .filter(|w| tmux::is_id(w, '@'));
-                    let tags = self.lit_tags();
-                    if let (Some(w), false) = (&window, tags.is_empty()) {
-                        self.set_window_tags(w, tags);
-                    }
-                    self.select(&session, window.as_deref());
-                    self.h.refresh_wanted = true;
-                }
+                None => self.show_made(&session, &lines, "opened"),
             },
             Request::TagSave { put_on } => match host::refusal(&lines, "saved") {
                 Some(why) => fail(self, why),
@@ -1064,6 +1165,7 @@ impl App {
             | Request::Model { .. }
             | Request::Reveal(_)
             | Request::Seen
+            | Request::FolderCreate { .. }
             | Request::GitHubList { .. }
             | Request::GitHubOne { .. }
             | Request::Restore
@@ -1204,6 +1306,38 @@ fn project_form(title: &str, id: Option<String>, name: &str, path: &str, command
     d.fields.push(Field::new("Command", command));
     d.confirm = "Save".into();
     d.ready()
+}
+
+fn new_folder_form(form: crate::NewFolder) -> Dialog {
+    let mut d = Dialog::new("New folder", Purpose::NewFolder(form.clone()));
+    d.message = vec!["Makes the folder and opens a window in it, running what you pick.".into()];
+    d.fields.push(Field::new("Name", form.name));
+    let mut inside = Field::new("Inside", form.inside);
+    inside.offers = form.places;
+    d.fields.push(inside);
+    let mut names: Vec<String> = form.commands.iter().map(|c| elided(c, 40)).collect();
+    names.push("a shell, nothing else".into());
+    d.choice = Some(Choice { label: "Start".into(), selected: form.start.min(names.len() - 1), names, colors: Vec::new() });
+    d.note = Some(|d| {
+        let name = if d.field(0).is_empty() { "…" } else { d.field(0) };
+        let place = d.field(1).trim_end_matches('/');
+        if d.busy { format!("Creating {place}/{name} …") } else { format!("Creates {place}/{name}") }
+    });
+    d.confirm = "Create".into();
+    d.ready()
+}
+
+fn elided(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).chain(['…']).collect() }
+}
+
+/// A folder of this machine with `~` for the home folder.
+fn with_tilde(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => path.to_string(),
+    }
 }
 
 /// The folder for a menu hint: `~` for the home folder, and at most 36

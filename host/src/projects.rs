@@ -29,17 +29,17 @@ use crate::agents::{self, tidy_name, tmux_literal};
 use crate::fsutil::safe_id;
 use crate::host::RealHost;
 use crate::input::decode;
-use crate::{config, paths, tmux};
+use crate::{config, folder, paths, tmux};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const HEADER: &str = "[[project]]";
 /// The longest command kept, in characters.
-const COMMAND_MAX: usize = 4000;
+pub(crate) const COMMAND_MAX: usize = 4000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
@@ -732,7 +732,7 @@ fn parse_aliases(text: &str) -> HashMap<String, String> {
 
 /// `~` and `~/…` are the home folder of whoever runs this, so one file can
 /// be shared between hosts whose home folders differ.
-fn expand(path: &str) -> PathBuf {
+pub(crate) fn expand(path: &str) -> PathBuf {
     if path == "~" {
         paths::home()
     } else if let Some(rest) = path.strip_prefix("~/") {
@@ -745,7 +745,7 @@ fn expand(path: &str) -> PathBuf {
 /// A path that means the same folder whoever resolves it. A relative one,
 /// which only a hand-written block can hold, would be checked against this
 /// process's folder and then opened against the session's.
-fn is_full_path(path: &str) -> bool {
+pub(crate) fn is_full_path(path: &str) -> bool {
     path.starts_with('/') || path == "~" || path.starts_with("~/")
 }
 
@@ -767,12 +767,12 @@ pub(crate) fn fail(what: &str, why: &str) -> i32 {
 }
 
 /// The value after `flag`, base64-decoded into text.
-fn text_arg(args: &[String], flag: &str) -> Option<String> {
+pub(crate) fn text_arg(args: &[String], flag: &str) -> Option<String> {
     let at = args.iter().position(|a| a == flag)?;
     String::from_utf8(decode(args.get(at + 1)?)?).ok()
 }
 
-fn plain_arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+pub(crate) fn plain_arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let at = args.iter().position(|a| a == flag)?;
     args.get(at + 1).map(String::as_str)
 }
@@ -792,7 +792,7 @@ pub fn run_list(_args: &[String]) -> i32 {
             // Always the last line, so a client can tell a whole answer
             // from one cut short. `commands_why` is there when the list is
             // the person's own writing and cannot be edited from a client.
-            let mut last = json!({ "commands": commands(&text) });
+            let mut last = json!({ "commands": commands(&text), "parents": folder::parents(&list(&text)) });
             if let Some(why) = commands_refusal(&text) {
                 last["commands_why"] = json!(why);
             }
@@ -835,7 +835,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// `$3`, `@12`: a tmux id, which cannot carry anything but digits.
-fn is_id(s: &str, sigil: char) -> bool {
+pub(crate) fn is_id(s: &str, sigil: char) -> bool {
     s.strip_prefix(sigil)
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -937,31 +937,37 @@ fn run_open(id: &str, session: &str) -> i32 {
     if !dir.is_dir() {
         return fail("opened", &format!("the folder is not there: {}", dir.display()));
     }
+    match open_window(session, &dir, &ws.name, &ws.command) {
+        Ok((window, pane)) => {
+            println!("{}", json!({ "opened": true, "id": ws.id, "window": window, "pane": pane }));
+            0
+        }
+        Err(why) => fail("opened", &why),
+    }
+}
+
+/// A new window in `session`, in `dir`, named and selected, running
+/// `command` (empty: the shell tmux starts): its window and pane ids, or
+/// why there is none.
+pub(crate) fn open_window(session: &str, dir: &Path, name: &str, command: &str) -> Result<(String, String), String> {
     let dir = tmux_literal(&dir.to_string_lossy());
-    let name = tmux_literal(&tidy_name(&ws.name));
+    let name = tmux_literal(&tidy_name(name));
     let target = format!("{session}:");
     let shell = default_shell();
-    let script = format!("eval {}; exec {} -l", quote_for(&shell, &ws.command), quote_for(&shell, &shell));
+    let script = format!("eval {}; exec {} -l", quote_for(&shell, command), quote_for(&shell, &shell));
     let mut args = vec![
         "new-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", &target, "-c", &dir, "-n", &name,
     ];
-    if !ws.command.trim().is_empty() {
+    if !command.trim().is_empty() {
         args.extend(["--", &shell, "-l", "-i", "-c", &script]);
     }
-    let out = match tmux::command().args(&args).stderr(Stdio::piped()).output() {
-        Ok(out) => out,
-        Err(e) => return fail("opened", &format!("cannot run tmux: {e}")),
-    };
+    let out = tmux::command().args(&args).stderr(Stdio::piped()).output().map_err(|e| format!("cannot run tmux: {e}"))?;
     if !out.status.success() {
-        return fail("opened", String::from_utf8_lossy(&out.stderr).trim());
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     let made = String::from_utf8_lossy(&out.stdout);
-    let mut ids = made.trim().split('\t');
-    println!(
-        "{}",
-        json!({ "opened": true, "id": ws.id, "window": ids.next(), "pane": ids.next() })
-    );
-    0
+    let (window, pane) = made.trim().split_once('\t').ok_or("tmux did not say which window it made")?;
+    Ok((window.to_owned(), pane.to_owned()))
 }
 
 /// `attache-host project draft <@window>`: what saving that window as a
