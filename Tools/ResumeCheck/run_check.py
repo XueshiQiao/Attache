@@ -132,9 +132,16 @@ def check_agy(check_list):
         check_list.check_that("agy: one that is not there is refused", host_answer.get("why") == "no_such_conversation", host_answer)
     finally:
         tmux_server.stop_server()
-        time.sleep(1)
-        # By its id, so nothing else can match.
-        subprocess.run([AGY_PROGRAM, "conversations", "clean", "--yes", made_ids[0]], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        # By its id, so nothing else can match. An agy still on its way out
+        # can hold it: two runs of 2026-12-31 left theirs behind, unsaid.
+        clean_command = [AGY_PROGRAM, "conversations", "clean", "--yes", made_ids[0]]
+        for _attempt in range(8):
+            time.sleep(1)
+            clean_run = subprocess.run(clean_command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+            is_deleted = "Deleted 1 " in clean_run.stdout
+            if is_deleted:
+                break
+        check_list.check_that("agy: and its conversation is deleted again", is_deleted, clean_run.stdout + clean_run.stderr)
 
 
 def run_checks():
