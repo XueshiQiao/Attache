@@ -36,7 +36,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use crate::agents::Phase;
+use crate::agents::{AgentRow, Phase};
 use crate::chat::Later;
 use crate::chat::text::Paint;
 use crate::control::Tag;
@@ -273,11 +273,20 @@ impl App {
             .iter()
             .zip(rects)
             .map(|(w, rect)| {
-                let page = self.window_agent(&w.id).filter(|a| a.is_followed()).map(|a| a.pane.clone());
+                let page = self.grid_agent(&w.id).filter(|a| a.is_followed()).map(|a| a.pane.clone());
                 Spot { window: w.id.clone(), rect, page: page.is_some(), pane: page.unwrap_or_else(|| w.pane.clone()) }
             })
             .collect();
         Some((spots, rest))
+    }
+
+    /// The agent a window is shown by. Of several in one window a card shows
+    /// the one that needs the person, whichever pane was used last: the others
+    /// are not in sight anywhere to say so. A tile does not, since it may have
+    /// the keyboard, and would turn to another agent under it.
+    fn grid_agent(&self, window: &str) -> Option<&AgentRow> {
+        let asks = self.cards_up().then(|| self.window_agents(window).into_iter().find(|a| a.phase == Phase::NeedsYou)).flatten();
+        asks.or_else(|| self.window_agent(window))
     }
 
     /// The cards while they are at the side.
@@ -558,10 +567,14 @@ impl App {
                     return self.act(&spot.pane, target);
                 }
                 self.focus = Focus::Tmux;
-                if self.current_window().is_none_or(|w| w.id != spot.window) {
-                    if let Some(w) = self.window(&spot.window).cloned() {
-                        self.select(&w.session, Some(&w.id));
-                    }
+                let Some(w) = self.window(&spot.window).cloned() else { return };
+                // To the agent that asks, when the card shows that one and
+                // not the pane used last.
+                let asks = self.grid_agent(&w.id).is_some_and(|a| a.phase == Phase::NeedsYou);
+                if asks && w.pane != spot.pane {
+                    self.select_pane(&w.session, &w.id, &spot.pane);
+                } else if self.current_window().is_none_or(|c| c.id != w.id) {
+                    self.select(&w.session, Some(&w.id));
                 }
             }
             MouseEventKind::Down(MouseButton::Right) => {
@@ -666,8 +679,8 @@ impl App {
 
     /// A window's state in a word, and its colour: attache-host's word for
     /// its agent, or that it is a terminal.
-    fn grid_state(&self, window: &str, paint: Paint) -> (&'static str, Color, Option<Phase>) {
-        match self.window_agent(window) {
+    fn grid_state(&self, agent: Option<&AgentRow>, paint: Paint) -> (&'static str, Color, Option<Phase>) {
+        match agent {
             Some(a) => match a.phase {
                 Phase::NeedsYou => ("needs you", paint.amber(), Some(Phase::NeedsYou)),
                 Phase::Working => ("working", paint.accent(), Some(Phase::Working)),
@@ -742,7 +755,7 @@ impl App {
         let shown = if rest.is_empty() || spots.is_empty() { String::new() } else { format!(", {} shown", spots.len()) };
         put(buf, &mut x, content.y, close_x, &format!("  {n} window{}{shown}   ", if n == 1 { "" } else { "s" }), dim);
         let states: Vec<_> =
-            spots.iter().map(|s| &s.window).chain(rest).map(|w| self.grid_state(w, paint)).collect();
+            spots.iter().map(|s| &s.window).chain(rest).map(|w| self.grid_state(self.grid_agent(w), paint)).collect();
         for (phase, label) in [(Phase::NeedsYou, "need you"), (Phase::Working, "working"), (Phase::Done, "done")] {
             let these: Vec<_> = states.iter().filter(|s| s.2 == Some(phase)).collect();
             if let Some(first) = these.first() {
@@ -762,7 +775,9 @@ impl App {
         let mut hits = Vec::new();
         self.draw_grid_top(buf, stage.half, &spots, &rest, paint, &mut hits);
         let open = self.current_window().map(|w| w.id.clone());
-        let ground = self.draw_heading(buf, stage.frame, open.as_deref(), true, paint);
+        // Over the page it is the agent on it; its card tells of the others.
+        let agent = open.as_deref().and_then(|id| self.window_agent(id));
+        let ground = self.draw_heading(buf, stage.frame, open.as_deref(), agent, true, paint);
         self.draw_edge(buf, stage.frame, ground, paint);
         self.round_tile(buf, stage.frame, true, ground, paint);
         hits.push((Rect { height: HEAD, ..stage.frame }, Hit::Heading));
@@ -796,7 +811,7 @@ impl App {
                 embed::draw_captured(lines, cols, buf, text, self.outer.truecolor);
             }
         }
-        let ground = self.draw_heading(buf, r, Some(&spot.window), on, paint);
+        let ground = self.draw_heading(buf, r, Some(&spot.window), self.grid_agent(&spot.window), on, paint);
         self.round_tile(buf, r, false, ground, paint);
     }
 
@@ -821,7 +836,7 @@ impl App {
             put(buf, &mut x, r.bottom() - 1, r.right() - 2, "view only — double-click to use it", Style::new().fg(paint.dim()));
         }
 
-        let ground = self.draw_heading(buf, r, Some(&spot.window), on, paint);
+        let ground = self.draw_heading(buf, r, Some(&spot.window), self.grid_agent(&spot.window), on, paint);
         if on {
             self.draw_edge(buf, r, ground, paint);
         }
@@ -830,15 +845,15 @@ impl App {
     }
 
     /// The two rows over a tile, a card or the window in the middle: its
-    /// entry on the rail, and what it is doing. Returns their ground. `on`:
-    /// it is the window in front.
-    fn draw_heading(&self, buf: &mut Buffer, r: Rect, id: Option<&str>, on: bool, paint: Paint) -> Color {
+    /// entry on the rail, and what `agent` in it is doing. Returns their
+    /// ground. `on`: it is the window in front.
+    fn draw_heading(&self, buf: &mut Buffer, r: Rect, id: Option<&str>, agent: Option<&AgentRow>, on: bool, paint: Paint) -> Color {
         let accent = self.rail_highlight().0.map_or(paint.accent(), |(_, ground)| ground);
         let Some(window) = id.and_then(|id| self.window(id)).cloned() else {
             fill(buf, Rect { height: HEAD.min(r.height), ..r }, Some(accent));
             return accent;
         };
-        let (word, colour, phase) = self.grid_state(&window.id, paint);
+        let (word, colour, phase) = self.grid_state(agent, paint);
         let asks = phase == Some(Phase::NeedsYou);
         let ground = match () {
             _ if on => accent,
@@ -858,7 +873,6 @@ impl App {
             put(buf, &mut x, y, r.right(), &" ".repeat(r.width as usize), base);
         }
         self.draw_picture_on(buf, r.x + 1, r.y, r.right(), &window, ground);
-        let agent = self.window_agent(&window.id);
         let since = agent.filter(|a| a.since > 0).map(|a| age(a.since, crate::rail::now()));
         // An idle window says only for how long; the others say what.
         let state = match (phase, since) {
@@ -941,7 +955,7 @@ impl App {
         let card = Style::new().bg(paint.desk());
         let mut x = content.x;
         put(buf, &mut x, y, right, &" ".repeat(content.width as usize), card);
-        let mut order: Vec<(&String, (&str, Color, Option<Phase>))> = rest.iter().map(|id| (id, self.grid_state(id, paint))).collect();
+        let mut order: Vec<(&String, (&str, Color, Option<Phase>))> = rest.iter().map(|id| (id, self.grid_state(self.grid_agent(id), paint))).collect();
         order.sort_by_key(|(_, s)| s.2 != Some(Phase::NeedsYou));
         x = content.x + 1;
         put(buf, &mut x, y, right, &format!("+{} ", rest.len()), card.fg(paint.dim()).add_modifier(Modifier::BOLD));

@@ -514,7 +514,7 @@ case. Run after touching `chat/composer.rs` or the draft's clicks in
 (cd tui && cargo build --release) && Tools/TuiComposerCheck/run.sh
 ```
 
-**The TUI's grid has two, which can run at once.** `Tools/TuiGridCheck/run.sh`
+**The TUI's grid has three, which can run at once.** `Tools/TuiGridCheck/run.sh`
 is of the tiles, and runs the TUI against a `-L` server with a scratch HOME, twelve windows tagged Dev and one
 tagged Daily: stand-in Claudes (`claude.sh`) that are idle, working or asking
 permission, and a plain terminal. It holds that ▦ on a chip opens the grid;
@@ -541,13 +541,16 @@ that a terminal is usable in the middle, that narrower the cards go before the
 middle does, and — on every frame the TUI drew, not on looks at the screen —
 that no frame of a switch has one window's name over another's page. Mutation,
 measured 2026-12-31: without `hold_drawing` that fails for leaving a terminal.
-Run both after touching
+`split_cards.py` is of windows split into panes beside those cards: that the
+middle has one conversation, on every frame, with a tab for each agent, its
+terminal every pane, and that the card is of the agent that asks and opens
+it. Run all three after touching
 `tui/src/grid.rs`, `chat/tile.rs`, or `select`. With `SNAP=<dir>` run.sh also
 checks each heading's picture and keeps the nine tiles as a frame with its
 colours, for a look at what no text shows:
 
 ```sh
-(cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh && Tools/TuiGridCheck/cards.sh
+(cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh && Tools/TuiGridCheck/cards.sh && python3 -I Tools/TuiGridCheck/split_cards.py
 ```
 
 **Switching the model has two.** `Tools/TuiModelCheck/run.sh` runs the TUI

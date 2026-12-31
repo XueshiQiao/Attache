@@ -568,11 +568,20 @@ impl App {
         let (spots, _) = if self.grid_behind() || self.cards_up() { self.grid_layout().unwrap_or_default() } else { Default::default() };
         let says = |pane: &str| self.h.chat.agents.iter().any(|a| a.pane == pane && matches!(a.phase, Phase::NeedsYou | Phase::Working));
         let mut kept = watched.clone();
-        for s in spots.into_iter().filter(|s| s.page && !watched.contains(&s.pane)).collect::<Vec<_>>() {
-            if self.grid_behind() || says(&s.pane) {
-                watched.push(s.pane.clone());
+        for s in spots.into_iter().filter(|s| s.page) {
+            // A card can turn to another agent of its window, and the page in
+            // the middle has a tab for each: all of them are at hand.
+            let others = if self.cards_up() { self.window_agents(&s.window) } else { Vec::new() };
+            let others = others.into_iter().filter(|a| a.is_followed()).map(|a| a.pane.clone());
+            for pane in std::iter::once(s.pane.clone()).chain(others) {
+                if kept.contains(&pane) {
+                    continue;
+                }
+                if self.grid_behind() || says(&pane) {
+                    watched.push(pane.clone());
+                }
+                kept.push(pane);
             }
-            kept.push(s.pane);
         }
         (kept, watched)
     }
@@ -592,9 +601,11 @@ impl App {
     /// every pane exactly there underneath. None when the window has one
     /// pane, shows its terminal, or does not fit the content half (another
     /// client made it bigger): then the page is drawn the old way, one at a
-    /// time with tabs.
+    /// time with tabs. So it is in the middle beside the grid's cards too: two
+    /// pages side by side there had 63 columns each (the owner, 2026-12-31);
+    /// its terminal still shows every pane.
     pub fn tiles(&self) -> Option<Vec<Tile>> {
-        if self.split == crate::Split::Rail || self.grid_up() {
+        if self.split == crate::Split::Rail || self.grid_up() || self.cards_up() {
             return None;
         }
         let window = self.current_window()?;

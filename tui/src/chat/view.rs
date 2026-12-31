@@ -1154,6 +1154,9 @@ impl App {
         let pane_count = self.pane_count(&window_id);
         let several = pane_count > 1;
         let zoomed = self.window_zoomed(&window_id);
+        // Beside the grid's cards a page is alone whatever tmux shows, so
+        // there is nothing to zoom to or to restore.
+        let zooms = several && !self.cards_up();
         // Zoomed, the page is the one pane on the screen and the tabs are
         // the way to the others; side by side, each agent has its page.
         let tabs = if tiled && !zoomed { Vec::new() } else { self.pane_tabs(pane) };
@@ -1221,7 +1224,7 @@ impl App {
         let button = " Terminal ";
         // In a window of several panes, tmux's zoom: this pane alone, or
         // all of them back.
-        let zoom = several.then_some(if zoomed { " Restore " } else { " Zoom " });
+        let zoom = zooms.then_some(if zoomed { " Restore " } else { " Zoom " });
         let room = width.saturating_sub(str_width(button) + zoom.map_or(0, |z| str_width(z) + 1) + 1);
         let head = cut(head, room);
         // The status line goes under the composer, where a terminal
@@ -1321,7 +1324,7 @@ impl App {
         let mut top = area.y;
         // Zoomed, the page says so first: the other panes are only out of
         // sight, and Restore brings them back.
-        let banner = (zoomed && several).then(|| format!("⤢ Zoomed · 1 of {pane_count} panes"));
+        let banner = (zoomed && zooms).then(|| format!("⤢ Zoomed · 1 of {pane_count} panes"));
         if !tabs.is_empty() || banner.is_some() {
             let mut runs = Vec::new();
             if let Some(b) = &banner {

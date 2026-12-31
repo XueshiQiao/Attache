@@ -198,7 +198,9 @@ card at its right, in two columns from 218. Each is headed by its picture and
 name as on the rail, with the last question, the answer to it from the
 beginning (its end while the agent works), and what it asks of you; the wheel
 reads on. A click on a card, or on the rail, opens that window in the middle
-with the keyboard, and no card moves. An answer is given on the card without
+with the keyboard, and no card moves. Of a window split into panes the middle
+has one agent's page, with a tab for each, and its terminal has every pane;
+its card is of the agent that needs you, if one does. An answer is given on the card without
 opening it. The more windows, the lower the cards: with about twenty each has
 a row of the question and three or four of the answer, and none is left out
 before there are more than forty; one too low for what its window asks says so,

@@ -80,6 +80,8 @@ Decided by the owner:
 - On a wide terminal ▦ opens this at once, not the tiles.
 - Many windows: no scrolling and none left out, all cards get lower together.
 - Narrower, the cards give way first and the middle stays.
+- One conversation at a time in the middle. Two agents side by side in one
+  window had 63 columns each there. Its terminal still shows every pane.
 
 How it works:
 
@@ -106,6 +108,13 @@ How it works:
   agent works or asks. With 28 cards that was 30 processes more than one page
   has, less than 1% of a core and no more memory (measured on made-up
   conversations of 180 rows; the longest real one had 193).
+- A window split into panes has one page here, with the tabs a page has when
+  it cannot be shown beside another (`App::tiles` is None). Beside a plain
+  terminal it is the agent's page, whichever pane was used last. Without the
+  cards the pages are side by side as before.
+- Such a window's card is of the agent that asks, if one does, and a click
+  opens that one; else of the pane used last. The middle's heading is of the
+  page under it. All its agents are followed, so a tab has its page at once.
 - Esc is the page's own here: there is nothing to go back to.
 - Leaving a terminal, tmux's drawing of the next window came a frame before
   its word that it is the current one, so an agent's own screen stood for that
