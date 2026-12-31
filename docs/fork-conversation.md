@@ -45,6 +45,13 @@ For example, in `ask1 answer1 | ask2 answer2 | ask3 (tools) answer3`: on ask3
 the copy is turns 1 and 2 with ask3 in the draft; on answer3, or on a tool
 step of turn 3, it is all three.
 
+On the phone a long press on a message selects its text, so Fork is a word to
+tap: under each message of the person's (before its number, since a floating
+button lies over the end of that line), on each finished turn's card beside
+Copy, and in the top bar's split menu for the whole conversation. The places
+are the same three. `scripts/emulator_fork_check.py` in AttacheAndroid does it
+on the emulator.
+
 Rejected: catching `/fork` typed in the page's draft. It would be a third way
 in that says neither where the copy opens nor from which message. Typed
 there, `/fork` and `/branch` still reach Claude and mean what Claude says.
