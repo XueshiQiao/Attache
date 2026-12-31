@@ -328,6 +328,8 @@ impl App {
         std::mem::swap(&mut self.h, &mut self.others[i]);
         self.front = name.to_string();
         self.embedded = embedded;
+        // It was sized before the grid was put away.
+        self.relayout();
         self.h.first_session = Some(session.to_string());
         self.h.last_session = Some(session.to_string());
         self.h.refresh_wanted = true;

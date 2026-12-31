@@ -133,7 +133,7 @@ one are gone the children go too, and the entry is that agent's again.
 | key | does |
 |---|---|
 | `a` | the agents dashboard, over the rail and the content half (below) |
-| `w` | the grid: the lit tags' windows at once (below); from a window shown large, back to it; on it, close it |
+| `w` | the grid: the lit tags' windows at once (below); from a window shown large over it, back to it; on it, close it |
 | `n` / `p` (or ↓ / ↑) | next / previous window, across sessions in rail order |
 | `1`–`9` | that window of the current session |
 | `s` / `S` | next / previous session |
@@ -191,22 +191,35 @@ attache-host's, the same `agents --watch` the rail reads; a window under the
 dashboard does not count as looked at.
 
 The grid shows a tag's windows at once in the content half: click ▦ at the
-end of a tag's chip, or `Ctrl-] w` for whatever chips are lit. Each window is
-a card headed by its picture and name as on the rail, with the last question,
-the answer to it from the beginning (its end while the agent works), and its
-permission and question buttons; the wheel reads on. The one with the
-keyboard has a draft and the status line, in rows every card keeps for them,
-so nothing moves. A click gives a tile the keyboard, which makes its window
-tmux's current one, so every other `Ctrl-]` command acts on that tile. A
-double click shows a window large, and Esc or `Ctrl-] w` goes back. Nine
-tiles at most, fewer in a small terminal (60 columns by 18 rows each at
-least), and no scrolling: the windows with no tile are names on one row at
-the bottom, one that needs you first and coloured, and a click shows it
-large. Nothing takes a tile by itself. While there is a grid Esc never stops
-an agent; Stop is a click. A window with no conversation shows its terminal,
-to look at only. tmux's windows are neither moved nor resized for any of it.
-It shows this machine's windows only, for now. `docs/tui-grid.md` has the
-design.
+end of a tag's chip, or `Ctrl-] w` for whatever chips are lit. Where the
+content half is at least 162 columns wide, one window is open in the middle,
+its whole page or terminal as without a grid, and every window of the tag is a
+card at its right, in two columns from 218. Each is headed by its picture and
+name as on the rail, with the last question, the answer to it from the
+beginning (its end while the agent works), and what it asks of you; the wheel
+reads on. A click on a card, or on the rail, opens that window in the middle
+with the keyboard, and no card moves. An answer is given on the card without
+opening it. The more windows, the lower the cards: with about twenty each has
+a row of the question and three or four of the answer, and none is left out
+before there are more than forty; one too low for what its window asks says so,
+and a click opens it. Made narrower, by a tool at the right or a wider rail,
+the half gives up cards first and the middle stays.
+
+"Grid" at the top right, or ▦ in a narrower terminal, has them as tiles
+instead: nine at most, fewer in a small terminal (60 columns by 18 rows each
+at least). A click gives a tile the keyboard, with a draft and the status line
+in rows every tile keeps for them, so nothing moves. The windows with no tile
+are names on one row at the bottom, one that needs you first. A double click
+opens a window beside the cards or, where they do not fit, shows it large, and
+Esc or `Ctrl-] w` goes back; there, and on the tiles, Esc never stops an
+agent: Stop is a click.
+
+Either way the window with the keyboard is tmux's current one, so every other
+`Ctrl-]` command acts on it. Nothing scrolls, and nothing changes places by
+itself. A window with no conversation shows its terminal, to look at only
+until it is open. tmux's windows are not moved; the one in the middle is sized
+to it, as beside a tool. It shows this machine's windows only, for now.
+`docs/tui-grid.md` has the design.
 
 Tags, projects and usage come from attache-host (`~/.local/bin/attache-host`,
 which the TUI installs at start from `host/dist/` — see "Other machines");

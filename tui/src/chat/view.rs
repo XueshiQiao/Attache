@@ -1158,15 +1158,17 @@ impl App {
         // the way to the others; side by side, each agent has its page.
         let tabs = if tiled && !zoomed { Vec::new() } else { self.pane_tabs(pane) };
         let active = !tiled || self.current_window().is_some_and(|w| w.pane == pane);
-        // While there is a grid, Esc is the way back to it and stops nothing.
-        let stop_label = if self.grid.is_some() { "Stop" } else { "Esc: Stop" };
+        // Large over the grid's tiles, Esc is the way back to them and stops
+        // nothing.
+        let stop_label = if self.grid_behind() { "Stop" } else { "Esc: Stop" };
         let focused = active && self.focus == crate::Focus::Tmux && self.overlay.is_none() && !self.prefix_pending;
         let cell = self.cell_px;
         let cwd = self.current_window().map(|w| w.path.clone());
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
-        let hover = chat.hover.clone();
+        // Two pages in one frame can offer the same thing, an answer 1 each.
+        let hover = chat.hover.clone().filter(|_| self.hover.is_some_and(|at| area.contains(at)));
         let mut hits = Vec::new();
         let Some(page) = here.pages.get_mut(pane) else { return None };
         let mut g = Ctx::new(&here.values, paint);
@@ -1545,7 +1547,7 @@ impl App {
         self.chat.hits.iter().rev().find(|(r, _)| r.contains(at)).map(|(_, t)| t.clone())
     }
 
-    fn act(&mut self, pane: &str, target: Target) {
+    pub fn act(&mut self, pane: &str, target: Target) {
         match target {
             Target::Fold(key) | Target::Row(key) => {
                 if let Some(page) = self.h.chat.pages.get_mut(pane) {

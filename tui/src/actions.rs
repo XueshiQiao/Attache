@@ -1205,6 +1205,7 @@ impl App {
         }
         self.grid_before_select(window);
         if let Some(window) = window.filter(|w| tmux::is_id(w, '@')) {
+            self.hold_drawing(window);
             self.command(format!("select-window -t {window}"));
         }
         // Always, even within the session: it also makes this TUI's client

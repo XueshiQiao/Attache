@@ -2193,6 +2193,8 @@ pub(crate) enum CornerOf {
     Head,
     /// The card's foot: nothing inside, so the terminal's own background is.
     Foot,
+    /// A foot whose row has a ground of its own: that inside.
+    Floor,
     /// The foot of the tile with the keyboard: its edge goes round it, into
     /// the row under the card where the edge's bottom is.
     Edge,
@@ -2220,6 +2222,7 @@ impl Corner {
         let of = match self.of {
             CornerOf::Head => "head",
             CornerOf::Foot => "foot",
+            CornerOf::Floor => "floor",
             CornerOf::Edge => "edge",
         };
         let hex = |(r, g, b): (u8, u8, u8)| format!("{r:02x}{g:02x}{b:02x}");
@@ -2233,6 +2236,7 @@ impl Corner {
         let of = match of {
             "head" => CornerOf::Head,
             "foot" => CornerOf::Foot,
+            "floor" => CornerOf::Floor,
             "edge" => CornerOf::Edge,
             _ => return None,
         };
@@ -2264,6 +2268,10 @@ impl Corner {
                     (card, card)
                 }
                 CornerOf::Foot => (inside(x, ch as f32 - y, radius), 0.0),
+                CornerOf::Floor => {
+                    let card = inside(x, ch as f32 - y, radius);
+                    (card, card)
+                }
                 CornerOf::Edge => {
                     let y = ch as f32 + under - y;
                     let card = inside(x, y, radius);
@@ -2468,6 +2476,8 @@ mod tests {
         assert_eq!((*head.get_pixel(0, 0), *head.get_pixel(15, 0), *head.get_pixel(0, 33), *head.get_pixel(15, 33)), (d, b, b, b));
         let foot = of(CornerOf::Foot, true);
         assert_eq!((*foot.get_pixel(15, 33), foot.get_pixel(0, 0)[3], foot.get_pixel(0, 33)[3]), (d, 0, 0));
+        let floor = of(CornerOf::Floor, false);
+        assert_eq!((*floor.get_pixel(0, 33), *floor.get_pixel(15, 33), *floor.get_pixel(0, 0)), (d, b, b));
         let edge = of(CornerOf::Edge, false);
         assert_eq!(edge.dimensions(), (cw, 2 * ch));
         // ▎ comes down into its first four columns, ▔ goes on from the

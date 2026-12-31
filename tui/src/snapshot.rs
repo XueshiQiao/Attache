@@ -2,7 +2,8 @@
 //! display. With `ATTACHE_TUI_SNAPSHOT=<dir>` every frame writes
 //! `<dir>/frame.json` — each cell's text, colours and attributes, and every
 //! picture placed with where it is — and each picture once as a PNG beside
-//! it. A renderer outside the program draws that with real fonts.
+//! it; with `ATTACHE_TUI_SNAPSHOT_ALL` too, each frame is kept as
+//! `frame-<n>.json`. A renderer outside the program draws that with real fonts.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -82,6 +83,12 @@ pub fn write(dir: &std::path::Path, buf: &Buffer, placed: &[Placement], images: 
         pictures.push(json!({"file": file, "x": p.x, "y": p.y, "cols": p.cols, "rows": p.rows, "from": p.from, "total": p.rows_total, "z": p.z}));
     }
     let frame = json!({"cols": area.width, "rows": area.height, "fg": [fg.0, fg.1, fg.2], "bg": [bg.0, bg.1, bg.2], "cells": cells, "pictures": pictures});
+    // Every frame, for a look at what is on the screen for only one of them.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if std::env::var_os("ATTACHE_TUI_SNAPSHOT_ALL").is_some() {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::write(dir.join(format!("frame-{n:05}.json")), frame.to_string());
+    }
     let tmp = dir.join("frame.json.tmp");
     if std::fs::write(&tmp, frame.to_string()).is_ok() {
         let _ = std::fs::rename(tmp, dir.join("frame.json"));

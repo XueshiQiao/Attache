@@ -341,6 +341,9 @@ pub struct Layout {
     pub content: Rect,
     /// The right tool, its header row included.
     pub side: Option<Rect>,
+    /// With a grid's cards beside the window in front: all of what is
+    /// between the rail and the tool, of which `content` is the middle.
+    pub stage: Option<grid::Stage>,
 }
 
 impl Layout {
@@ -350,6 +353,14 @@ impl Layout {
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// See `App::hold_drawing`.
+struct Held {
+    /// The window asked for.
+    to: String,
+    since: std::time::Instant,
+    drawing: ratatui::buffer::Buffer,
+}
 
 /// Everything this program knows about one host — this machine or a
 /// `[[host]]` — and every connection it holds there. The rail lists every
@@ -585,6 +596,9 @@ pub struct App {
     dash: dashboard::Dash,
     /// A tag's windows at once (Ctrl-] w, `grid.rs`).
     grid: Option<grid::Grid>,
+    /// tmux's drawing of the window being left, until tmux says the one
+    /// asked for is the current one (`hold_drawing`).
+    held: Option<Held>,
     focus: Focus,
     rail_scroll: u16,
     /// What a window row's second line shows: `sidebar_shows_git` and
@@ -940,6 +954,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
         chat: chat::Chat::default(),
         dash: dashboard::Dash::default(),
         grid: None,
+        held: None,
         focus: Focus::Tmux,
         rail_scroll: 0,
         rail_git: settings.rail_git,
@@ -1031,8 +1046,8 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
                 a.h.chat.terminal = terminal;
             });
         }
-        if let Some((up, which)) = c.grid.take().filter(|_| c.front.as_ref().is_none_or(|f| *f == app.front)) {
-            app.grid = Some(grid::Grid::new(which, up));
+        if let Some((view, which)) = c.grid.take().filter(|_| c.front.as_ref().is_none_or(|f| *f == app.front)) {
+            app.grid = Some(grid::Grid::new(which, view));
         }
         app.show_rail = c.show_rail.unwrap_or(app.show_rail);
         app.rail_width = c.rail_width.unwrap_or(app.rail_width);
@@ -1065,7 +1080,7 @@ fn run(server: Vec<String>, host: Option<String>, split: Split, carried: Option<
             show_rail: Some(app.show_rail),
             rail_width: Some(app.rail_width),
             rail_look: Some(rail::look::rail_look()),
-            grid: app.grid.as_ref().map(|g| (g.up, g.which.clone())),
+            grid: app.grid.as_ref().map(|g| (g.view, g.which.clone())),
             ..Default::default()
         };
         for name in app.host_names() {
@@ -1201,7 +1216,7 @@ fn compute_layout(size: (u16, u16), show_rail: bool, rail_width: u16, side_open:
     let content_w = if side_w > 0 { room - side_w - 1 } else { room };
     let content = Rect { x: content_x, y: 0, width: content_w.max(1), height: h };
     let side = (side_w > 0).then_some(Rect { x: content.right() + 1, y: 0, width: side_w, height: h });
-    Layout { rail, content, side }
+    Layout { rail, content, side, stage: None }
 }
 
 impl App {
@@ -1219,9 +1234,20 @@ impl App {
                 rail: Some(Rect { x: 0, y: 0, width: w, height: h }),
                 content: Rect { x: w, y: 0, width: 1, height: h },
                 side: None,
+                stage: None,
             };
         }
-        compute_layout(self.size, self.show_rail, self.rail_width, self.side_open, self.side_width)
+        let mut layout = compute_layout(self.size, self.show_rail, self.rail_width, self.side_open, self.side_width);
+        if let Some(stage) = self.cards_up().then(|| grid::stage(layout.content)).flatten() {
+            layout.content = stage.page;
+            layout.stage = Some(stage);
+        }
+        layout
+    }
+
+    /// Everything between the rail and the tool, whatever a grid makes of it.
+    pub fn content_half(&self) -> Rect {
+        compute_layout(self.size, self.show_rail, self.rail_width, self.side_open, self.side_width).content
     }
 
     fn event_loop(&mut self, screen: &mut Screen, rx: Receiver<AppEvent>) -> Result<Option<String>, String> {
@@ -1918,6 +1944,7 @@ impl App {
                 app.h.refresh_wanted = true;
                 for page in app.h.chat.pages.values_mut() {
                     page.cache = Default::default();
+                    page.brief = Default::default();
                 }
             });
         }
@@ -2316,6 +2343,9 @@ impl App {
         if let Some(side) = layout.side.filter(|s| s.contains(at)) {
             return self.side_mouse(mouse, side, &layout);
         }
+        if layout.stage.is_some_and(|s| s.half.contains(at) && !s.page.contains(at)) {
+            return self.stage_mouse(mouse);
+        }
         if layout.content.contains(at) {
             if self.grid_up() {
                 return self.grid_mouse(mouse);
@@ -2447,6 +2477,46 @@ impl App {
         }
     }
 
+    /// Another window is asked for. tmux draws it in the embedded terminal
+    /// before its word that it is the current one arrives on the control
+    /// client, and for a frame in between the new window's drawing stood
+    /// under the old one's name — an agent's own screen, where its page was
+    /// about to be (seen frame by frame, 2026-12-31). So what tmux had drawn
+    /// is kept, and shown until it says so. Only a drawing is held back:
+    /// which window is current is still tmux's to say.
+    pub fn hold_drawing(&mut self, to: &str) {
+        let shows_tmux = !self.grid_up() && (self.tiles().is_some() || self.chat_pane().is_none());
+        if !shows_tmux || self.current_window().is_none_or(|w| w.id == to) {
+            return;
+        }
+        let content = self.layout().content;
+        let mut drawing = ratatui::buffer::Buffer::empty(content);
+        embed::draw(&self.embedded.term.lock(), &mut drawing, content, self.outer.truecolor);
+        self.held = Some(Held { to: to.to_string(), since: std::time::Instant::now(), drawing });
+    }
+
+    /// tmux's drawing of the current window; the cursor, when it shows one.
+    fn draw_tmux(&mut self, buf: &mut ratatui::buffer::Buffer, area: Rect) -> Option<Position> {
+        // A window that never comes — closed as it was asked for — holds
+        // nothing back for longer than a switch takes.
+        let current = self.current_window().map(|w| w.id.clone());
+        let waiting = |h: &Held| {
+            h.drawing.area == area && h.since.elapsed() < std::time::Duration::from_millis(400) && current.as_ref().is_some_and(|c| *c != h.to)
+        };
+        if let Some(held) = self.held.take().filter(waiting) {
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    if let (Some(to), Some(from)) = (buf.cell_mut((x, y)), held.drawing.cell((x, y))) {
+                        *to = from.clone();
+                    }
+                }
+            }
+            self.held = Some(held);
+            return None;
+        }
+        embed::draw(&self.embedded.term.lock(), buf, area, self.outer.truecolor)
+    }
+
     fn draw_frame(&mut self, screen: &mut Screen) {
         self.tooltip_shown = false;
         self.build_all_rows();
@@ -2490,6 +2560,9 @@ impl App {
                 }
                 cursor = self.draw_side(buf, side, layout.side_body().unwrap());
             }
+            if let Some(stage) = &layout.stage {
+                self.draw_stage(buf, stage);
+            }
             if self.split == Split::Rail {
                 cursor = None;
             } else if self.grid_up() {
@@ -2500,9 +2573,7 @@ impl App {
             } else if let Some(tiles) = self.tiles() {
                 // A window split into panes: tmux's drawing of all of it,
                 // then a page over each agent pane that shows one.
-                let term = self.embedded.term.lock();
-                let at = embed::draw(&term, buf, layout.content, self.outer.truecolor);
-                drop(term);
+                let at = self.draw_tmux(buf, layout.content);
                 let keyboard = self.chat_pane();
                 if self.focus == Focus::Tmux && keyboard.is_none() {
                     cursor = at;
@@ -2527,8 +2598,7 @@ impl App {
                     cursor = at;
                 }
             } else {
-                let term = self.embedded.term.lock();
-                let at = embed::draw(&term, buf, layout.content, self.outer.truecolor);
+                let at = self.draw_tmux(buf, layout.content);
                 if self.focus == Focus::Tmux {
                     cursor = at;
                 }

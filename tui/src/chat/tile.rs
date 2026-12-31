@@ -19,7 +19,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
-use super::Transcript;
+use super::{Page, Transcript};
 use super::rows::{self, Element, Row};
 use super::text::{Ctx, Line, Run, Target, bold, str_width, wrap};
 use super::view::{cut, dock_lines, draw_line, element_lines, fold_line, frames, hash_of, light_hover, paint_lines, plain, source_text, unix_now};
@@ -44,7 +44,7 @@ impl App {
         let graphics = self.outer.graphics;
         let chat = &mut self.chat;
         let here = &mut self.h.chat;
-        let hover = chat.hover.clone();
+        let hover = chat.hover.clone().filter(|_| self.hover.is_some_and(|at| area.contains(at)));
         let page = here.pages.get_mut(pane)?;
         if area.height < 6 || area.width < 20 {
             return None;
@@ -58,9 +58,7 @@ impl App {
         let images_version = chat.images.version;
         let (x, right, width) = (area.x, area.right(), area.width as usize);
         let dim = Style::new().fg(paint.dim());
-        let accent = Style::new().fg(paint.accent());
         let phase = page.phase();
-        let working = phase == Some(Phase::Working);
         let status_y = area.bottom() - 1;
         let input_y = status_y - 1;
 
@@ -104,124 +102,10 @@ impl App {
             }
         }
 
-        // The conversation: the last question, then the answer to it.
-        let elements = rows::elements(&page.rows, &page.pending, working, &page.open);
-        let asked = elements.iter().rposition(|e| matches!(e, Element::Row(Row::User { .. }) | Element::Pending(_)));
-        let mut head: Vec<Line> = Vec::new();
-        if let Some(i) = asked {
-            let (text, style, note) = match &elements[i] {
-                Element::Row(Row::User { text, .. }) => (text, accent, None),
-                Element::Pending(p) => (&p.text, dim, Some(if p.unconfirmed { " not confirmed yet" } else { " sending…" })),
-                _ => unreachable!("found as one of the two"),
-            };
-            let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let lead = [Run::decor("› ", bold(style))];
-            let mut lines = wrap(&g.apply(plain(&one, style)), width, &lead, &[Run::decor("  ", style)]);
-            if lines.len() > QUESTION {
-                lines.truncate(QUESTION);
-                if let Some(last) = lines.last_mut() {
-                    // Said to go on, whether or not this row was full.
-                    last.runs = cut(std::mem::take(&mut last.runs), width - 1);
-                    if last.runs.last().is_none_or(|r| !r.text.ends_with('…')) {
-                        last.runs.push(Run::decor("…", style));
-                    }
-                }
-            }
-            if let (Some(note), Some(last)) = (note, lines.last_mut()) {
-                last.runs.push(Run::decor(note, dim.add_modifier(Modifier::ITALIC)));
-                last.runs = cut(std::mem::take(&mut last.runs), width);
-            }
-            head = lines;
-        }
-        let after = asked.map_or(0, |i| i + 1);
-        let answer = elements[after..].iter().rev().find_map(|e| match e {
-            Element::Row(r @ (Row::Agent { .. } | Row::Narration { .. })) | Element::Reply(r @ (Row::Agent { .. } | Row::Narration { .. }), _) => Some(r.clone()),
-            _ => None,
-        });
-        let mut text: Vec<Line> = Vec::new();
-        let mut source = None;
-        let mut keep = HashSet::new();
-        if let Some(row) = answer {
-            source = source_text(&row).map(|t| super::text::reveal(&t, g.values));
-            let el = Element::Row(row);
-            let key = format!("tile:{}", el.key());
-            let h = hash_of(&el, width, g.values.len() as u64 ^ (images_version << 20), paint.dark, &page.open);
-            text = match page.cache.get(&key, h) {
-                Some(lines) => lines,
-                None => {
-                    let lines = element_lines(&el, width, &mut g, &page.open);
-                    page.cache.put(key.clone(), h, lines.clone());
-                    lines
-                }
-            };
-            keep.insert(key);
-        }
-        page.cache.keep(&keep);
-        if head.is_empty() && text.is_empty() && !working {
-            let words = match page.transcript {
-                Transcript::Loading => "Reading the conversation…",
-                _ => "Nothing said yet.",
-            };
-            text.push(Line::of(vec![Run::new(words, dim)]));
-        }
-
-        // At work: the step it is on, and its own line about itself.
-        let mut live: Vec<Line> = Vec::new();
-        if working {
-            let step = elements[after..].iter().rev().find_map(|e| match e {
-                Element::Fold(f) | Element::Reply(_, f) if f.live => Some(f),
-                _ => None,
-            });
-            live.extend(step.map(|f| fold_line(f, width, &mut g)));
-            let (_, footers, ticking) =
-                frames(&elements, working, page.activity(), page.can_stop().then_some("Stop"), page.status.as_ref(), unix_now(), paint, g.values);
-            chat.tick |= ticking;
-            if let Some(f) = footers.into_values().find(|f| f.running) {
-                let stop = f.stop.map(|s| vec![Run::decor(" · ", dim), Run::decor(s, bold(accent)).on(Target::Stop)]).unwrap_or_default();
-                let mut said: Vec<Run> = f.took.iter().map(|(t, st)| Run::decor(t.clone(), *st)).collect();
-                said.extend(f.live.iter().map(|t| Run::decor(format!(" · {t}"), dim)));
-                let mut line = cut(said, width.saturating_sub(stop.iter().map(Run::width).sum()));
-                line.extend(stop);
-                live.push(Line::of(line));
-            }
-        }
-
-        let gap = |lines: &Vec<Line>| usize::from(!lines.is_empty());
-        let body = (dock_top - area.y) as usize - gap(&dock).min((dock_top - area.y) as usize);
-        let (above, below) = (head.len() + gap(&head), live.len() + if text.is_empty() { 0 } else { gap(&live) });
-        let h = body.saturating_sub(above + below);
-        // Finished, an answer starts with its point. At work or waiting, what
-        // was said last is why.
-        let tail = working || phase == Some(Phase::NeedsYou);
-        let of = (asked.map(|i| elements[i].key()).unwrap_or_default(), tail);
-        if page.tile_of != of {
-            page.tile_of = of;
-            page.tile_scroll = 0;
-        }
-        page.tile_scroll = page.tile_scroll.min(text.len().saturating_sub(h));
-        let from = if tail { text.len().saturating_sub(h + page.tile_scroll) } else { page.tile_scroll };
-        let more = text.len().saturating_sub(from + h);
-        let mut said: Vec<Line> = text.into_iter().skip(from).take(h).collect();
-        if more > 0 {
-            if let Some(last) = said.last_mut() {
-                *last = Line::of(vec![Run::decor(format!("↓ {} more lines", more + 1), dim)]);
-            }
-        }
-        let mut all = head;
-        let mut origins: Vec<Option<usize>> = vec![None; all.len()];
-        if !all.is_empty() {
-            all.push(Line::blank());
-            origins.push(None);
-        }
-        origins.extend(said.iter().map(|_| source.as_ref().map(|_| 0)));
-        let spoke = !said.is_empty();
-        all.extend(said);
-        if spoke && !live.is_empty() {
-            all.push(Line::blank());
-        }
-        all.extend(live);
-        all.truncate(body);
-        origins.resize(all.len(), None);
+        let body = (dock_top - area.y) as usize - usize::from(!dock.is_empty()).min((dock_top - area.y) as usize);
+        let told = tell(page, &mut g, width, body, false, page.can_stop().then_some("Stop"), images_version);
+        chat.tick |= told.ticking;
+        let (all, origins, source) = (told.lines, told.origins, told.source);
 
         let sel = page.selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
         let mut placements = Vec::new();
@@ -323,7 +207,99 @@ impl App {
         cursor
     }
 
-    /// The wheel over a tile, or PageUp and PageDown on it: from the answer's
+    /// A card beside the window that is open (`grid.rs`): `card` is all of it
+    /// under its heading, `area` where its text goes. It writes nothing of what the page
+    /// itself keeps — where it is scrolled, what is selected, where its lines
+    /// are — since the same page may be drawn in the middle in this frame.
+    ///
+    /// What the window asks is answered on the card when all of it fits
+    /// there, over the conversation if need be. When it does not, the card says so and a click opens the window:
+    /// an answer is never offered with part of the question out of sight.
+    pub fn draw_card_page(&mut self, buf: &mut Buffer, card: Rect, area: Rect, pane: &str, low: bool) {
+        let paint = self.paint();
+        let cell = self.cell_px;
+        let cwd = self.page_window(pane).map(|w| w.path.clone());
+        let graphics = self.outer.graphics;
+        let hover = self.chat.hover.clone().filter(|_| self.hover.is_some_and(|at| card.contains(at)));
+        let chat = &mut self.chat;
+        let here = &mut self.h.chat;
+        let Some(page) = here.pages.get_mut(pane) else { return };
+        if area.height == 0 || area.width < 10 {
+            return;
+        }
+        let mut hits = Vec::new();
+        let mut g = Ctx::new(&here.values, paint);
+        g.images = Some(&chat.images);
+        g.cwd = page.agent.as_ref().and_then(|a| a.cwd.clone()).or(cwd);
+        g.cell = if cell.0 > 0 && cell.1 > 0 { cell } else { (8, 16) };
+        g.blocks = graphics == crate::outer::Graphics::Blocks;
+        let (x, right, width, room) = (area.x, area.right(), area.width as usize, area.height as usize);
+
+        let mut placements = Vec::new();
+        let mut dock = Vec::new();
+        if page.phase() == Some(Phase::NeedsYou) {
+            dock = dock_lines(page, width, &mut g, hover.as_ref(), false, "Stop");
+            if dock.len() > card.height as usize {
+                let (asks, about) = match (page.approval(), page.question()) {
+                    // What it is and what it would run, on the one row.
+                    (Some(a), _) => (a.question.as_str(), Some(a.subject.join(" · ")).filter(|s| !s.is_empty())),
+                    (_, Some(q)) => (q.question.as_str(), None),
+                    _ => ("Waiting for you", None),
+                };
+                let one = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+                let accent = Style::new().fg(paint.accent());
+                dock = vec![Line::of(cut(g.apply(plain(&one(asks), bold(Style::new().fg(paint.amber())))), width))];
+                dock.extend(about.map(|s| Line::of(cut(g.apply(plain(&format!("  {}", one(&s)), Style::new())), width))));
+                dock.truncate(room.saturating_sub(1).max(1));
+                if room > 1 {
+                    dock.push(Line::of(vec![Run::decor("Click to answer", accent)]));
+                }
+            }
+        }
+        // Asking takes all of a low card, and of a whole one what it needs.
+        let whole = !dock.is_empty() && (low || dock.len() + 2 > room);
+        let body = if whole { 0 } else { room - dock.len() - usize::from(!dock.is_empty()) };
+        if body > 0 {
+            let told = tell(page, &mut g, width, body, low, None, chat.images.version);
+            chat.tick |= told.ticking;
+            // A click on a card opens it, whatever word it lands on.
+            let mut elsewhere = Vec::new();
+            paint_lines(buf, &told.lines, 0, x, area.y, right, None, paint.selection(), &mut elsewhere, &mut placements);
+        }
+        let rows = dock.len() as u16;
+        let top = if whole { card.y + u16::from(rows < card.height && !low) } else { area.bottom() - rows };
+        let ground = if whole { card } else { Rect { y: top, height: rows, ..card } };
+        for y in ground.top()..ground.bottom() {
+            for cx in ground.left()..ground.right() {
+                if let Some(cell) = buf.cell_mut((cx, y)) {
+                    cell.set_bg(paint.asking());
+                }
+            }
+        }
+        for (i, line) in dock.iter().enumerate() {
+            let y = top + i as u16;
+            draw_line(buf, x, y, right, line, &mut hits);
+            for cx in x..right {
+                if let Some(cell) = buf.cell_mut((cx, y)).filter(|c| c.bg == paint.card()) {
+                    cell.set_bg(paint.asking());
+                }
+            }
+        }
+        light_hover(buf, &hits, hover.as_ref(), paint.hover());
+        let (wanted, want_images) = (g.wanted, g.want_images);
+        chat.hits.extend(hits);
+        chat.wanted.extend(wanted);
+        chat.want_images.extend(want_images);
+        if graphics == crate::outer::Graphics::Blocks {
+            for p in &placements {
+                super::view::draw_blocks(buf, &mut chat.images, p, paint);
+            }
+        } else {
+            chat.placements.extend(placements);
+        }
+    }
+
+    /// The wheel over a tile or a card, or PageUp and PageDown on it: from the answer's
     /// beginning when it is finished, from its end while it is at work.
     pub fn scroll_tile(&mut self, pane: &str, up: bool, by: usize) {
         if let Some(page) = self.h.chat.pages.get_mut(pane) {
@@ -332,6 +308,159 @@ impl App {
             page.tile_scroll = if away { page.tile_scroll + by } else { page.tile_scroll.saturating_sub(by) };
         }
     }
+}
+
+/// What a window says at a glance, and what its page keeps of that.
+#[derive(Default)]
+struct Told {
+    lines: Vec<Line>,
+    origins: Vec<Option<usize>>,
+    /// The answer as it was written, for Copy.
+    source: Option<String>,
+    /// A clock in it is running.
+    ticking: bool,
+}
+
+/// `body` rows of it. `low`: for a card with only a few, one row of the
+/// question and no blank ones. `stop`: the word that stops the agent, where
+/// it can be clicked. The lines it wraps are kept apart from the
+/// page's own (`Page::brief`): the window open in the middle has a card too,
+/// and each would throw away what the other keeps, every frame.
+fn tell(page: &mut Page, g: &mut Ctx, width: usize, body: usize, low: bool, stop: Option<&'static str>, images_version: u64) -> Told {
+    // The conversation: the last question, then the answer to it.
+    let paint = g.paint;
+    let dim = Style::new().fg(paint.dim());
+    let accent = Style::new().fg(paint.accent());
+    let phase = page.phase();
+    let working = phase == Some(Phase::Working);
+    let elements = rows::elements(&page.rows, &page.pending, working, &page.open);
+    let asked = elements.iter().rposition(|e| matches!(e, Element::Row(Row::User { .. }) | Element::Pending(_)));
+    let mut head: Vec<Line> = Vec::new();
+    if let Some(i) = asked {
+        let (text, style, note) = match &elements[i] {
+            Element::Row(Row::User { text, .. }) => (text, accent, None),
+            Element::Pending(p) => (&p.text, dim, Some(if p.unconfirmed { " not confirmed yet" } else { " sending…" })),
+            _ => unreachable!("found as one of the two"),
+        };
+        let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lead = [Run::decor("› ", bold(style))];
+        let mut lines = wrap(&g.apply(plain(&one, style)), width, &lead, &[Run::decor("  ", style)]);
+        let most = if low { 1 } else { QUESTION };
+        if lines.len() > most {
+            lines.truncate(most);
+            if let Some(last) = lines.last_mut() {
+                // Said to go on, whether or not this row was full.
+                last.runs = cut(std::mem::take(&mut last.runs), width - 1);
+                if last.runs.last().is_none_or(|r| !r.text.ends_with('…')) {
+                    last.runs.push(Run::decor("…", style));
+                }
+            }
+        }
+        if let (Some(note), Some(last)) = (note, lines.last_mut()) {
+            last.runs.push(Run::decor(note, dim.add_modifier(Modifier::ITALIC)));
+            last.runs = cut(std::mem::take(&mut last.runs), width);
+        }
+        head = lines;
+    }
+    let after = asked.map_or(0, |i| i + 1);
+    let answer = elements[after..].iter().rev().find_map(|e| match e {
+        Element::Row(r @ (Row::Agent { .. } | Row::Narration { .. })) | Element::Reply(r @ (Row::Agent { .. } | Row::Narration { .. }), _) => Some(r.clone()),
+        _ => None,
+    });
+    let mut text: Vec<Line> = Vec::new();
+    let mut source = None;
+    let mut keep = HashSet::new();
+    if let Some(row) = answer {
+        source = source_text(&row).map(|t| super::text::reveal(&t, g.values));
+        let el = Element::Row(row);
+        let key = format!("tile:{}", el.key());
+        let h = hash_of(&el, width, g.values.len() as u64 ^ (images_version << 20), paint.dark, &page.open);
+        text = match page.brief.get(&key, h) {
+            Some(lines) => lines,
+            None => {
+                let lines = element_lines(&el, width, g, &page.open);
+                page.brief.put(key.clone(), h, lines.clone());
+                lines
+            }
+        };
+        keep.insert(key);
+    }
+    page.brief.keep(&keep);
+    if low {
+        text.retain(|l| l.runs.iter().any(|r| !r.text.trim().is_empty()));
+    }
+    if head.is_empty() && text.is_empty() && !working {
+        let words = match page.transcript {
+            Transcript::Loading => "Reading the conversation…",
+            _ => "Nothing said yet.",
+        };
+        text.push(Line::of(vec![Run::new(words, dim)]));
+    }
+
+    // At work: the step it is on, and its own line about itself — where
+    // there is a row for it beside the question.
+    let mut told = Told::default();
+    let mut live: Vec<Line> = Vec::new();
+    if working && body > 1 {
+        let step = elements[after..].iter().rev().find_map(|e| match e {
+            Element::Fold(f) | Element::Reply(_, f) if f.live => Some(f),
+            _ => None,
+        });
+        if !low {
+            live.extend(step.map(|f| fold_line(f, width, g)));
+        }
+        let (_, footers, ticking) =
+            frames(&elements, working, page.activity(), stop, page.status.as_ref(), unix_now(), paint, g.values);
+        told.ticking = ticking;
+        if let Some(f) = footers.into_values().find(|f| f.running) {
+            let stop = f.stop.map(|s| vec![Run::decor(" · ", dim), Run::decor(s, bold(accent)).on(Target::Stop)]).unwrap_or_default();
+            let mut said: Vec<Run> = f.took.iter().map(|(t, st)| Run::decor(t.clone(), *st)).collect();
+            said.extend(f.live.iter().map(|t| Run::decor(format!(" · {t}"), dim)));
+            let mut line = cut(said, width.saturating_sub(stop.iter().map(Run::width).sum()));
+            line.extend(stop);
+            live.push(Line::of(line));
+        }
+    }
+
+    let gap = |lines: &Vec<Line>| usize::from(!low && !lines.is_empty());
+    let (above, below) = (head.len() + gap(&head), live.len() + if text.is_empty() { 0 } else { gap(&live) });
+    let h = body.saturating_sub(above + below);
+    // Finished, an answer starts with its point. At work or waiting, what
+    // was said last is why.
+    let tail = working || phase == Some(Phase::NeedsYou);
+    let of = (asked.map(|i| elements[i].key()).unwrap_or_default(), tail);
+    if page.tile_of != of {
+        page.tile_of = of;
+        page.tile_scroll = 0;
+    }
+    page.tile_scroll = page.tile_scroll.min(text.len().saturating_sub(h));
+    let from = if tail { text.len().saturating_sub(h + page.tile_scroll) } else { page.tile_scroll };
+    let more = text.len().saturating_sub(from + h);
+    let mut said: Vec<Line> = text.into_iter().skip(from).take(h).collect();
+    if more > 0 && !low {
+        if let Some(last) = said.last_mut() {
+            *last = Line::of(vec![Run::decor(format!("↓ {} more lines", more + 1), dim)]);
+        }
+    }
+    let mut all = head;
+    let mut origins: Vec<Option<usize>> = vec![None; all.len()];
+    if !low && !all.is_empty() {
+        all.push(Line::blank());
+        origins.push(None);
+    }
+    origins.extend(said.iter().map(|_| source.as_ref().map(|_| 0)));
+    let spoke = !said.is_empty();
+    all.extend(said);
+    if !low && spoke && !live.is_empty() {
+        all.push(Line::blank());
+    }
+    all.extend(live);
+    all.truncate(body);
+    origins.resize(all.len(), None);
+    told.lines = all;
+    told.origins = origins;
+    told.source = source;
+    told
 }
 
 /// Whether a colour is light enough for dark text.

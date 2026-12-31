@@ -125,6 +125,8 @@ pub struct Page {
     /// no other key between, clears the draft. Nothing is sent either time.
     pub esc_armed: bool,
     pub cache: view::Cache,
+    /// The same for the page's tile or card (`tile.rs`).
+    pub brief: view::Cache,
     /// The last frame's conversation lines, which message each came from
     /// and those messages' text, and where they were drawn: (top, left,
     /// first line shown, rows).
@@ -198,6 +200,7 @@ impl Page {
             armed: None,
             esc_armed: false,
             cache: view::Cache::default(),
+            brief: view::Cache::default(),
             rendered: Vec::new(),
             origins: Vec::new(),
             sources: Vec::new(),
@@ -553,20 +556,25 @@ impl App {
         }
     }
 
-    /// The pages kept live: every one in view, and the grid's while one of
-    /// its windows is shown large, so going back to it finds them as they
-    /// are instead of starting every one again.
-    fn live_panes(&self) -> Vec<String> {
-        let mut out = self.shown_panes();
-        if self.grid_behind() {
-            let (spots, _) = self.grid_layout().unwrap_or_default();
-            for s in spots.into_iter().filter(|s| s.page) {
-                if !out.contains(&s.pane) {
-                    out.push(s.pane);
-                }
+    /// The pages kept live, and of those the ones whose screen is watched
+    /// too: every one in view, and the grid's while one of its windows is
+    /// shown large, so going back to it finds them as they are instead of
+    /// starting every one again. A card shows a conversation; of the screen
+    /// it needs only what the window asks of the person and what an agent at
+    /// work says of itself, so its screen is watched while there is either —
+    /// with thirty cards, most of them idle, a process less for each.
+    fn live_panes(&self) -> (Vec<String>, Vec<String>) {
+        let mut watched = self.shown_panes();
+        let (spots, _) = if self.grid_behind() || self.cards_up() { self.grid_layout().unwrap_or_default() } else { Default::default() };
+        let says = |pane: &str| self.h.chat.agents.iter().any(|a| a.pane == pane && matches!(a.phase, Phase::NeedsYou | Phase::Working));
+        let mut kept = watched.clone();
+        for s in spots.into_iter().filter(|s| s.page && !watched.contains(&s.pane)).collect::<Vec<_>>() {
+            if self.grid_behind() || says(&s.pane) {
+                watched.push(s.pane.clone());
             }
+            kept.push(s.pane);
         }
-        out
+        (kept, watched)
     }
 
     /// The window a page's agent is in; the current one when the agent is
@@ -697,14 +705,14 @@ impl App {
             }
         }
 
-        let shown = self.live_panes();
+        let (kept, shown) = self.live_panes();
         let agents = self.h.chat.agents.clone();
         for (pane, page) in self.h.chat.pages.iter_mut() {
             if let Some(found) = agents.iter().find(|a| &a.pane == pane) {
                 page.agent = Some(found.clone());
             }
         }
-        for pane in shown.iter().cloned() {
+        for pane in kept.iter().cloned() {
             if !self.h.chat.pages.contains_key(&pane) {
                 let agent = agents.iter().find(|a| a.pane == pane).cloned();
                 self.h.chat.pages.insert(pane.clone(), Page::new(pane.clone(), agent));
@@ -735,16 +743,15 @@ impl App {
         // Pages whose agent is gone from the host go too, and the oldest
         // beyond the few kept.
         let alive: HashSet<&str> = self.h.chat.agents.iter().map(|a| a.pane.as_str()).collect();
-        let shown_ref = self.h.chat.shown.clone();
         let mut drop: Vec<String> =
-            self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && !shown_ref.contains(p)).cloned().collect();
+            self.h.chat.pages.keys().filter(|p| !alive.contains(p.as_str()) && !kept.contains(p)).cloned().collect();
         // Every page in view is kept, however many a split window shows.
-        let keep = KEEP.max(shown_ref.len());
+        let keep = KEEP.max(kept.len());
         while self.h.chat.recent.len() > keep {
             drop.push(self.h.chat.recent.remove(0));
         }
         for pane in drop {
-            if shown_ref.contains(&pane) {
+            if kept.contains(&pane) {
                 continue;
             }
             self.h.chat.pages.remove(&pane);

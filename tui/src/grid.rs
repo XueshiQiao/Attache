@@ -3,6 +3,12 @@
 //! and a draft of its own. The owner's design, 2026-12-30, settled on a
 //! mockup first (`docs/tui-grid.md`, `docs/mockups/tui-grid.html`).
 //!
+//! It has two shapes. Where the terminal is wide enough one window is open in
+//! the middle, as it is without a grid, and every window of the tag is a card
+//! at its right (`Stage`): a reply is at most 100 columns wide, so a page
+//! over the whole of a wide terminal was more than half empty (the owner,
+//! 2026-12-31). Elsewhere, or when asked for, they are up to nine tiles.
+//!
 //! The windows are only *drawn* together. tmux's windows are not joined,
 //! moved or resized: a chat page is wrapped by this program to whatever
 //! width it is given, so nine of them need nothing of tmux. The tile with
@@ -52,16 +58,41 @@ const GAP_H: u16 = 1;
 /// under it.
 const HEAD: u16 = 2;
 
+/// Beside the cards the middle keeps at least this much, which leaves a
+/// reply four fifths of its widest; past `MIDDLE_FULL` it is no wider for it
+/// (`reply_width`), and the cards take what is left.
+const MIDDLE_W: u16 = 104;
+const MIDDLE_FULL: u16 = 131;
+/// A card's width, at least and at most.
+const CARD_W: u16 = 54;
+const CARD_MOST_W: u16 = 70;
+/// A card's height at most, so that two windows are not two towers.
+const CARD_MOST_H: u16 = 24;
+/// From this height a card has its question in two rows, blank rows round
+/// it, and what it asks of the person to be answered on it; a lower one is
+/// `low`: a row of the question, and of the answer what rows are left.
+const CARD_WHOLE_H: u16 = 10;
+
 /// tmux's name for the one subscription that says which windows had output.
 const ACTIVITY: &str = "attache_grid";
+
+/// How the windows are shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum View {
+    /// One open in the middle, all of them cards at its right.
+    Cards,
+    /// Up to nine tiles.
+    #[default]
+    Tiles,
+    /// One of the tiles' windows large, with a way back to them.
+    Large,
+}
 
 #[derive(Default)]
 pub struct Grid {
     /// The chips it was opened with.
     pub which: TagFilter,
-    /// In front. False while one of its windows is shown large, with a way
-    /// back to it.
-    pub up: bool,
+    pub view: View,
     /// The tile that had the keyboard last, to come back to.
     last: Option<String>,
     /// A press on a tile, for the second one that makes a double click.
@@ -75,8 +106,8 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(which: TagFilter, up: bool) -> Grid {
-        Grid { which, up, ..Grid::default() }
+    pub fn new(which: TagFilter, view: View) -> Grid {
+        Grid { which, view, ..Grid::default() }
     }
 }
 
@@ -84,8 +115,75 @@ impl Grid {
 enum Hit {
     Back,
     Close,
+    /// "Cards" or "Grid", beside Close.
+    Show(View),
+    /// The heading over the window in the middle.
+    Heading,
     /// A window with no tile.
     Rest(String),
+}
+
+/// The content half with one window open in the middle and cards beside it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stage {
+    /// All of the content half.
+    pub half: Rect,
+    /// The window in the middle, its heading and its edge included.
+    pub frame: Rect,
+    /// What is left of that for the window itself: the content half for
+    /// everything that draws a window or is told its size.
+    pub page: Rect,
+    /// The columns of cards, none where there is no room for one: the middle
+    /// is what stays.
+    pub columns: u16,
+    pub side: Rect,
+}
+
+/// None where even the middle would be too small for a frame.
+pub fn stage(half: Rect) -> Option<Stage> {
+    if half.width < 30 || half.height < 10 {
+        return None;
+    }
+    let inner = half.width - GAP_W;
+    let spare = inner.saturating_sub(MIDDLE_W + GAP_W);
+    let (columns, card) = match () {
+        _ if spare >= 2 * CARD_W + GAP_W => (2, (inner.saturating_sub(MIDDLE_FULL + 2 * GAP_W) / 2).clamp(CARD_W, CARD_MOST_W)),
+        _ if spare >= CARD_W => (1, spare.min(CARD_MOST_W)),
+        _ => (0, 0),
+    };
+    // A row over them for the heading, one under them for the edge.
+    let (y, height) = (half.y + 1, half.height - 2);
+    let side = columns * (card + GAP_W);
+    let frame = Rect { x: half.x + GAP_W / 2, y, width: inner - side, height };
+    let page = Rect { x: frame.x + 1, y: y + HEAD, width: frame.width - 2, height: height - HEAD };
+    Some(Stage { half, frame, page, columns, side: Rect { x: frame.right() + GAP_W, y, width: side.saturating_sub(GAP_W), height } })
+}
+
+/// Where `n` windows' cards go: row by row in the rail's order, all of one
+/// height, lower the more there are, with the rows left over going to the
+/// first ones. None is left out until they would be no more than headings.
+pub fn cards(n: usize, stage: &Stage) -> Vec<Rect> {
+    let columns = stage.columns as usize;
+    let height = (stage.side.height + GAP_H) as usize;
+    let shown = n.min(columns * (height / (HEAD + GAP_H) as usize));
+    if shown == 0 {
+        return Vec::new();
+    }
+    let rows = shown.div_ceil(columns);
+    let tall = height.min(rows * (CARD_MOST_H + GAP_H) as usize);
+    let (each, over) = (tall / rows, tall % rows);
+    let width = (stage.side.width + GAP_W) / stage.columns;
+    (0..shown)
+        .map(|i| {
+            let (row, column) = (i / columns, (i % columns) as u16);
+            Rect {
+                x: stage.side.x + column * width,
+                y: stage.side.y + (row * each + row.min(over)) as u16,
+                width: width - GAP_W,
+                height: (each + usize::from(row < over)) as u16 - GAP_H,
+            }
+        })
+        .collect()
 }
 
 /// One tile: whose, where, and the pane it shows — a conversation's page,
@@ -135,14 +233,25 @@ pub fn arrange(n: usize, content: Rect) -> Vec<Rect> {
 }
 
 impl App {
-    /// Whether the grid is what the content half shows.
+    /// Whether the tiles are what the content half shows.
     pub fn grid_up(&self) -> bool {
-        self.grid_here().is_some_and(|g| g.up)
+        self.grid_here().is_some_and(|g| g.view == View::Tiles)
+    }
+
+    /// Whether a window is open in the middle with the cards beside it — or
+    /// would be, were there room for them.
+    pub fn cards_up(&self) -> bool {
+        self.grid_here().is_some_and(|g| g.view == View::Cards)
+    }
+
+    /// Whether the content half, all of it, is wide enough for cards.
+    fn cards_fit(&self) -> bool {
+        stage(self.content_half()).is_some_and(|s| s.columns > 0)
     }
 
     /// Whether one of its windows is shown large, with the grid to go back to.
     pub fn grid_behind(&self) -> bool {
-        self.grid_here().is_some_and(|g| !g.up)
+        self.grid_here().is_some_and(|g| g.view == View::Large)
     }
 
     /// The grid is the front host's; for any other `self.h` there is none.
@@ -150,11 +259,15 @@ impl App {
         self.grid.as_ref().filter(|_| self.in_front() && self.split != crate::Split::Rail)
     }
 
-    /// The tiles, and the windows that have none, in the rail's order.
+    /// The tiles or the cards, and the windows that have none, in the rail's
+    /// order.
     pub fn grid_layout(&self) -> Option<(Vec<Spot>, Vec<String>)> {
         let grid = self.grid_here()?;
         let windows: Vec<_> = self.window_order().into_iter().filter(|w| grid.which.shows(&w.tags)).collect();
-        let rects = arrange(windows.len(), self.layout().content);
+        let rects = match grid.view {
+            View::Cards => stage(self.content_half()).map(|s| cards(windows.len(), &s)).unwrap_or_default(),
+            _ => arrange(windows.len(), self.content_half()),
+        };
         let rest = windows.iter().skip(rects.len()).map(|w| w.id.clone()).collect();
         let spots = windows
             .iter()
@@ -167,7 +280,17 @@ impl App {
         Some((spots, rest))
     }
 
-    /// The tiles while the grid is in front.
+    /// The cards while they are at the side.
+    pub fn card_spots(&self) -> Vec<Spot> {
+        if self.cards_up() { self.grid_layout().map(|(spots, _)| spots).unwrap_or_default() } else { Vec::new() }
+    }
+
+    /// The tiles or the cards that are terminals.
+    fn grid_terminals(&self) -> Vec<Spot> {
+        self.grid_layout().filter(|_| !self.grid_behind()).map(|(spots, _)| spots).unwrap_or_default().into_iter().filter(|s| !s.page).collect()
+    }
+
+    /// The tiles while they are in front.
     pub fn grid_spots(&self) -> Option<Vec<Spot>> {
         self.grid_layout().filter(|_| self.grid_up()).map(|(spots, _)| spots)
     }
@@ -181,8 +304,8 @@ impl App {
     /// Ctrl-] w: the lit chips' windows, or back to the grid, or away.
     pub fn toggle_grid(&mut self) {
         match &self.grid {
-            Some(g) if g.up => self.close_grid(),
-            Some(_) => self.grid_back(),
+            Some(g) if g.view == View::Large => self.grid_back(),
+            Some(_) => self.close_grid(),
             None => self.open_grid(self.h.tag_filter.clone()),
         }
     }
@@ -196,51 +319,71 @@ impl App {
             self.status = Some(("The grid needs the content half beside the rail".into(), true));
             return;
         }
+        let view = if self.cards_fit() { View::Cards } else { View::Tiles };
         if self.grid.as_ref().is_some_and(|g| g.which == which) {
-            return self.grid_back();
+            return self.grid_show(view);
         }
         self.close_grid();
-        self.grid = Some(Grid::new(which, true));
-        if self.grid_spots().is_none_or(|s| s.is_empty()) {
+        self.grid = Some(Grid::new(which, view));
+        if self.grid_layout().is_none_or(|(spots, _)| spots.is_empty()) {
             self.grid = None;
             self.status = Some(("No windows to show there".into(), true));
             return;
         }
-        self.grid_back();
+        self.grid_show(view);
     }
 
     pub fn close_grid(&mut self) {
         self.stop_activity();
+        let staged = self.cards_up();
         self.grid = None;
         self.cursor_style = None;
+        if staged {
+            self.relayout();
+        }
     }
 
-    /// The grid in front again, with the keyboard on a tile.
+    /// The tiles in front again, with the keyboard on one.
     pub fn grid_back(&mut self) {
+        self.grid_show(View::Tiles);
+    }
+
+    /// One shape or the other, with one of its windows in front.
+    pub fn grid_show(&mut self, view: View) {
         let Some(grid) = self.grid.as_mut() else { return };
-        grid.up = true;
+        grid.view = view;
         grid.press = None;
         // Read again: nothing followed them meanwhile.
         grid.screens.clear();
         let last = grid.last.clone();
         self.focus = Focus::Tmux;
         self.cursor_style = None;
-        if self.grid_focus().is_none() {
-            let spots = self.grid_spots().unwrap_or_default();
-            let to = spots.iter().find(|s| Some(&s.window) == last.as_ref()).or(spots.first());
-            if let Some(w) = to.and_then(|s| self.window(&s.window)).cloned() {
+        // The middle is smaller than the content half, and tmux's drawing of
+        // the window in it is the middle's size, as beside a tool.
+        self.relayout();
+        let (spots, rest) = self.grid_layout().unwrap_or_default();
+        let mut there: Vec<String> = spots.into_iter().map(|s| s.window).collect();
+        if view == View::Cards {
+            there.extend(rest);
+        }
+        if self.current_window().is_none_or(|w| !there.contains(&w.id)) {
+            let to = there.iter().find(|w| Some(*w) == last.as_ref()).or(there.first());
+            if let Some(w) = to.and_then(|id| self.window(id)).cloned() {
                 self.select(&w.session, Some(&w.id));
             }
         }
     }
 
-    /// The window in front large, the grid behind it.
+    /// The window in front by itself: in the middle beside the cards where
+    /// they fit, else large with the tiles behind it.
     pub fn grid_enlarge(&mut self) {
+        let view = if self.cards_fit() { View::Cards } else { View::Large };
         if let Some(grid) = self.grid.as_mut() {
-            grid.up = false;
+            grid.view = view;
             grid.press = None;
         }
         self.cursor_style = None;
+        self.relayout();
     }
 
     /// Before a window is selected: one with no tile is shown by itself.
@@ -258,7 +401,7 @@ impl App {
     /// have output while a terminal is on the grid, and reads one that has
     /// not been read yet.
     pub fn sync_grid(&mut self) {
-        let terminals: Vec<Spot> = self.grid_spots().unwrap_or_default().into_iter().filter(|s| !s.page).collect();
+        let terminals = self.grid_terminals();
         if terminals.is_empty() {
             return self.stop_activity();
         }
@@ -323,7 +466,7 @@ impl App {
         let Some((_, values)) = rest.split_once(" : ") else { return true };
         let now: HashMap<String, String> =
             values.split(' ').filter_map(|p| p.split_once('=')).map(|(w, at)| (w.to_string(), at.to_string())).collect();
-        let terminals: Vec<Spot> = self.grid_spots().unwrap_or_default().into_iter().filter(|s| !s.page).collect();
+        let terminals = self.grid_terminals();
         let Some(grid) = self.grid.as_mut() else { return true };
         let was = std::mem::replace(&mut grid.activity, now);
         let moved: Vec<String> =
@@ -339,7 +482,7 @@ impl App {
     }
 
     pub fn capture_again(&mut self, pane: &str) {
-        if self.grid_spots().unwrap_or_default().iter().any(|s| !s.page && s.pane == pane) {
+        if self.grid_terminals().iter().any(|s| s.pane == pane) {
             self.capture(pane);
         }
     }
@@ -394,12 +537,54 @@ impl App {
         true
     }
 
+    /// The mouse on anything of the content half but the window in the
+    /// middle. A press on a card opens its window there; one on an answer it
+    /// asks for answers it, and the middle stays as it is.
+    pub fn stage_mouse(&mut self, mouse: MouseEvent) {
+        let at = Position { x: mouse.column, y: mouse.row };
+        if self.grid_hit(at).is_some() {
+            return self.grid_mouse(mouse);
+        }
+        self.chat.hover = None;
+        let Some(spot) = self.card_spots().into_iter().find(|s| s.rect.contains(at)) else { return };
+        match mouse.kind {
+            MouseEventKind::Moved => self.chat.hover = self.chat_hit(at),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if spot.page => {
+                self.scroll_tile(&spot.pane, mouse.kind == MouseEventKind::ScrollUp, 3);
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.drag = Drag::Done;
+                if let Some(target) = self.chat_hit(at) {
+                    return self.act(&spot.pane, target);
+                }
+                self.focus = Focus::Tmux;
+                if self.current_window().is_none_or(|w| w.id != spot.window) {
+                    if let Some(w) = self.window(&spot.window).cloned() {
+                        self.select(&w.session, Some(&w.id));
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.drag = Drag::Done;
+                self.grid_menu(&spot.window, at);
+            }
+            _ => {}
+        }
+    }
+
     pub fn grid_mouse(&mut self, mouse: MouseEvent) {
         let at = Position { x: mouse.column, y: mouse.row };
         if let Some(hit) = self.grid_hit(at) {
             self.chat.hover = None;
             match (mouse.kind, hit) {
                 (MouseEventKind::Down(MouseButton::Left), Hit::Close) => self.close_grid(),
+                (MouseEventKind::Down(MouseButton::Left), Hit::Show(view)) => self.grid_show(view),
+                (MouseEventKind::Down(MouseButton::Left), Hit::Heading) => self.focus = Focus::Tmux,
+                (MouseEventKind::Down(MouseButton::Right), Hit::Heading) => {
+                    if let Some(id) = self.current_window().map(|w| w.id.clone()) {
+                        self.grid_menu(&id, at);
+                    }
+                }
                 (MouseEventKind::Down(MouseButton::Left), Hit::Rest(id)) => {
                     if let Some(w) = self.window(&id).cloned() {
                         self.focus = Focus::Tmux;
@@ -496,38 +681,9 @@ impl App {
     pub fn draw_grid(&mut self, buf: &mut Buffer, content: Rect) -> Option<Position> {
         let (spots, rest) = self.grid_layout()?;
         let paint = self.paint();
-        let dim = Style::new().fg(paint.dim());
-        let bold = Style::new().add_modifier(Modifier::BOLD);
-        for y in content.top()..content.bottom() {
-            for x in content.left()..content.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.reset();
-                    cell.set_bg(paint.desk());
-                }
-            }
-        }
+        fill(buf, content, Some(paint.desk()));
         let mut hits = Vec::new();
-
-        // The heading: which windows, how many, and what they are doing.
-        let right = content.right();
-        let close = " Close ";
-        let close_x = right.saturating_sub(close.width() as u16 + 1);
-        let mut x = content.x + 1;
-        put(buf, &mut x, content.y, close_x, &format!("▦ {}", self.grid_name()), bold);
-        let n = spots.len() + rest.len();
-        let shown = if rest.is_empty() { String::new() } else { format!(", {} shown", spots.len()) };
-        put(buf, &mut x, content.y, close_x, &format!("  {n} window{}{shown}   ", if n == 1 { "" } else { "s" }), dim);
-        let states: Vec<_> =
-            spots.iter().map(|s| &s.window).chain(&rest).map(|w| self.grid_state(w, paint)).collect();
-        for (phase, label) in [(Phase::NeedsYou, "need you"), (Phase::Working, "working"), (Phase::Done, "done")] {
-            let these: Vec<_> = states.iter().filter(|s| s.2 == Some(phase)).collect();
-            if let Some(first) = these.first() {
-                put(buf, &mut x, content.y, close_x, &format!(" ● {} {label}  ", these.len()), Style::new().fg(first.1));
-            }
-        }
-        let mut cx = close_x;
-        put(buf, &mut cx, content.y, right, close, Style::new().fg(paint.accent()));
-        hits.push((Rect { x: close_x, y: content.y, width: cx - close_x, height: 1 }, Hit::Close));
+        self.draw_grid_top(buf, content, &spots, &rest, paint, &mut hits);
 
         let focus = self.grid_focus().map(|s| s.window);
         let mut cursor = None;
@@ -541,6 +697,12 @@ impl App {
         if !rest.is_empty() {
             self.draw_grid_rest(buf, content, &rest, paint, &mut hits);
         }
+        self.grid_drawn(hits, focus, &spots);
+        cursor
+    }
+
+    /// What a frame leaves for the events after it.
+    fn grid_drawn(&mut self, hits: Vec<(Rect, Hit)>, focus: Option<String>, spots: &[Spot]) {
         if let Some(g) = self.grid.as_mut() {
             g.hits = hits;
             if focus.is_some() {
@@ -549,7 +711,93 @@ impl App {
             let panes: HashSet<&String> = spots.iter().map(|s| &s.pane).collect();
             g.screens.retain(|p, _| panes.contains(p));
         }
-        cursor
+    }
+
+    /// The row over them: which windows, how many, what they are doing, and
+    /// the ways to the other shape and out.
+    fn draw_grid_top(&self, buf: &mut Buffer, content: Rect, spots: &[Spot], rest: &[String], paint: Paint, hits: &mut Vec<(Rect, Hit)>) {
+        let dim = Style::new().fg(paint.dim());
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let link = Style::new().fg(paint.accent());
+        let right = content.right();
+        let view = self.grid.as_ref().map(|g| g.view);
+        let mut ways = vec![(" Close ", Hit::Close, link)];
+        if view == Some(View::Cards) || self.cards_fit() {
+            for (word, to) in [(" Grid ", View::Tiles), (" Cards ", View::Cards)] {
+                ways.push((word, Hit::Show(to), if view == Some(to) { bold } else { link }));
+            }
+        }
+        let mut close_x = right.saturating_sub(1);
+        for (word, hit, style) in ways {
+            close_x = close_x.saturating_sub(word.width() as u16);
+            let mut x = close_x;
+            put(buf, &mut x, content.y, right, word, style);
+            hits.push((Rect { x: close_x, y: content.y, width: x - close_x, height: 1 }, hit));
+        }
+        let mut x = content.x + 1;
+        put(buf, &mut x, content.y, close_x, &format!("▦ {}", self.grid_name()), bold);
+        let n = spots.len() + rest.len();
+        // With no room for a card none is shown, and the row still counts
+        // them: it is what says that one needs the person.
+        let shown = if rest.is_empty() || spots.is_empty() { String::new() } else { format!(", {} shown", spots.len()) };
+        put(buf, &mut x, content.y, close_x, &format!("  {n} window{}{shown}   ", if n == 1 { "" } else { "s" }), dim);
+        let states: Vec<_> =
+            spots.iter().map(|s| &s.window).chain(rest).map(|w| self.grid_state(w, paint)).collect();
+        for (phase, label) in [(Phase::NeedsYou, "need you"), (Phase::Working, "working"), (Phase::Done, "done")] {
+            let these: Vec<_> = states.iter().filter(|s| s.2 == Some(phase)).collect();
+            if let Some(first) = these.first() {
+                put(buf, &mut x, content.y, close_x, &format!(" ● {} {label}  ", these.len()), Style::new().fg(first.1));
+            }
+        }
+    }
+
+    /// Everything of the content half but the window in the middle: the
+    /// ground, the heading and the edge round that window, and the cards. The
+    /// window is drawn after it, in `Stage::page`, by what always draws it.
+    pub fn draw_stage(&mut self, buf: &mut Buffer, stage: &Stage) {
+        let Some((spots, rest)) = self.grid_layout() else { return };
+        let paint = self.paint();
+        fill(buf, stage.half, Some(paint.desk()));
+        fill(buf, stage.frame, None);
+        let mut hits = Vec::new();
+        self.draw_grid_top(buf, stage.half, &spots, &rest, paint, &mut hits);
+        let open = self.current_window().map(|w| w.id.clone());
+        let ground = self.draw_heading(buf, stage.frame, open.as_deref(), true, paint);
+        self.draw_edge(buf, stage.frame, ground, paint);
+        self.round_tile(buf, stage.frame, true, ground, paint);
+        hits.push((Rect { height: HEAD, ..stage.frame }, Hit::Heading));
+        for spot in &spots {
+            self.draw_side_card(buf, spot, open.as_ref() == Some(&spot.window), paint);
+        }
+        if stage.columns > 0 && !rest.is_empty() {
+            let row = Rect { x: stage.side.x - 1, width: stage.half.right() - stage.side.x + 1, ..stage.half };
+            self.draw_grid_rest(buf, row, &rest, paint, &mut hits);
+        }
+        let last = open.filter(|id| spots.iter().any(|s| s.window == *id) || rest.contains(id));
+        self.grid_drawn(hits, last, &spots);
+    }
+
+    /// A window as a card beside the open one: enough to tell which it is
+    /// and how it is doing. It never has the keyboard, so it has no draft,
+    /// and the open window's card is told by its heading alone.
+    fn draw_side_card(&mut self, buf: &mut Buffer, spot: &Spot, on: bool, paint: Paint) {
+        let r = spot.rect;
+        fill(buf, r, None);
+        let low = r.height < CARD_WHOLE_H;
+        // A whole card has a blank row under its heading and at its foot.
+        let blank = u16::from(!low);
+        let text = Rect { x: r.x + 2, y: r.y + HEAD + blank, width: r.width.saturating_sub(4), height: r.height.saturating_sub(HEAD + 2 * blank) };
+        if spot.page && self.h.chat.pages.contains_key(&spot.pane) {
+            let under = Rect { y: r.y + HEAD, height: r.height.saturating_sub(HEAD), ..r };
+            self.draw_card_page(buf, under, text, &spot.pane, low);
+        } else if !spot.page {
+            if let Some(lines) = self.grid.as_ref().and_then(|g| g.screens.get(&spot.pane)) {
+                let cols = self.h.pane_titles.get(&spot.pane).map_or(0, |t| t.place.width);
+                embed::draw_captured(lines, cols, buf, text, self.outer.truecolor);
+            }
+        }
+        let ground = self.draw_heading(buf, r, Some(&spot.window), on, paint);
+        self.round_tile(buf, r, false, ground, paint);
     }
 
     /// One window as a card. Its heading is its entry on the rail — the same
@@ -558,14 +806,7 @@ impl App {
     /// tile with the keyboard, and amber on one that needs the person.
     fn draw_grid_tile(&mut self, buf: &mut Buffer, spot: &Spot, on: bool, paint: Paint) -> Option<Position> {
         let r = spot.rect;
-        let (word, colour, phase) = self.grid_state(&spot.window, paint);
-        for y in r.top()..r.bottom() {
-            for x in r.left()..r.right() {
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.reset();
-                }
-            }
-        }
+        fill(buf, r, None);
         let text = Rect { x: r.x + 2, y: r.y + HEAD + 1, width: r.width.saturating_sub(4), height: r.height.saturating_sub(HEAD + 1) };
         let mut cursor = None;
         if spot.page && self.h.chat.pages.contains_key(&spot.pane) {
@@ -580,10 +821,25 @@ impl App {
             put(buf, &mut x, r.bottom() - 1, r.right() - 2, "view only — double-click to use it", Style::new().fg(paint.dim()));
         }
 
-        // The heading.
-        let Some(window) = self.window(&spot.window).cloned() else { return cursor };
-        let asks = phase == Some(Phase::NeedsYou);
+        let ground = self.draw_heading(buf, r, Some(&spot.window), on, paint);
+        if on {
+            self.draw_edge(buf, r, ground, paint);
+        }
+        self.round_tile(buf, r, on, ground, paint);
+        cursor
+    }
+
+    /// The two rows over a tile, a card or the window in the middle: its
+    /// entry on the rail, and what it is doing. Returns their ground. `on`:
+    /// it is the window in front.
+    fn draw_heading(&self, buf: &mut Buffer, r: Rect, id: Option<&str>, on: bool, paint: Paint) -> Color {
         let accent = self.rail_highlight().0.map_or(paint.accent(), |(_, ground)| ground);
+        let Some(window) = id.and_then(|id| self.window(id)).cloned() else {
+            fill(buf, Rect { height: HEAD.min(r.height), ..r }, Some(accent));
+            return accent;
+        };
+        let (word, colour, phase) = self.grid_state(&window.id, paint);
+        let asks = phase == Some(Phase::NeedsYou);
         let ground = match () {
             _ if on => accent,
             _ if asks => self.rgb(if paint.dark { (138, 90, 16) } else { (217, 138, 16) }),
@@ -602,7 +858,7 @@ impl App {
             put(buf, &mut x, y, r.right(), &" ".repeat(r.width as usize), base);
         }
         self.draw_picture_on(buf, r.x + 1, r.y, r.right(), &window, ground);
-        let agent = self.window_agent(&spot.window);
+        let agent = self.window_agent(&window.id);
         let since = agent.filter(|a| a.since > 0).map(|a| age(a.since, crate::rail::now()));
         // An idle window says only for how long; the others say what.
         let state = match (phase, since) {
@@ -618,13 +874,17 @@ impl App {
         let mut sx = state_x.max(x);
         let stressed = if loud { base } else { base.fg(colour) };
         put(buf, &mut sx, r.y, r.right(), &state, if phase == Some(Phase::Idle) || phase.is_none() { stressed } else { stressed.add_modifier(Modifier::BOLD) });
-        let agents = self.window_agents(&spot.window).len();
+        let agents = self.window_agents(&window.id).len();
         let mut place = self.place(&window);
         if agents > 1 {
             place.push_str(&format!(" · {agents} agents"));
         }
         let mut x = r.x + 6;
         put(buf, &mut x, r.y + 1, r.right() - 1, &truncate_end(&place, r.width.saturating_sub(8) as usize), quiet);
+        ground
+    }
+
+    fn draw_edge(&self, buf: &mut Buffer, r: Rect, ground: Color, paint: Paint) {
         // The edge of the tile with the keyboard, flush with its heading:
         // blocks against the outside of the card, since a box-drawing line
         // runs down the middle of its cell and stood half a column inside
@@ -632,20 +892,16 @@ impl App {
         // right one is a left block reversed, there being no right quarter
         // in the common set. What lies across the card, as the draft does,
         // reaches the edge; the bottom is in the gap, under the card.
-        if on {
-            let edge = Style::new().fg(ground);
-            for y in r.y + HEAD..r.bottom() {
-                for (x, beside, block, style) in [(r.x, r.x + 1, "▎", edge), (r.right() - 1, r.right() - 2, "▊", edge.add_modifier(Modifier::REVERSED))] {
-                    let under = buf.cell((beside, y)).map_or(Color::Reset, |c| c.bg);
-                    let mut x = x;
-                    put(buf, &mut x, y, r.right(), block, style.bg(under));
-                }
+        let edge = Style::new().fg(ground);
+        for y in r.y + HEAD..r.bottom() {
+            for (x, beside, block, style) in [(r.x, r.x + 1, "▎", edge), (r.right() - 1, r.right() - 2, "▊", edge.add_modifier(Modifier::REVERSED))] {
+                let under = buf.cell((beside, y)).map_or(Color::Reset, |c| c.bg);
+                let mut x = x;
+                put(buf, &mut x, y, r.right(), block, style.bg(under));
             }
-            let mut x = r.x;
-            put(buf, &mut x, r.bottom(), r.right(), &"▔".repeat(r.width as usize), edge.bg(paint.desk()));
         }
-        self.round_tile(buf, r, on, ground, paint);
-        cursor
+        let mut x = r.x;
+        put(buf, &mut x, r.bottom(), r.right(), &"▔".repeat(r.width as usize), edge.bg(paint.desk()));
     }
 
     /// The card's corners, as round as the rail's selection (the owner's ask,
@@ -655,7 +911,16 @@ impl App {
     fn round_tile(&self, buf: &mut Buffer, r: Rect, on: bool, ground: Color, paint: Paint) {
         let (true, Some(desk), Some(colour)) = (self.cards_shown(), colour_rgb(paint.desk()), colour_rgb(ground)) else { return };
         for (x, right) in [(r.x, false), (r.right() - 1, true)] {
-            for (y, of) in [(r.y, CornerOf::Head), (r.bottom() - 1, if on { CornerOf::Edge } else { CornerOf::Foot })] {
+            // A low card's last row can have a ground of its own — what the
+            // window asks, or the heading — and then so has its corner.
+            let beside = if right { x - 1 } else { x + 1 };
+            let floor = buf.cell((beside, r.bottom() - 1)).and_then(|c| colour_rgb(c.bg));
+            let foot = match floor {
+                _ if on => (CornerOf::Edge, colour),
+                Some(floor) => (CornerOf::Floor, floor),
+                None => (CornerOf::Foot, colour),
+            };
+            for (y, (of, colour)) in [(r.y, (CornerOf::Head, colour)), (r.bottom() - 1, foot)] {
                 let corner = Corner { of, right, desk, colour };
                 for y in y..y + corner.rows() {
                     // With no background of its own: the picture is under
@@ -714,9 +979,10 @@ impl App {
     /// The part of the content half a page shown large is drawn in: under
     /// the way back to the grid, when there is one. A page can give up a
     /// row; tmux's own drawing cannot without being resized, so over a
-    /// terminal the way back is a tag in the corner.
+    /// terminal the way back is a tag in the corner. Beside the cards the row
+    /// is blank, between the page and its heading.
     pub fn page_area(&self, content: Rect) -> Rect {
-        if self.grid_behind() && self.tiles().is_none() && self.chat_pane().is_some() && content.height > 1 {
+        if (self.grid_behind() || self.cards_up()) && self.tiles().is_none() && self.chat_pane().is_some() && content.height > 1 {
             Rect { y: content.y + 1, height: content.height - 1, ..content }
         } else {
             content
@@ -743,9 +1009,68 @@ impl App {
     }
 }
 
+/// Every cell of `r` blank, on `ground` or on none of its own.
+fn fill(buf: &mut Buffer, r: Rect, ground: Option<Color>) {
+    for y in r.top()..r.bottom() {
+        for x in r.left()..r.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.reset();
+                if let Some(ground) = ground {
+                    cell.set_bg(ground);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn half(width: u16, height: u16) -> Rect {
+        Rect { x: 44, y: 0, width, height }
+    }
+
+    #[test]
+    fn the_cards_give_way_before_the_middle_does() {
+        let at = |w| stage(half(w, 68)).map(|s| (s.columns, s.frame.width, cards(1, &s).first().map_or(0, |c| c.width))).unwrap();
+        // The owner's terminal, and the widths the shape changes at.
+        assert_eq!(at(243), (2, 129, 54));
+        assert_eq!((at(218), at(217)), ((2, 104, 54), (1, 143, 70)));
+        assert_eq!((at(162), at(161)), ((1, 104, 54), (0, 159, 0)));
+        // Wider than a reply needs, the cards have the rest, then the middle.
+        assert_eq!((at(261), at(400)), ((2, 131, 62), (2, 254, 70)));
+        assert!(stage(half(29, 68)).is_none() && stage(half(200, 9)).is_none());
+    }
+
+    #[test]
+    fn many_cards_get_lower_and_none_is_left_out() {
+        let s = stage(half(243, 68)).unwrap();
+        let heights = |n| cards(n, &s).iter().step_by(2).map(|c| c.height).collect::<Vec<_>>();
+        assert_eq!(heights(2), [24]);
+        assert_eq!(heights(6), [22, 21, 21]);
+        assert_eq!(heights(12), [11, 10, 10, 10, 10, 10]);
+        assert_eq!(heights(29), [vec![4; 7], vec![3; 8]].concat());
+        assert_eq!((cards(44, &s).len(), cards(50, &s).len()), (44, 44));
+        for width in [162, 200, 218, 243, 300] {
+            for height in [20, 48, 68, 90] {
+                let s = stage(half(width, height)).unwrap();
+                assert!(s.frame.right() < s.side.x && s.side.right() < s.half.right() && s.side.bottom() < s.half.bottom());
+                for n in 1..60 {
+                    let all = cards(n, &s);
+                    for (i, a) in all.iter().enumerate() {
+                        assert!(a.height >= HEAD && s.side.intersection(*a) == *a, "{n} in {width}x{height}");
+                        let near = Rect { x: a.x - 1, y: a.y, width: a.width + 2, height: a.height + 1 };
+                        assert!(all[i + 1..].iter().all(|b| near.intersection(*b).is_empty()));
+                    }
+                    // Down to the middle's last row, unless they are as tall
+                    // as a card gets.
+                    let last = all[all.len() - 1];
+                    assert!(last.bottom() == s.side.bottom() || last.height == CARD_MOST_H);
+                }
+            }
+        }
+    }
 
     const BIG: Rect = Rect { x: 35, y: 0, width: 225, height: 62 };
 

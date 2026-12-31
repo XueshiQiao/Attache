@@ -514,8 +514,8 @@ case. Run after touching `chat/composer.rs` or the draft's clicks in
 (cd tui && cargo build --release) && Tools/TuiComposerCheck/run.sh
 ```
 
-**The TUI's grid has one.** `Tools/TuiGridCheck/run.sh` runs the TUI
-against a `-L` server with a scratch HOME, twelve windows tagged Dev and one
+**The TUI's grid has two, which can run at once.** `Tools/TuiGridCheck/run.sh`
+is of the tiles, and runs the TUI against a `-L` server with a scratch HOME, twelve windows tagged Dev and one
 tagged Daily: stand-in Claudes (`claude.sh`) that are idle, working or asking
 permission, and a plain terminal. It holds that ▦ on a chip opens the grid;
 that nine windows are tiles and three are names at the bottom, the one that
@@ -524,20 +524,30 @@ nothing on any tile — one full to its last row included — and what is typed
 reaches that agent and no other; that a long answer is read from its
 beginning, and from its end while the agent works, the wheel reading on; that
 a draft of several rows lies over the text; that a permission is answered on
-its tile; that a double click shows a window large, Esc comes back and no
+its tile; that a double click opens a window beside the cards or, in a
+narrow terminal, large, that Esc comes back from there and no
 Esc reaches a working agent; that a terminal's tile follows its output; that
 left alone it starts no process; that a smaller terminal has four tiles; that
 a restart in place keeps the grid; and that tmux's windows are where they
 were. Mutation, measured 2026-12-30: letting Esc
 through to the page on the grid fails the Esc case; not reading a terminal
 again when tmux says it had output fails the follow case; giving a tile
-without the keyboard the draft's two rows for text fails the full tile's. Run after touching
-`tui/src/grid.rs`, `chat/tile.rs`, or `select`. With `SNAP=<dir>` it also
+without the keyboard the draft's two rows for text fails the full tile's.
+`cards.sh` is of a wide terminal, one window open and the rest as cards: that
+a click opens one in the middle and moves no card, that what is typed reaches
+it alone, that a permission is answered on its card with the middle left as it
+was, or by opening a card too low for it, that the wheel stays in its card,
+that a terminal is usable in the middle, that narrower the cards go before the
+middle does, and — on every frame the TUI drew, not on looks at the screen —
+that no frame of a switch has one window's name over another's page. Mutation,
+measured 2026-12-31: without `hold_drawing` that fails for leaving a terminal.
+Run both after touching
+`tui/src/grid.rs`, `chat/tile.rs`, or `select`. With `SNAP=<dir>` run.sh also
 checks each heading's picture and keeps the nine tiles as a frame with its
 colours, for a look at what no text shows:
 
 ```sh
-(cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh
+(cd tui && cargo build --release) && Tools/TuiGridCheck/run.sh && Tools/TuiGridCheck/cards.sh
 ```
 
 **Switching the model has two.** `Tools/TuiModelCheck/run.sh` runs the TUI
