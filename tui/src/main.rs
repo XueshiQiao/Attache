@@ -2170,9 +2170,15 @@ impl App {
         match self.overlay.take() {
             Some(Overlay::Dialog(mut dialog)) => {
                 if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                    // A button closes the dialog on the press; its release
+                    // is not for the program under it.
                     match dialog.on_click(screen, at) {
-                        DialogOutcome::Cancel => return,
+                        DialogOutcome::Cancel => {
+                            self.drag = Drag::Done;
+                            return;
+                        }
                         DialogOutcome::Submit => {
+                            self.drag = Drag::Done;
                             self.with_host(&host, |app| app.submit_dialog(dialog));
                             return;
                         }

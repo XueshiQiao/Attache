@@ -80,10 +80,11 @@ always two lines, the picture's height.
 | the usage block | each provider's 5-hour and weekly use; hover for every window and when it resets |
 
 A question that only needs a yes or no (Kill, Close Pane…, Delete Tag…,
-Remove Project…) is asked where the click that chose it was, its two
-buttons on the row under the pointer; chosen with the keyboard, it is in
-the middle of the screen, as a dialog with something to type into always
-is.
+Remove Project…) is asked where the click that chose it was, with Cancel
+under the pointer and the other button to its left (to its right at the
+screen's left edge, where there is no room); chosen with the keyboard, it
+is in the middle of the screen, as a dialog with something to type into
+always is.
 
 A window split into panes can run an agent in each. When more than one pane
 of a window has an agent, the window's entry stays one entry — headed by

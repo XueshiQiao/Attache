@@ -633,27 +633,31 @@ impl Dialog {
         let height = (rows as u16 + 2).min(screen.height);
         let cancel_w = 10;
         let confirm_w = self.confirm.width() as u16 + 4;
-        let buttons_w = confirm_w + 2 + cancel_w;
-        // How far into the box the buttons start: at its right end.
-        let inset = width.saturating_sub(3 + buttons_w);
-        let (x, y, buttons_x) = match self.at {
+        // How far into the box Cancel starts: at its right end.
+        let inset = width.saturating_sub(3 + cancel_w);
+        let (x, y, cancel_x) = match self.at {
             None => {
                 let x = screen.x + (screen.width.saturating_sub(width)) / 2;
                 (x, screen.y + (screen.height.saturating_sub(height)) / 3, x + inset)
             }
-            // The pointer ends up on the blank row above the buttons, over
-            // the gap between them: a step from either and on neither, so
-            // the second click of a double click answers nothing.
+            // The pointer ends up in the middle of Cancel, so a click made
+            // without looking, or the second one of a double click, loses
+            // nothing.
             Some(at) => {
-                let x = at.x.saturating_sub(inset + confirm_w).max(screen.x).min(screen.right().saturating_sub(width));
-                let y = (at.y + 3).saturating_sub(height).max(screen.y).min(screen.bottom().saturating_sub(height));
-                // Pushed up by the screen's last row, the buttons can land
-                // on the pointer's own row; one more puts them above it.
-                let y = if y + height == at.y + 2 && y > screen.y { y - 1 } else { y };
+                let cancel_x = at.x.saturating_sub(cancel_w / 2);
+                let x = cancel_x.saturating_sub(inset).max(screen.x).min(screen.right().saturating_sub(width));
+                let y = (at.y + 2).saturating_sub(height).max(screen.y).min(screen.bottom().saturating_sub(height));
                 // Against the screen's left edge, where the rail is, the box
                 // cannot go far enough left, so the buttons do.
-                (x, y, at.x.saturating_sub(confirm_w).min(x + inset).max(x + inset.min(3)))
+                (x, y, cancel_x.min(x + inset).max(x + inset.min(3)))
             }
+        };
+        // Left of Cancel; with no room there, right of it, never under the
+        // pointer.
+        let confirm_x = if cancel_x >= x + 3 + confirm_w + 2 || self.at.is_none() {
+            cancel_x.saturating_sub(confirm_w + 2)
+        } else {
+            cancel_x + cancel_w + 2
         };
         let rect = Rect { x, y, width, height };
         let mut y = rect.y + 3 + self.message.len() as u16 + if self.message.is_empty() { 0 } else { 1 };
@@ -670,8 +674,8 @@ impl Dialog {
             r
         });
         let buttons_y = rect.bottom().saturating_sub(2);
-        let confirm = Rect { x: buttons_x, y: buttons_y, width: confirm_w, height: 1 };
-        let cancel = Rect { x: confirm.right() + 2, y: buttons_y, width: cancel_w, height: 1 };
+        let confirm = Rect { x: confirm_x, y: buttons_y, width: confirm_w, height: 1 };
+        let cancel = Rect { x: cancel_x, y: buttons_y, width: cancel_w, height: 1 };
         DialogLayout { rect, fields, choice, confirm, cancel }
     }
 
@@ -1127,7 +1131,7 @@ mod tests {
         assert_eq!(keys, ["badge:claude"]);
     }
     #[test]
-    fn a_question_opened_by_a_click_is_answered_beside_it_and_never_by_it() {
+    fn a_question_opened_by_a_click_has_cancel_under_it_and_the_loss_well_away() {
         let question = || {
             let mut d = Dialog::new("Kill window 1:zsh?", crate::Purpose::KillWindow { window: "@1".into() });
             d.message = vec!["Every process in the window ends, including any AI agent mid-run.".into(), "Hide it instead.".into()];
@@ -1146,17 +1150,21 @@ mod tests {
                 assert_eq!(l.rect.intersection(screen), l.rect, "off the screen at {at}");
                 assert_eq!((l.rect.width, l.rect.height), (middle.rect.width, middle.rect.height));
                 assert!(l.rect.contains(at), "not at the pointer {at}");
-                assert!(l.confirm.x >= l.rect.x + 3 && l.cancel.right() <= l.rect.right() - 3, "buttons outside the box at {at}");
-                // The same spot clicked again answers nothing.
-                assert!(matches!(d.on_click(screen, at), DialogOutcome::Nothing), "answered by the click that asked at {at}");
-                // Near: the top rows have the message between.
-                let rows = l.confirm.y.abs_diff(at.y);
-                assert!(rows == 1 || (y < l.rect.height - 3 && l.rect.y == 0), "{rows} rows away at {at}");
-                // Right of where the left edge stops the buttons, and left
-                // of where the right edge stops the box, between the two.
-                if (l.rect.x + 3 + l.confirm.width..=screen.width - 15).contains(&x) {
-                    assert_eq!((l.confirm.right(), l.cancel.x), (x, x + 2), "not between the buttons at {at}");
+                for b in [l.confirm, l.cancel] {
+                    assert!(b.x >= l.rect.x + 3 && b.right() <= l.rect.right() - 3, "a button outside the box at {at}");
                 }
+                assert!(!l.confirm.intersects(l.cancel));
+                // Whatever the row, the button that loses something is
+                // columns away from the pointer.
+                let away = if l.confirm.x > x { l.confirm.x - x } else { (x + 1).saturating_sub(l.confirm.right()) };
+                assert!(away >= 6, "{away} columns from the button at {at}");
+                // Cancel is under the pointer, but where the box or its
+                // border is stopped by the edge of the screen.
+                let edge = y < l.rect.height - 2 || y == screen.height - 1 || x < 3 || x >= screen.width - 3;
+                assert!(edge || l.cancel.contains(at), "Cancel is not under {at}");
+                let again = d.on_click(screen, at);
+                assert!(!matches!(again, DialogOutcome::Submit), "done by the click that asked at {at}");
+                assert!(edge || matches!(again, DialogOutcome::Cancel));
             }
         }
         // A form is typed into: it stays in the middle.

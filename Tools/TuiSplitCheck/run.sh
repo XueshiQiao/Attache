@@ -108,9 +108,9 @@ prefix X
 driver send-keys -t drv Tab; sleep 0.3; driver send-keys -t drv Enter; sleep 1
 check "Close ended the pane" '[ "$(panes)" = 2 ] && ! local_ list-panes -t "$W" -F "#{pane_id}" | grep -qx "$THIRD"'
 
-# Asked for with the mouse, the question is where the mouse is: its buttons
-# are on the row under the click, one on each side of it, and a second
-# click on the same spot answers nothing.
+# Asked for with the mouse, the question is where the mouse is: Cancel is
+# under the click, so a second click on the same spot loses nothing, and
+# the other button is columns away from it.
 cell_of() { screen | python3 -I -c '
 import sys, unicodedata
 for y, l in enumerate(sys.stdin.read().split("\n"), 1):
@@ -118,30 +118,37 @@ for y, l in enumerate(sys.stdin.read().split("\n"), 1):
     if i >= 0:
         print(sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in l[:i]) + 1, y); break' "$1"; }
 click() { driver send-keys -t drv -l $'\e[<'"${3:-0};$1;$2M"; sleep 0.1; driver send-keys -t drv -l $'\e[<'"${3:-0};$1;$2m"; sleep 0.7; }
-# Of the button that does it and of Cancel: how many rows below the click,
-# and how many columns from it to the button's nearer end.
-beside() {
+# Whether the click at X,Y is on Cancel; prints which side of it the button
+# named $1 is on, and how many columns the click is from that button.
+on_cancel() {
     local cx cy kx ky
     read -r kx ky < <(cell_of "[ $1 ]"); read -r cx cy < <(cell_of "[ Cancel ]")
-    [ -n "${kx:-}" ] && [ -n "${cx:-}" ] && echo "$((ky - Y)) $((cy - Y)) $((X - kx - ${#1} - 3)) $((cx - X))"
+    [ -n "${kx:-}" ] && [ -n "${cx:-}" ] && [ "$cy" = "$Y" ] && [ "$ky" = "$Y" ] && [ "$X" -ge "$cx" ] && [ "$X" -lt $((cx + 10)) ] || return 1
+    if [ "$kx" -lt "$cx" ]; then echo "left $((X - kx - ${#1} - 3))"; else echo "right $((kx - X))"; fi
 }
 prefix '"'
 LAST=$(local_ display -p -t "$W" '#{pane_id}')
+# A program that asked for the mouse, and shows what it is sent.
+local_ send-keys -t "$LAST" "clear; printf '\\033[?1000h\\033[?1006h'; exec cat -v" Enter; sleep 0.7
+click 110 40; heard() { local_ capture-pane -p -t "$LAST" | grep -o '\[<0;[0-9]*;[0-9]*[Mm]' | wc -l | tr -d ' '; }
+check "the program under the question hears a click of its own" '[ "$(heard)" = 2 ]'
 click 110 32 2
 read -r X Y < <(cell_of "Close Pane…"); X=$((X + 4))
 click "$X" "$Y"
-check "Close Pane… from the menu asks where the click was" 'screen | grep -q "Close this pane?" && [ "$(beside Close)" = "1 1 1 2" ]'
+check "Close Pane… from the menu asks with Cancel under the click" 'screen | grep -q "Close this pane?" && [ "$(on_cancel Close)" = "left 8" ]'
 click "$X" "$Y"
-check "a second click on the spot answers nothing" '[ "$(panes)" = 3 ] && screen | grep -q "Close this pane?"'
+check "a second click on the spot cancels" '[ "$(panes)" = 3 ] && ! screen | grep -q "Close this pane?"'
+check "and nothing of it reaches the program under it" '[ "$(heard)" = 2 ]'
+click 110 32 2; click "$X" "$Y"
 read -r BX BY < <(cell_of "[ Close ]"); click $((BX + 3)) "$BY"
 check "a click on Close closes the pane" '[ "$(panes)" = 2 ] && ! local_ list-panes -t "$W" -F "#{pane_id}" | grep -qx "$LAST"'
-# At the screen's left edge the box cannot go further left; its buttons do.
+# At the screen's left edge there is no room left of Cancel: Kill is right.
 click 8 "$(screen | grep -n -m1 "sleep\|Dev\|sh " | cut -d: -f1)" 2
 read -r X Y < <(cell_of "Kill This tmux Window…"); X=$((X + 4))
 click "$X" "$Y"
-check "Kill from the rail's menu asks where the click was" 'screen | grep -q "Kill window" && [ "$(beside Kill)" = "1 1 1 2" ]'
-read -r BX BY < <(cell_of "[ Cancel ]"); click $((BX + 3)) "$BY"
-check "Cancel there keeps the window" '! screen | grep -q "Kill window" && [ "$(panes)" = 2 ]'
+check "Kill from the rail's menu asks with Cancel under the click" 'screen | grep -q "Kill window" && [ "$(on_cancel Kill)" = "right 7" ]'
+click "$X" "$Y"
+check "a second click there keeps the window" '! screen | grep -q "Kill window" && [ "$(panes)" = 2 ]'
 
 prefix X
 driver send-keys -t drv Tab; sleep 0.3; driver send-keys -t drv Enter; sleep 1
