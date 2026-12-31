@@ -31,7 +31,10 @@ short, tall columns, busy ones larger): commit ea0bc56 has them.
 
 - The last two rows of every tile are kept for the draft and the status line,
   blank until it has the keyboard; the columns its edge is drawn in, and the
-  row under it, are kept too. The edge is flush with the heading. A draft longer than a row lies over the text instead of pushing it.
+  row under it, are kept too. The edge is flush with the heading. The
+  cards are as round as the rail's selection (2026-12-31), by a small picture
+  in each corner cell; a terminal that cannot lay pictures among its cells
+  gets square ones. A draft longer than a row lies over the text instead of pushing it.
   An unsent draft on a tile without the keyboard stays in its row, dim.
 - An agent at work, or waiting on the person, shows the end of what it said
   instead of the beginning. Frames, times, figures and Copy are on the page

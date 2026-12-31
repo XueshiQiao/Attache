@@ -1487,7 +1487,7 @@ impl App {
     /// Whether this frame's rail pictures will be on screen with text over
     /// them: kitty's protocol, and nothing that hides the pictures
     /// (`App::pictures_hidden`).
-    fn cards_shown(&self) -> bool {
+    pub(crate) fn cards_shown(&self) -> bool {
         self.outer.graphics == crate::outer::Graphics::Kitty && !self.pictures_hidden()
     }
 
@@ -1579,8 +1579,10 @@ impl App {
                 // room around the text, and 0.6 of a row left between the
                 // card and the next entry — short of the rail's edges by a
                 // third of a column.
-                let image = rounded_rect(w, h, cw / 3, ch * 3 / 5, ch as f32 * 0.4, colour);
+                let image = rounded_rect(w, h, cw / 3, ch * 3 / 5, ch as f32 * ROUND, colour);
                 self.chat.images.made(p.key.clone(), image);
+            } else if let Some(corner) = Corner::of(&p.key) {
+                self.chat.images.made(p.key.clone(), corner.image(cw, ch));
             } else if let Some(colour) = p.key.strip_prefix(TILE_PREFIX) {
                 let Some(colour) = hex(colour) else { continue };
                 let (w, h) = (4 * cw, 2 * ch);
@@ -2157,6 +2159,10 @@ const PANES_BADGE: &str = "glyph:panes:ffffff:5a6478:2:1";
 const GROUNDED: &str = ":on:";
 /// The selection's card: `card:<colour>:<columns>`.
 const CARD_PREFIX: &str = "card:";
+/// How round the selection's card and the grid's cards are, in rows.
+const ROUND: f32 = 0.4;
+/// A corner of a card on the grid (`Corner`).
+const CORNER_PREFIX: &str = "corner:";
 /// DESIGN STUDY (`rail_look.rs`): a rounded shape — colour, columns, rows,
 /// radius in rows, insets in columns and rows.
 const SHAPE_PREFIX: &str = "shape:";
@@ -2178,6 +2184,98 @@ fn rounded_rect(w: u32, h: u32, ix: u32, iy: u32, radius: f32, (r, g, b): (u8, u
         let a = (0.5 - outside).clamp(0.0, 1.0);
         image::Rgba([r, g, b, (a * 255.0).round() as u8])
     })
+}
+
+/// Which corner of a grid's card a picture is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum CornerOf {
+    /// The heading's: its colour inside.
+    Head,
+    /// The card's foot: nothing inside, so the terminal's own background is.
+    Foot,
+    /// The foot of the tile with the keyboard: its edge goes round it, into
+    /// the row under the card where the edge's bottom is.
+    Edge,
+}
+
+/// One corner of a card on the grid, a column wide: what is outside the
+/// curve in the colour the cards lie on. Four of these and not one picture
+/// of the whole card, so that every card of a colour shares them and a
+/// tile's size is not in them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Corner {
+    pub of: CornerOf,
+    pub right: bool,
+    pub desk: (u8, u8, u8),
+    /// The heading's colour, or the edge's.
+    pub colour: (u8, u8, u8),
+}
+
+impl Corner {
+    pub fn rows(&self) -> u16 {
+        if self.of == CornerOf::Edge { 2 } else { 1 }
+    }
+
+    fn key(&self) -> String {
+        let of = match self.of {
+            CornerOf::Head => "head",
+            CornerOf::Foot => "foot",
+            CornerOf::Edge => "edge",
+        };
+        let hex = |(r, g, b): (u8, u8, u8)| format!("{r:02x}{g:02x}{b:02x}");
+        format!("{CORNER_PREFIX}{of}:{}:{}:{}", if self.right { "r" } else { "l" }, hex(self.desk), hex(self.colour))
+    }
+
+    fn of(key: &str) -> Option<Corner> {
+        let hex = |s: &str| u32::from_str_radix(s, 16).ok().map(|v| ((v >> 16) as u8, (v >> 8) as u8, v as u8));
+        let f: Vec<&str> = key.strip_prefix(CORNER_PREFIX)?.split(':').collect();
+        let [of, side, desk, colour] = f[..] else { return None };
+        let of = match of {
+            "head" => CornerOf::Head,
+            "foot" => CornerOf::Foot,
+            "edge" => CornerOf::Edge,
+            _ => return None,
+        };
+        Some(Corner { of, right: side == "r", desk: hex(desk)?, colour: hex(colour)? })
+    }
+
+    pub fn placement(&self, x: u16, y: u16) -> Placement {
+        Placement { key: self.key(), x, y, cols: 1, rows: self.rows(), from: 0, rows_total: self.rows(), z: ICON_Z }
+    }
+
+    fn image(&self, cw: u32, ch: u32) -> image::RgbaImage {
+        // The edge's thickness is that of the blocks it joins: ▎ a quarter
+        // of a column, ▔ an eighth of a row.
+        let (side, under) = ((cw as f32 / 4.0).round(), (ch as f32 / 8.0).round());
+        let radius = (ch as f32 * ROUND).min(cw as f32);
+        // How much of a pixel is inside the curve, `x` and `y` measured into
+        // the card from the corner's two sides.
+        let inside = |x: f32, y: f32, radius: f32| {
+            let (qx, qy) = (radius - x, radius - y);
+            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+            (0.5 - outside).clamp(0.0, 1.0)
+        };
+        image::RgbaImage::from_fn(cw, ch * self.rows() as u32, |px, py| {
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            let x = if self.right { cw as f32 - x } else { x };
+            let (card, colour) = match self.of {
+                CornerOf::Head => {
+                    let card = inside(x, y, radius);
+                    (card, card)
+                }
+                CornerOf::Foot => (inside(x, ch as f32 - y, radius), 0.0),
+                CornerOf::Edge => {
+                    let y = ch as f32 + under - y;
+                    let card = inside(x, y, radius);
+                    (card, card - inside(x - side, y - under, (radius - side.max(under)).max(0.0)).min(card))
+                }
+            };
+            let desk = 1.0 - card;
+            let alpha = desk + colour;
+            let mix = |d: u8, c: u8| if alpha > 0.0 { ((d as f32 * desk + c as f32 * colour) / alpha).round() as u8 } else { d };
+            image::Rgba([mix(self.desk.0, self.colour.0), mix(self.desk.1, self.colour.1), mix(self.desk.2, self.colour.2), (alpha * 255.0).round() as u8])
+        })
+    }
 }
 
 /// The colour a cell drawn in `colour` shows, when that is known: an exact
@@ -2353,6 +2451,34 @@ pub fn truncate_end(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A card's corner: the desk outside the curve, what is the card's
+    /// inside it, and an edge that meets the blocks it goes on from.
+    #[test]
+    fn a_corner_is_the_desk_outside_and_the_card_inside() {
+        let (desk, blue) = ((230, 230, 230), (40, 100, 190));
+        let (cw, ch) = (16, 34);
+        let of = |of, right| {
+            let corner = Corner { of, right, desk, colour: blue };
+            assert_eq!(Corner::of(&corner.key()), Some(corner));
+            corner.image(cw, ch)
+        };
+        let (d, b) = (image::Rgba([230, 230, 230, 255]), image::Rgba([40, 100, 190, 255]));
+        let head = of(CornerOf::Head, false);
+        assert_eq!((*head.get_pixel(0, 0), *head.get_pixel(15, 0), *head.get_pixel(0, 33), *head.get_pixel(15, 33)), (d, b, b, b));
+        let foot = of(CornerOf::Foot, true);
+        assert_eq!((*foot.get_pixel(15, 33), foot.get_pixel(0, 0)[3], foot.get_pixel(0, 33)[3]), (d, 0, 0));
+        let edge = of(CornerOf::Edge, false);
+        assert_eq!(edge.dimensions(), (cw, 2 * ch));
+        // ▎ comes down into its first four columns, ▔ goes on from the
+        // first four rows under the card.
+        let top: Vec<u8> = (0..cw).map(|x| edge.get_pixel(x, 0)[3]).collect();
+        assert_eq!(top, [vec![255; 4], vec![0; 12]].concat());
+        assert_eq!(*edge.get_pixel(0, 0), b);
+        let side: Vec<_> = (ch - 1..ch + 5).map(|y| *edge.get_pixel(15, y)).collect();
+        assert_eq!((side[0][3], &side[1..]), (0, &[b, b, b, b, d][..]));
+        assert_eq!((*edge.get_pixel(0, ch + 3), *edge.get_pixel(0, 2 * ch - 1)), (d, d));
+    }
 
     #[test]
     fn lit_chips_are_dark_enough_for_white_text() {

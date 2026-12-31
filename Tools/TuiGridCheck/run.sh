@@ -174,6 +174,14 @@ if [ -n "${SNAP:-}" ]; then
 import json, sys
 d = json.load(open(sys.argv[1])); heads = [p for p in d[\"pictures\"] if p[\"x\"] > 34 and p[\"cols\"] == 4 and p[\"rows\"] == 2]
 sys.exit(len(heads) != 9)" "$SNAP/frame.json"'
+    # Four each, the two at the foot of the one with the keyboard reaching
+    # into the row its edge is in; a picture shows only in a cell with no text
+    # and no ground.
+    check "and each card its four corners, in cells left for them" 'python3 -I -c "
+import json, sys
+d = json.load(open(sys.argv[1])); corners = [p for p in d[\"pictures\"] if p[\"x\"] > 34 and p[\"cols\"] == 1]
+cells = [d[\"cells\"][y][p[\"x\"]] for p in corners for y in range(p[\"y\"], p[\"y\"] + p[\"rows\"])]
+sys.exit(not (len(corners) == 36 and sorted(p[\"rows\"] for p in corners) == [1] * 34 + [2] * 2 and all(not c[0].strip() and c[2] is None for c in cells)))" "$SNAP/frame.json"'
 fi
 show "nine tiles"
 [ -n "${SNAP:-}" ] && cp "$SNAP/frame.json" "$SNAP/nine.json"
@@ -191,16 +199,18 @@ check "a click on a tile makes its window tmux's current one" '[ "$(current)" = 
 sleep 0.6
 check "and moves nothing on it, nor on the one that had it" '[ "$(echo "$WORDS" | wc -l)" -ge 20 ] && [ "$(words)" = "$WORDS" ]'
 # Its sides are block characters in the card's first and last columns, and its
-# bottom runs from the one to the other.
+# bottom runs from the one to the other — less a cell at each end where the
+# terminal shows pictures, which is where the round corners are.
 check "its edge is as wide as its heading, all the way down" 'screen | python3 -I -c "
 import sys, unicodedata
 rows = [\"\".join(c * (2 if unicodedata.east_asian_width(c) in \"WF\" else 1) for c in l.rstrip(\"\n\")) for l in sys.stdin]
 name = [y for y, l in enumerate(rows) if \"win-s4\" in l[35:]][0]
 sides = [(y, l.index(\"▎\"), l.index(\"▊\")) for y, l in enumerate(rows) if \"▎\" in l and \"▊\" in l]
 last, left, right = sides[-1]
-under = rows[last + 1]
+round = \"▔\" not in rows[last + 1]
+under = rows[last + 1 + round]
 sys.exit(not (rows[name].index(\"win-s4\", 35) == left + 6 and [y for y, *_ in sides] == list(range(name + 2, last + 1)) and {s[1:] for s in sides} == {(left, right)}
-    and under[left:right + 1] == \"▔\" * (right + 1 - left) and under.count(\"▔\") == right + 1 - left))"'
+    and under[left + round:right + 1 - round] == \"▔\" * (right + 1 - left - 2 * round) and under.count(\"▔\") == right + 1 - left - 2 * round))"'
 driver send-keys -t drv -l "hello four"; sleep 0.5
 check "what is typed is in that tile's draft alone" '[ "$(screen | grep -o "› hello four" | wc -l | tr -d " ")" = 1 ]'
 driver send-keys -t drv Enter; until_ '[ -s "$RUN/keys/keys-s4" ]'; sleep 0.5

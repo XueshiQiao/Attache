@@ -35,7 +35,7 @@ use crate::chat::Later;
 use crate::chat::text::Paint;
 use crate::control::Tag;
 use crate::overlay::{Menu, put};
-use crate::rail::{age, kind_mark, truncate_end};
+use crate::rail::{Corner, CornerOf, age, colour_rgb, kind_mark, truncate_end};
 use crate::tag_filter::TagFilter;
 use crate::{App, Drag, Focus, MenuFor, Overlay, embed, tmux};
 
@@ -644,7 +644,29 @@ impl App {
             let mut x = r.x;
             put(buf, &mut x, r.bottom(), r.right(), &"▔".repeat(r.width as usize), edge.bg(paint.desk()));
         }
+        self.round_tile(buf, r, on, ground, paint);
         cursor
+    }
+
+    /// The card's corners, as round as the rail's selection (the owner's ask,
+    /// 2026-12-31): a small picture in each corner cell, none of which has
+    /// text in it. Where pictures cannot lie among the cells the card stays
+    /// square; no character is a filled corner this small.
+    fn round_tile(&self, buf: &mut Buffer, r: Rect, on: bool, ground: Color, paint: Paint) {
+        let (true, Some(desk), Some(colour)) = (self.cards_shown(), colour_rgb(paint.desk()), colour_rgb(ground)) else { return };
+        for (x, right) in [(r.x, false), (r.right() - 1, true)] {
+            for (y, of) in [(r.y, CornerOf::Head), (r.bottom() - 1, if on { CornerOf::Edge } else { CornerOf::Foot })] {
+                let corner = Corner { of, right, desk, colour };
+                for y in y..y + corner.rows() {
+                    // With no background of its own: the picture is under
+                    // any cell that has one.
+                    if let Some(cell) = buf.cell_mut((x, y)) {
+                        cell.reset();
+                    }
+                }
+                self.add_rail_picture(corner.placement(x, y));
+            }
+        }
     }
 
     /// The windows with no tile, one row at the bottom. One that needs you
