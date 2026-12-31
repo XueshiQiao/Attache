@@ -62,6 +62,21 @@ short, tall columns, busy ones larger): commit ea0bc56 has them.
   tmux counts output in whole seconds, so each change is read at once and once
   more 1.2 s later.
 
+## Proposed, 2026-12-31: one window open, the rest as cards
+
+The owner's idea, on the mockup (`docs/mockups/tui-grid.html`) and not yet
+decided: on a wide terminal a double click filling the content half wastes
+most of it, since a reply is at most 100 columns wide (`reply_width`) and the
+owner's content half is 243. So one window stays open in the middle, as its
+page is now, and the tag's windows are cards at its right.
+
+- A click on a card, or on the rail, opens that window in the middle and the
+  keyboard with it. The cards stay where they are, the open one's included;
+  the mockup also has them trade places, to compare.
+- A card never has the keyboard. A permission is answered on it.
+- Two columns of cards from 218 columns of content, one from 162, below that
+  the grid as it is. The middle keeps 104 or more, a card 54 or more.
+
 ## Not done yet
 
 - Dragging: a window from the rail into a tag's grid gives it that tag, one

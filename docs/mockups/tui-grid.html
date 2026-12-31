@@ -1,44 +1,73 @@
 <!doctype html>
 <html lang="zh">
 <meta charset="utf-8">
-<title>TUI grid — mockup</title>
+<title>TUI: one window open, the rest as cards — mockup</title>
 <!--
-  A mockup of the TUI's grid, second round (the first is in git, a7d7d81):
-  how a tile says whose it is. It draws character cells at the size of the
-  owner's terminal, 257 columns by 64 rows with a rail of 34, in the TUI's
-  own colours, so a tile holds as much as it would there.
+  A mockup of the TUI's grid, third round (the first two are in git: a7d7d81,
+  17faf21): on a wide terminal one window is open in the middle and the others
+  are cards at its right. The grid as it is built is here too, to compare. It
+  draws character cells at the size of the owner's terminal, 287 columns by 68
+  rows with a rail of 43, in the TUI's own colours and with its own widths (a
+  reply is at most 100 columns, `reply_width`), so it holds what it would there.
 
   It shows the real windows when docs/mockups/tui-grid-data.local.js is there
   (python3 docs/mockups/grab-grid-data.py writes it; git ignores it), and a
   few made-up ones otherwise.
-  URL switches, for screenshots: ?look=cards|bands ?body=last|end ?dark ?still ?ask
+  URL switches, for screenshots: ?at=two|one|grid|full ?spot=stay|swap ?dark ?still ?ask
 -->
 <style>
-  html,body{margin:0;background:#d9d4c4;font:13px -apple-system,"PingFang SC",sans-serif;color:#222}
+  html,body{margin:0;background:#d9d4c4;font:14px/1.6 -apple-system,"PingFang SC",sans-serif;color:#222}
   body.dark{background:#0c0d10;color:#ccc}
-  #bar{display:flex;gap:18px;align-items:center;padding:8px 14px;flex-wrap:wrap}
-  button{font:inherit;padding:2px 10px;border:1px solid #9995;border-radius:6px;background:#fff8;color:inherit;cursor:pointer}
+  #bar{display:flex;gap:8px 22px;align-items:center;padding:10px 14px;flex-wrap:wrap}
+  button{font:inherit;padding:2px 11px;border:1px solid #9995;border-radius:7px;background:#fff8;color:inherit;cursor:pointer}
   .dark button{background:#fff1}
   button.on{background:#2864be;color:#fff;border-color:#2864be}
   #wrap{position:relative;margin:0 10px 10px}
   canvas{display:block;width:100%;border-radius:8px;box-shadow:0 6px 30px #0004}
   #ime{position:absolute;opacity:0;border:0;padding:0;width:20px;height:16px;resize:none;pointer-events:none}
   .hint{opacity:.7}
+  #plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:8px 40px;padding:14px 24px 60px}
+  #plan h2{font-size:16px;margin:14px 0 4px}
+  #plan p{margin:0 0 6px}
+  #plan pre{margin:4px 0 0;font:13px/1.65 "SF Mono",Menlo,"PingFang SC",monospace;white-space:pre-wrap}
 </style>
 <body>
 <div id="bar">
-  <span>外观 <span data-set="look"><button data-v="cards">图标卡片</button> <button data-v="bands">项目色条</button></span></span>
-  <span>内容 <span data-set="body"><button data-v="last">最后一问一答</button> <button data-v="end">对话结尾</button></span></span>
+  <span>布局 <span data-set="at"><button data-v="two">中间 + 两列卡片</button> <button data-v="one">中间 + 一列卡片</button> <button data-v="grid">现在的九宫格</button> <button data-v="full">现在的双击全屏</button></span></span>
+  <span>点开以后 <span data-set="spot"><button data-v="stay">卡片留在原位</button> <button data-v="swap">和中间的交换</button></span></span>
   <span><button id="ask">假装有一个在等你</button> <button id="theme">深色 / 浅色</button></span>
   <span class="hint" id="source"></span>
-  <span class="hint">单击：选中 · 双击：放大，Esc 返回 · 滚轮：翻看</span>
 </div>
 <div id="wrap"><canvas id="c"></canvas><textarea id="ime" autocomplete="off" spellcheck="false"></textarea></div>
+<section id="plan">
+  <div><h2>为什么中间不用占满</h2>
+    <p>agent 的回答一行最多排 100 列，这是 TUI 现在就有的规定。你的终端全屏时，对话区有 243 列，右边一大半是空的。中间留 129 列，回答的宽度就和全屏时一样。</p></div>
+  <div><h2>点一下会发生什么</h2>
+<pre>单击右边的卡片，或者左边的一行：
+    这个窗口在中间打开，键盘也到中间
+    右边的卡片一张都不动，只是蓝色标题换到这一张
+在卡片上滚滚轮：
+    只翻看这张卡片，中间不变
+卡片在等你批准：
+    标题变成橙色，直接在卡片上点选项
+    中间正在看的对话不受影响</pre></div>
+  <div><h2>宽度不够时怎么办</h2>
+<pre>如果 对话区至少有 218 列：中间 + 两列卡片
+否则如果 至少有 162 列：中间 + 一列卡片
+否则：还是现在的九宫格，双击放大</pre>
+    <p>这样算下来，中间至少有 104 列，每张卡片至少有 54 列。列数由程序按宽度决定，不用你去选。</p></div>
+  <div><h2>卡片放不下时怎么办</h2>
+<pre>按你现在的窗口高度，两列最多放 12 张，一列最多放 6 张
+如果 窗口更多：
+    其余的在卡片下面排成一行名字，不滚动
+    正在等你的排在最前面，一行排不下的去左边找</pre>
+    <p>点左边的「All」可以看到窗口很多时的样子。</p></div>
+</section>
 <script src="tui-grid-data.local.js" onerror="void 0"></script>
 <script>
 const Q = new URLSearchParams(location.search);
-const COLS = 257, ROWS = 64, RAIL = 34, CW = 8, CH = 17, FS = 13, still = Q.has('still');
-const opt = { look: Q.get('look') || 'cards', body: Q.get('body') || 'last' };
+const COLS = 287, ROWS = 68, RAIL = 43, CW = 8, CH = 17, FS = 13, still = Q.has('still');
+const opt = { at: Q.get('at') || 'two', spot: Q.get('spot') || 'stay' };
 let dark = Q.has('dark'), P = {};
 const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), css = c => `rgb(${c.map(Math.round).join()})`;
 const mixc = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -62,10 +91,14 @@ const MADE_UP = { tag: 'dev', tags: [{ id: 'dev', name: 'Dev', color: 'purple' }
 const D = window.GRID_DATA || MADE_UP;
 document.getElementById('source').textContent = window.GRID_DATA ? '数据：你现在的真实窗口（只在本机）' : '数据：编的';
 const W = D.windows.map(w => ({ draft: '', scroll: 0, ...w })), win = id => W.find(w => w.id === id);
-const mine = W.filter(w => w.tags.includes(D.tag)).map(w => w.id);
-let focus = mine[Math.min(8, mine.length - 1)], view = 'grid', hoverAt, tick = 0, caret, asked = Q.has('ask');
+const of = tag => W.filter(w => !tag || w.tags.includes(tag)).map(w => w.id);
+let tagNow = D.tag, mine = of(tagNow), slots = [], tick = 0, caret, asked = Q.has('ask');
+// Open at first: the longest answer among them, a page worth looking at.
+const size = id => (win(id).rows.filter(r => r.a).pop() || { a: '' }).a.length + (win(id).kind === 'claude' ? 1e5 : 0);
+let focus = Q.get('open') || [...mine].filter(i => win(i).phase === 'idle').sort((a, b) => size(b) - size(a))[0] || mine[0];
 const ASK = { q: 'Do you want to run this command?', s: 'git push origin main', o: ['Yes', "Yes, and don't ask again for git push", 'No, and tell Claude what to do differently'] };
-const phase = w => asked && w.id === mine[3] ? 'ask' : w.phase;
+const asking = of(D.tag).filter(i => i !== focus)[1];
+const phase = w => asked && w.id === asking ? 'ask' : w.phase;
 
 // ---- pictures, and each project's own colour out of its picture
 const pics = {}, tone = {};
@@ -89,7 +122,7 @@ const solid = w => hsl(tone[w.repo][0], Math.max(.25, tone[w.repo][1]) * .8, dar
 const tint = (w, t) => css(mixc(P.rgb, solid(w), t));
 
 // ---- a buffer of cells
-let B, hits, drawn;
+let B, hits, drawn, round, pills;
 const wide = ch => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]|[\u{1f300}-\u{1faff}]/u.test(ch);
 const width = s => { let n = 0; for (const c of s) n += wide(c) ? 2 : 1; return n; };
 const cell = (x, y) => B[y * COLS + x];
@@ -128,7 +161,7 @@ function md(text, w) {
   const out = []; let code = false, table = [];
   const flush = () => {
     if (!table.length) return;
-    const rows = table.filter(r => !/^[\s|:-]+$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim().replace(/\*\*|`/g, '')));
+    const rows = table.filter(r => !/^[\s|:-]+$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim().replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)+/g, '$1')));
     const n = Math.max(...rows.map(r => r.length)), want = [...Array(n)].map((_, i) => Math.max(...rows.map(r => width(r[i] || '')))), room = w - 3 * (n - 1);
     const total = want.reduce((a, b) => a + b, 0), ws = total <= room ? want : want.map(v => Math.max(4, Math.floor(v * room / total)));
     rows.forEach((r, k) => { const cells = ws.map((cw, i) => wrap([{ s: r[i] || '', st: k ? {} : { b: 1 } }], cw)); for (let j = 0; j < Math.max(...cells.map(c => c.length)); j++) { const l = []; ws.forEach((cw, i) => { const c = cells[i][j] || []; if (i) l.push({ s: ' │ ', st: { fg: P.rule } }); l.push(...c, { s: ' '.repeat(Math.max(0, cw - lw(c))), st: {} }); }); out.push(l); } });
@@ -149,101 +182,149 @@ function md(text, w) {
   return out;
 }
 
-// ---- what a tile says
-const said = (text, w, most) => { const l = wrap([{ s: text.replace(/\s+/g, ' '), st: { fg: P.accent } }], w - 2); const cut = l.length > most; const k = l.slice(0, most); if (cut) k[most - 1] = [{ s: cutTo(k[most - 1].map(r => r.s).join('') + '……', w - 2), st: { fg: P.accent } }]; return k.map((x, i) => [{ s: i ? '  ' : '› ', st: { fg: P.accent, b: 1 } }, ...x]); };
-function body(w, width_, room) {
-  const w_ = Math.min(width_, 100), busy = phase(w) === 'working', live = busy ? [[{ s: `${'⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[still ? 0 : tick % 10]} working ${age(w.secs)}`, st: { fg: P.accent } }]] : [];
-  if (opt.body === 'last' && view === 'grid') {
-    const at = w.rows.map(r => r.u != null).lastIndexOf(true), q = at < 0 ? [] : said(w.rows[at].u, width_, 2), a = [...w.rows.slice(at + 1)].reverse().find(r => r.a);
-    const text = a ? md(a.a, w_) : [], head = [...q, ...(q.length ? [[]] : [])], h = room - head.length - (busy ? 2 : 0);
-    // At work, the end of what it says is the news; finished, the answer starts with it.
-    const from = Math.max(0, Math.min(text.length - h, busy ? text.length - h - w.scroll : w.scroll)); w.scroll = busy ? Math.max(0, text.length - h - from) : from;
-    const shown = text.slice(from, from + h), more = text.length - from - h;
-    if (more > 0 && !busy) shown[h - 1] = [{ s: `↓ ${more + 1} more lines`, st: { fg: P.dim } }];
-    return [...head, ...shown, ...(busy ? [[], ...live] : [])];
-  }
-  const all = [];
-  for (const r of w.rows) { if (all.length) all.push([]); if (r.u != null) all.push(...said(r.u, width_, 6)); else if (r.a) all.push(...md(r.a, w_)); else if (r.f) all.push([{ s: '▸ ' + r.f, st: { fg: P.faint } }]); }
-  if (busy) all.push([], ...live);
-  w.scroll = Math.max(0, Math.min(w.scroll, all.length - room));
-  const from = Math.max(0, all.length - room - w.scroll); return all.slice(from, from + room);
+// ---- what a card and a page say
+const cut = (l, n) => cutTo(l.map(r => r.s).join(''), n);
+function said(text, w, most) {
+  const l = wrap([{ s: text.replace(/\s+/g, ' '), st: { fg: P.accent } }], w - 2), k = l.slice(0, most);
+  if (l.length > most) k[most - 1] = [{ s: cutTo(cut(k[most - 1], w) + '……', w - 2), st: { fg: P.accent } }];
+  return k.map((x, i) => [{ s: i ? '  ' : '› ', st: { fg: P.accent, b: 1 } }, ...x]);
+}
+const spin = () => '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'[still ? 0 : tick % 10];
+/** The last question and the answer from its beginning, as `chat/tile.rs` has it. */
+function brief(w, iw, room) {
+  const busy = phase(w) === 'working', tail = busy || phase(w) === 'ask';
+  const at = w.rows.map(r => r.u != null).lastIndexOf(true), q = at < 0 ? [] : said(w.rows[at].u, iw, 2), a = [...w.rows.slice(at + 1)].reverse().find(r => r.a);
+  const text = a ? md(a.a, iw) : [], head = [...q, ...(q.length ? [[]] : [])], live = busy ? [...(text.length ? [[]] : []), [{ s: `${spin()} working ${age(w.secs)}`, st: { fg: P.accent } }]] : [];
+  if (!w.rows.length) return [[{ s: 'Nothing said yet.', st: { fg: P.dim } }]];
+  const h = Math.max(0, room - head.length - live.length); w.scroll = Math.max(0, Math.min(w.scroll, text.length - h));
+  const from = Math.max(0, tail ? text.length - h - w.scroll : w.scroll), shown = text.slice(from, from + h), more = text.length - from - h;
+  if (more > 0 && shown.length) shown[shown.length - 1] = [{ s: `↓ ${more + 1} more lines`, st: { fg: P.dim } }];
+  return [...head, ...shown, ...live];
+}
+/** The conversation as the page itself draws it: messages framed at the right, replies at most 100 wide. */
+function talk(w, iw) {
+  const rw = Math.min(iw, Math.max(72, Math.min(100, iw * 4 / 5 | 0))), all = [], line = { fg: P.dim }, busy = phase(w) === 'working';
+  w.rows.forEach((r, i) => {
+    if (all.length) all.push([]);
+    if (r.u != null) {
+      let l = r.u.split('\n').flatMap(s => wrap([{ s, st: {} }], (iw * 4 / 5 | 0) - 4)); if (l.length > 12) l = [...l.slice(0, 11), [{ s: `… ${l.length - 11} more lines`, st: line }]];
+      const foot = `${r.t ? r.t + ' · ' : ''}`, n = Math.max(foot.length + 7, ...l.map(lw)), pad = { s: ' '.repeat(iw - n - 4), st: {} };
+      all.push([pad, { s: '╭' + '─'.repeat(n + 2) + '╮', st: line }], ...l.map(x => [pad, { s: '│ ', st: line }, ...x, { s: ' '.repeat(n - lw(x) + 1) + '│', st: line }]),
+        [pad, { s: '╰' + '─'.repeat(n - foot.length - 5) + ' ' + foot, st: line }, { s: 'Copy', st: { fg: P.accent } }, { s: ' ─╯', st: line }]);
+    } else if (r.a) {
+      all.push(...md(r.a, rw));
+      const next = w.rows[i + 1]; if (next ? next.u != null : !busy) all.push([], [{ s: '╰─ ', st: { fg: P.faint } }, { s: 'Copy', st: { fg: P.accent } }]);
+    } else all.push([{ s: '▸ ' + r.f, st: { fg: P.faint } }]);
+  });
+  if (busy) all.push([], [{ s: '╰─ ', st: { fg: P.faint } }, { s: `${spin()} working ${age(w.secs)}`, st: { fg: P.accent } }, { s: ' · ', st: { fg: P.faint } }, { s: 'Stop', st: { fg: P.accent, b: 1 } }]);
+  return all.length ? all : [[{ s: 'Nothing said yet.', st: { fg: P.dim } }]];
 }
 const hit = (x, y, w, h, act) => hits.push({ x, y, w, h, act });
 function state(w) { const p = phase(w); return p === 'ask' ? ['● needs you', P.amber] : p === 'working' ? ['● working ' + age(w.secs), P.accent] : p === 'done' ? ['● done ' + age(w.secs), P.green] : p === 'term' ? ['terminal', P.dim] : [age(w.secs), P.dim]; }
 const icon = (w, x, y, cols, rows) => { if (pics[w.repo]) drawn.push([pics[w.repo], x, y, cols, rows]); else { const own = /^#[0-9a-f]{6}$/i.test(w.icon.color || ''), t = w.icon.letters || w.repo.slice(0, 2); fill(x, y, cols, rows, own ? w.icon.color : css(solid(w))); put(x + (cols - width(t) >> 1), y, t, { fg: own && hex(w.icon.color).reduce((a, b) => a + b) > 480 ? '#333' : '#fff', b: 1 }); } };
+const lines = (all, x, y, right) => all.forEach((l, i) => { let dx = x; for (const r of l) dx = put(dx, y + i, r.s, r.st, right); });
 
-function tile(w, x, y, tw, th) {
-  const on = focus === w.id, ask = phase(w) === 'ask', [word, col] = state(w), bands = opt.look === 'bands';
-  fill(x, y, tw, th, P.bg); hit(x, y, tw, th, { tile: w.id });
-  const head = bands ? 1 : 2, ground = on ? P.accent : ask ? (dark ? '#8a5a10' : '#d98a10') : bands ? css(solid(w)) : tint(w, dark ? .30 : .16);
-  const loud = on || ask || bands, ink = loud ? (on ? P.onAccent : '#fff') : P.fg, quiet = loud ? ink : P.dim;
-  fill(x, y, tw, head, ground);
-  const place = w.repo + (/^(main|master)$/.test(w.branch) ? '' : ' · ' + w.branch) + (w.agents > 1 ? ` · ${w.agents} agents` : ''), right = x + tw - 2 - width(word);
-  if (bands) {
-    let cx = put(x + 2, y, cutTo(w.title, tw - 8 - width(word)), { fg: ink, b: 1 });
-    if (w.title !== w.repo && cx + width(place) + 5 < right) put(cx + 2, y, place, { fg: ink });
-  } else {
-    icon(w, x + 1, y, 4, 2);
-    put(x + 6, y, cutTo(w.title, tw - 10 - width(word)), { fg: ink, b: 1 });
-    put(x + 6, y + 1, cutTo(place, tw - 8), { fg: quiet });
-  }
-  put(right, y, word, { fg: loud ? ink : col, b: phase(w) !== 'idle' });
+/** The ground, the corners and the two-row heading: the same for a card and for the page in the middle. */
+function frame(w, x, y, tw, th, on, edge) {
+  const ask = phase(w) === 'ask', [word, col] = state(w), loud = on || ask, ink = on ? P.onAccent : ask ? '#fff' : P.fg;
+  fill(x, y, tw, th, P.bg); fill(x, y, tw, 2, on ? P.accent : ask ? (dark ? '#8a5a10' : '#d98a10') : tint(w, dark ? .30 : .16)); round.push([x, y, tw, th, edge]);
+  icon(w, x + 1, y, 4, 2);
+  put(x + 6, y, cutTo(w.title, tw - 10 - width(word)), { fg: ink, b: 1 });
+  put(x + 6, y + 1, cutTo(w.repo + (/^(main|master)$/.test(w.branch) ? '' : ' · ' + w.branch) + (w.agents > 1 ? ` · ${w.agents} agents` : ''), tw - 8), { fg: loud ? ink : P.dim });
+  put(x + tw - 2 - width(word), y, word, { fg: loud ? ink : col, b: phase(w) !== 'idle' });
+}
+function question(w, x, y, tw) {
+  fill(x, y, tw, 5, P.askGround); put(x + 2, y, ASK.q, { fg: P.amber, b: 1 }); put(x + 4, y + 1, ASK.s);
+  ASK.o.forEach((o, i) => put(put(x + 2, y + 2 + i, `○ ${i + 1}  `, { fg: P.accent, b: 1 }), y + 2 + i, cutTo(o, tw - 9))); hit(x, y + 2, tw, 3, { answer: 1 });
+}
+const facts = w => [w.model, w.effort, w.ctx != null && `context ${w.ctx}%`, w.cost != null && `$${w.cost.toFixed(2)}`].filter(Boolean).join(' · ');
+const agentName = w => w.kind === 'agy' ? 'Antigravity' : 'Claude';
+function draft(w, x, y, iw) { let dx = x; const l = w.draft ? wrap([{ s: w.draft, st: {} }], iw).slice(-4) : [[]]; l.forEach((l, i) => { dx = x; for (const r of l) dx = put(dx, y + i, r.s); caret = [dx, y + i]; }); if (!w.draft) put(x, y, `Message ${agentName(w)}…`, { fg: P.faint }); }
 
-  const ix = x + 2, iw = tw - 4; let bottom = y + th;
-  if (on) {
-    // Only the tile with the keyboard has a draft and its figures.
-    for (let j = y + head; j < y + th - 1; j++) { put(x, j, '┃', { fg: P.accent }); put(x + tw - 1, j, '┃', { fg: P.accent }); }
-    put(x, y + th - 1, '┗' + '━'.repeat(tw - 2) + '┛', { fg: P.accent });
-    put(x + 2, y + th - 1, ` ${[w.model, w.effort, w.ctx != null && `context ${w.ctx}%`, w.cost != null && `$${w.cost.toFixed(2)}`].filter(Boolean).join(' · ')} `, { fg: P.dim });
-    const dl = w.draft ? wrap([{ s: w.draft, st: {} }], iw - 2).slice(-4) : [[]]; bottom = y + th - 1 - dl.length - 1;
-    put(x + 1, bottom, '─'.repeat(tw - 2), { fg: P.rule });
-    dl.forEach((l, i) => { let dx = put(ix, bottom + 1 + i, i ? '  ' : '› ', { fg: P.accent, b: 1 }); if (!w.draft) put(dx, bottom + 1, 'Message ' + (w.kind === 'agy' ? 'Antigravity' : 'Claude') + '…', { fg: P.faint }); for (const r of l) dx = put(dx, bottom + 1 + i, r.s); caret = [dx, bottom + 1 + i]; });
-  }
-  if (ask) {
-    bottom -= 5; fill(x + (on ? 1 : 0), bottom, tw - (on ? 2 : 0), 5, P.askGround);
-    put(ix, bottom, ASK.q, { fg: P.amber, b: 1 }); put(ix + 2, bottom + 1, ASK.s);
-    ASK.o.forEach((o, i) => put(put(ix, bottom + 2 + i, `○ ${i + 1}  `, { fg: P.accent, b: 1 }), bottom + 2 + i, o)); hit(x, bottom + 2, tw, 3, { answer: 1 });
-  }
-  const top = y + head + 1, room = bottom - top - (on || ask ? 0 : 0);
-  body(w, iw, room).slice(0, room).forEach((l, i) => { let dx = ix; for (const r of l) dx = put(dx, top + i, r.s, r.st, x + tw - 1); });
+/** A card. `keys`: it has the keyboard, which only a tile of the nine can. */
+function card(w, x, y, tw, th, on, keys) {
+  frame(w, x, y, tw, th, on, keys); hit(x, y, tw, th, { tile: w.id });
+  let bottom = y + th - (opt.at === 'grid' ? 2 : 1); const right = x + tw - 1;
+  if (keys) { fill(x + 1, y + th - 2, tw - 2, 1, P.code); put(x + 2, y + th - 2, '› ', { fg: P.accent, b: 1 }); draft(w, x + 4, y + th - 2, tw - 8); put(x + 2, y + th - 1, cutTo(facts(w), tw - 4), { fg: P.dim }); }
+  if (phase(w) === 'ask') { bottom -= 5; question(w, x, bottom, tw); bottom--; }
+  const room = bottom - y - 3; lines(brief(w, tw - 4, room).slice(0, room), x + 2, y + 3, right);
+}
+/** The page itself, under the same heading its card has. */
+function page(w, x, y, tw, th) {
+  frame(w, x, y, tw, th, true, true); hit(x, y, tw, th, { page: w.id });
+  const ix = x + 2, iw = tw - 4, end = y + th - 1, n = w.draft ? Math.min(4, wrap([{ s: w.draft, st: {} }], iw - 4).length) : 1, bt = end - n - 2;
+  put(ix, end, facts(w), { fg: P.dim }); put(ix + iw - 10, end, ' Terminal ', { fg: P.accent, bg: P.code });
+  put(ix, bt, '╭' + '─'.repeat(iw - 2) + '╮', { fg: P.accent }); for (let i = 1; i <= n; i++) { put(ix, bt + i, '│', { fg: P.accent }); put(ix + iw - 1, bt + i, '│', { fg: P.accent }); }
+  put(ix, bt + n + 1, '╰' + '─'.repeat(iw - 2) + '╯', { fg: P.accent }); put(put(ix + iw - 39, bt + n + 1, ' Shift+Enter: new line · ', { fg: P.faint }), bt + n + 1, 'Enter: Send ', { fg: P.accent });
+  draft(w, ix + 2, bt + 1, iw - 4);
+  let bottom = bt - 1; if (phase(w) === 'ask') { bottom -= 5; question(w, x + 1, bottom, tw - 2); bottom--; }
+  const all = talk(w, iw), room = bottom - y - 3; w.up = Math.max(0, Math.min(w.up || 0, all.length - room));
+  const from = Math.max(0, all.length - room - w.up); lines(all.slice(from, from + room), ix, y + 3, x + tw - 1);
 }
 
 function rail() {
-  put(4, 0, 'Attaché', { b: 1 }); put(13, 0, 'Git  PRs  Issues  ⋯', { fg: P.dim });
-  D.tags.forEach((t, i) => { const x = 1 + (i % 2) * 16, y = 2 + (i >> 1), lit = t.id === D.tag, n = W.filter(w => w.tags.includes(t.id)).length, c = TAG[t.color] || P.dim; if (lit) fill(x, y, 15, 1, c); put(put(x + 1, y, '● ', { fg: lit ? '#fff' : c }), y, cutTo(t.name, 7), { fg: lit ? '#fff' : P.fg, b: lit }); put(x + 11 - (n > 9), y, String(n), { fg: lit ? '#fff' : P.dim }); put(x + 13, y, '▦', { fg: lit ? '#fff' : P.dim }); });
-  let y = 3 + (D.tags.length + 1 >> 1);
+  put(4, 0, 'Attaché', { b: 1 }); put(20, 0, 'Git  PRs  Issues  ⋯', { fg: P.dim });
+  const chips = [{ id: '', name: 'All' }, ...D.tags];
+  chips.forEach((t, i) => { const x = 1 + (i % 2) * 21, y = 2 + (i >> 1), lit = t.id === tagNow, n = of(t.id).length, c = t.id ? TAG[t.color] || P.dim : P.accent, ink = lit ? '#fff' : null; if (lit) pills.push([x, y, 20, 1, c]); put(put(x + 1, y, t.id ? '● ' : '○ ', { fg: ink || c }), y, cutTo(t.name, 11), { fg: ink || P.fg, b: lit }); put(x + 17 - String(n).length, y, String(n), { fg: ink || P.dim }); if (t.id) put(x + 18, y, '▦', { fg: ink || P.dim }); hit(x, y, 20, 1, { tag: t.id }); });
+  let y = 4 + (chips.length + 1 >> 1);
   for (const id of mine) {
-    const w = win(id), sel = focus === id, [word, col] = state(w); if (sel) fill(0, y, RAIL, 2, P.accent);
-    icon(w, 1, y, 4, 2); const t = phase(w) === 'idle' ? 'idle' : phase(w) === 'ask' ? 'needs you' : phase(w);
-    put(6, y, cutTo(w.title, 22), { fg: sel ? P.onAccent : P.fg, b: phase(w) === 'done' }); put(33 - age(w.secs).length, y, age(w.secs), { fg: sel ? P.onAccent : P.dim });
-    put(6, y + 1, cutTo(w.repo, 17), { fg: sel ? P.onAccent : P.dim }); put(33 - t.length, y + 1, t, { fg: sel ? P.onAccent : phase(w) === 'idle' ? P.dim : col }); hit(0, y, RAIL, 2, { tile: id }); y += 3;
+    if (y > ROWS - 3) break;
+    const w = win(id), sel = focus === id, [, col] = state(w), t = { idle: 'idle', ask: 'needs you' }[phase(w)] || phase(w), ink = sel ? P.onAccent : null; if (sel) pills.push([.33, y - .4, RAIL - .66, 2.8, P.accent]);
+    icon(w, 1, y, 4, 2);
+    put(6, y, cutTo(w.title, 31), { fg: ink || P.fg, b: phase(w) === 'done' }); put(RAIL - 1 - age(w.secs).length, y, age(w.secs), { fg: ink || P.dim });
+    put(6, y + 1, cutTo(w.repo, 24), { fg: ink || P.dim }); put(RAIL - 1 - t.length, y + 1, t, { fg: ink || (phase(w) === 'idle' ? P.dim : col) }); hit(0, y, RAIL, 2, { tile: id }); y += 3;
   }
   for (let j = 0; j < ROWS; j++) put(RAIL, j, '│', { fg: P.rule });
 }
-const GX = 2, GY = 1;
+
+const GX = 2, GY = 1, X = RAIL + 1, WX = COLS - X;
+function names(rest, x, right) {
+  if (!rest.length) return;
+  rest = [...rest].sort((a, b) => (phase(win(b)) === 'ask') - (phase(win(a)) === 'ask'));
+  x = put(x, ROWS - 1, `+${rest.length}  `, { fg: P.dim, b: 1 });
+  for (const id of rest) { const w = win(id), [word, col] = state(w), t = cutTo(w.title, 20); if (x + width(t) + width(word) + 6 > right) { put(x, ROWS - 1, '…', { fg: P.dim }); break; } const x0 = x; icon(w, x, ROWS - 1, 2, 1); x = put(x + 3, ROWS - 1, t + ' ', { b: phase(w) !== 'idle' }); x = put(x, ROWS - 1, word, { fg: col }); hit(x0, ROWS - 1, x - x0, 1, { tile: id }); x += 2; }
+}
 function content() {
-  const X = RAIL + 1, WX = COLS - X; fill(X, 0, WX, ROWS, P.desk);
-  if (view === 'one') { put(X + 1, 0, '← ▦ Dev', { fg: P.accent, b: 1 }); put(X + 10, 0, 'Esc', { fg: P.dim }); hit(X, 0, 20, 1, { back: 1 }); return tile(win(focus), X + 1, 1, WX - 2, ROWS - 1); }
-  const n = mine.length, ids = mine.slice(0, 9), rest = mine.slice(9);
-  let x = put(X + 2, 0, '▦ ' + (D.tags.find(t => t.id === D.tag) || {}).name, { b: 1 }); x = put(x, 0, `  ${n} windows${rest.length ? `, ${ids.length} shown` : ''}   `, { fg: P.dim });
+  fill(X, 0, WX, ROWS, P.desk);
+  let x = put(X + 2, 0, '▦ ' + ((D.tags.find(t => t.id === tagNow) || {}).name || 'All'), { b: 1 }); x = put(x, 0, `  ${mine.length} windows   `, { fg: P.dim });
   for (const [k, l] of [['ask', 'needs you'], ['working', 'working'], ['done', 'done']]) { const c = mine.filter(i => phase(win(i)) === k).length; if (c) x = put(x, 0, ` ● ${c} ${l}  `, { fg: k === 'ask' ? P.amber : k === 'done' ? P.green : P.accent, b: 1 }); }
   put(COLS - 7, 0, 'Close', { fg: P.accent });
-  const c = Math.min(3, Math.ceil(Math.sqrt(ids.length))), r = Math.ceil(ids.length / c), top = 1, H = ROWS - top - (rest.length ? 1 : 0), L = X + 1, wide_ = WX - 2;
-  ids.forEach((id, i) => { const row = i / c | 0, k = row === r - 1 ? ids.length - c * (r - 1) : c, col = i % c, at = (a, whole, gap, of) => Math.floor((whole + gap) * a / of);
-    const x0 = L + at(col, wide_, GX, k), x1 = L + at(col + 1, wide_, GX, k) - GX, y0 = top + at(row, H, GY, r), y1 = top + at(row + 1, H, GY, r) - GY; tile(win(id), x0, y0, x1 - x0, y1 - y0); });
-  if (rest.length) { let x = put(X + 2, ROWS - 1, `+${rest.length}  `, { fg: P.dim, b: 1 }); for (const id of rest) { const w = win(id), [word, col] = state(w), x0 = x; icon(w, x, ROWS - 1, 2, 1); x = put(x + 3, ROWS - 1, cutTo(w.title, 28) + ' ', { b: phase(w) !== 'idle' }); x = put(x, ROWS - 1, word, { fg: col }); hit(x0, ROWS - 1, x - x0, 1, { large: id }); x += 3; } }
+  const L = X + 1, W_ = WX - 2, H = ROWS - 2;
+  if (opt.at === 'full') return page(win(focus), L, 1, W_, H);
+  if (opt.at === 'grid') {
+    const ids = mine.slice(0, 9), n = ids.length, c = Math.min(3, Math.ceil(Math.sqrt(n))), r = Math.ceil(n / c), at = (a, whole, gap, of) => Math.floor((whole + gap) * a / of);
+    ids.forEach((id, i) => { const row = i / c | 0, k = row === r - 1 ? n - c * (r - 1) : c, x0 = at(i % c, W_, GX, k), x1 = at(i % c + 1, W_, GX, k) - GX, y0 = at(row, H, GY, r), y1 = at(row + 1, H, GY, r) - GY; card(win(id), L + x0, 1 + y0, x1 - x0, y1 - y0, focus === id, focus === id); });
+    return names(mine.slice(9), L + 1, COLS - 1);
+  }
+  // One window open, the rest at its right. Every card is the same size and
+  // none is under ten rows, so there are six to a column here.
+  const c = opt.at === 'two' ? 2 : 1, cw = c === 2 ? 54 : 70, side = c * cw + (c - 1) * GX, mid = W_ - side - GX, ids = slots.slice(0, 6 * c), r = Math.max(1, Math.ceil(ids.length / c)), tall = Math.min(H + GY, r * (24 + GY)), row = i => Math.floor(tall * i / r);
+  page(win(focus), L, 1, mid, H);
+  ids.forEach((id, i) => { const k = i / c | 0; card(win(id), L + mid + GX + (i % c) * (cw + GX), 1 + row(k), cw, row(k + 1) - row(k) - GY, focus === id, false); });
+  names(slots.slice(6 * c), L + mid + GX, COLS - 1);
 }
 
 // ---- cells to pixels
 const cv = document.getElementById('c'), g = cv.getContext('2d'), ime = document.getElementById('ime'), S = 2; cv.width = COLS * CW * S; cv.height = ROWS * CH * S;
-const LINES = { '─': 'lr', '│': 'ud', '━': 'LR', '┃': 'UD', '┗': 'RU', '┛': 'LU' };
+const LINES = { '─': 'lr', '│': 'ud', '╭': 'rd', '╮': 'ld', '╰': 'ru', '╯': 'lu' }, R = CH * .4;
 function draw() {
-  B = Array.from({ length: COLS * ROWS }, () => ({ ch: ' ', bg: null })); hits = []; drawn = []; caret = null; content(); rail();
+  B = Array.from({ length: COLS * ROWS }, () => ({ ch: ' ', bg: null })); hits = []; drawn = []; round = []; pills = []; caret = null; content(); rail();
   g.setTransform(S, 0, 0, S, 0, 0); g.fillStyle = P.bg; g.fillRect(0, 0, COLS * CW, ROWS * CH); g.textBaseline = 'middle'; g.textAlign = 'center';
   B.forEach((c, i) => { if (c.bg) { g.fillStyle = c.bg; g.fillRect(i % COLS * CW, (i / COLS | 0) * CH, CW + .3, CH + .3); } });
+  for (const [x, y, w, h, c] of pills) { g.fillStyle = c; g.beginPath(); g.roundRect(x * CW, y * CH, w * CW, h * CH, h === 1 ? CH / 2 : R); g.fill(); }
+  // A card's corners cut out of it in the desk's colour; the edge goes round the foot.
+  for (const [cx, cy, cw, ch, edge] of round) {
+    const x = cx * CW, y = cy * CH, w = cw * CW, h = ch * CH + (edge ? 2 : 0);
+    if (edge) { g.fillStyle = P.accent; g.fillRect(x, y + h - 2, w, 2); g.fillRect(x, y + CH, 2, h - CH); g.fillRect(x + w - 2, y + CH, 2, h - CH); }
+    g.fillStyle = P.desk; g.beginPath(); g.rect(x - .5, y - .5, w + 1, h + 1); g.roundRect(x, y, w, h, R); g.fill('evenodd');
+    if (edge) { g.strokeStyle = P.accent; g.lineWidth = 2; g.beginPath(); g.moveTo(x + 1, y + h - R - 2); g.arcTo(x + 1, y + h - 1, x + R + 2, y + h - 1, R - 1); g.moveTo(x + w - 1, y + h - R - 2); g.arcTo(x + w - 1, y + h - 1, x + w - R - 2, y + h - 1, R - 1); g.stroke(); }
+  }
   B.forEach((c, i) => {
     if (!c.ch || c.ch === ' ') return; const px = i % COLS * CW, py = (i / COLS | 0) * CH, dirs = LINES[c.ch];
-    if (dirs) { const mx = px + CW / 2, my = py + CH / 2; g.strokeStyle = c.fg; for (const d of dirs) { const k = d.toLowerCase(); g.lineWidth = d < 'a' ? 2 : 1; g.beginPath(); g.moveTo(mx, my); g.lineTo(k === 'l' ? px : k === 'r' ? px + CW : mx, k === 'u' ? py : k === 'd' ? py + CH : my); g.stroke(); } return; }
+    if (dirs) {
+      const mx = px + CW / 2, my = py + CH / 2; g.strokeStyle = c.fg; g.lineWidth = 1; g.beginPath(); const end = d => d === 'l' ? [px, my] : d === 'r' ? [px + CW, my] : d === 'u' ? [mx, py] : [mx, py + CH];
+      if ('╭╮╰╯'.includes(c.ch)) { g.moveTo(...end(dirs[0])); g.quadraticCurveTo(mx, my, ...end(dirs[1])); } else { g.moveTo(...end(dirs[0])); g.lineTo(...end(dirs[1])); } g.stroke(); return;
+    }
     g.fillStyle = c.fg; g.font = `${c.b ? '600 ' : ''}${FS}px "SF Mono",Menlo,"PingFang SC",monospace`; const n = wide(c.ch) ? CW * 2 : CW; g.fillText(c.ch, px + n / 2, py + CH / 2 + .5); if (c.u) g.fillRect(px, py + CH - 2, n, 1);
   });
   for (const [img, x, y, w, h] of drawn) if (img.complete && img.naturalWidth) { const s = Math.min(w * CW, h * CH), px = x * CW + (w * CW - s) / 2, py = y * CH + (h * CH - s) / 2; g.save(); g.beginPath(); g.roundRect(px, py, s, s, s * .22); g.clip(); g.drawImage(img, px, py, s, s); g.restore(); }
@@ -251,18 +332,22 @@ function draw() {
 }
 const at = e => { const r = cv.getBoundingClientRect(); return [Math.floor((e.clientX - r.left) / r.width * COLS), Math.floor((e.clientY - r.top) / r.height * ROWS)]; };
 const find = ([x, y]) => [...hits].reverse().find(h => x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)?.act;
-const choose = id => { focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus(), 0); };
-cv.addEventListener('mousedown', e => { const a = find(at(e)); e.preventDefault(); if (!a) return; if (a.back) view = 'grid'; else if (a.answer) asked = false; else if (a.large) { view = 'one'; choose(a.large); } else choose(a.tile); marks(); draw(); });
-cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile) { view = 'one'; choose(a.tile); draw(); } });
-cv.addEventListener('wheel', e => { const a = find(at(e)); if (a?.tile) { const w = win(a.tile), up = e.deltaY < 0, start = opt.body === 'last' && view === 'grid' && phase(w) !== 'working'; w.scroll = Math.max(0, w.scroll + (up !== start ? 1 : -1)); draw(); } e.preventDefault(); }, { passive: false });
-addEventListener('keydown', e => { if (e.key === 'Escape' && view === 'one') { view = 'grid'; if (!mine.slice(0, 9).includes(focus)) choose(mine[0]); draw(); } });
+/** Which windows are cards. Staying: all of them, in the rail's order. Changing places: all but the open one, which leaves its place to the one it takes over from. */
+function deal() { slots = opt.spot === 'stay' ? [...mine] : mine.filter(i => i !== focus); }
+function choose(id) { if (opt.spot === 'swap' && slots.includes(id)) slots[slots.indexOf(id)] = focus; focus = id; ime.value = win(id).draft; setTimeout(() => ime.focus({ preventScroll: true }), 0); }
+function tag(id) { tagNow = id; mine = of(id); if (!mine.includes(focus)) focus = mine[0]; deal(); }
+let back = 'two';
+cv.addEventListener('mousedown', e => { const a = find(at(e)); e.preventDefault(); if (!a) return; if (a.answer) asked = false; else if (a.tag != null) { if (of(a.tag).length) tag(a.tag); } else choose(a.tile || a.page); marks(); draw(); });
+cv.addEventListener('dblclick', e => { const a = find(at(e)); if (a?.tile && opt.at === 'grid') { back = 'grid'; opt.at = 'full'; choose(a.tile); marks(); draw(); } });
+cv.addEventListener('wheel', e => { const a = find(at(e)), up = e.deltaY < 0; if (!a?.tile && !a?.page) return; e.preventDefault(); const w = win(a.tile || a.page); if (a.page) w.up = Math.max(0, (w.up || 0) + (up ? 2 : -2)); else w.scroll = Math.max(0, w.scroll + (up === ['working', 'ask'].includes(phase(w)) ? 1 : -1)); draw(); }, { passive: false });
+addEventListener('keydown', e => { if (e.key === 'Escape' && opt.at === 'full') { opt.at = back; marks(); draw(); } });
 ime.addEventListener('input', () => { win(focus).draft = ime.value; draw(); });
-function marks() { for (const k of ['look', 'body']) document.querySelectorAll(`[data-set=${k}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === opt[k])); document.getElementById('ask').classList.toggle('on', asked); document.body.classList.toggle('dark', dark); }
-document.querySelectorAll('[data-set]').forEach(s => s.addEventListener('click', e => { if (e.target.dataset.v) { opt[s.dataset.set] = e.target.dataset.v; for (const w of W) w.scroll = 0; view = 'grid'; marks(); draw(); } }));
+function marks() { for (const k in opt) document.querySelectorAll(`[data-set=${k}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === opt[k])); document.getElementById('ask').classList.toggle('on', asked); document.body.classList.toggle('dark', dark); }
+document.querySelectorAll('[data-set]').forEach(s => s.addEventListener('click', e => { if (!e.target.dataset.v) return; if (e.target.dataset.v !== 'full') back = 'two'; else back = opt.at === 'full' ? back : opt.at; opt[s.dataset.set] = e.target.dataset.v; for (const w of W) w.scroll = 0; deal(); marks(); draw(); }));
 document.getElementById('ask').onclick = () => { asked = !asked; marks(); draw(); };
 document.getElementById('theme').onclick = () => { dark = !dark; paint(); marks(); draw(); };
 if (!still) setInterval(() => { tick++; draw(); }, 500);
-marks(); draw(); document.fonts?.ready.then(draw);
+deal(); marks(); draw(); document.fonts?.ready.then(draw);
 </script>
 </body>
 </html>

@@ -7,7 +7,9 @@ is there. It asks attache-host the way the TUI does, reads nothing else, and
 writes tui-grid-data.local.js beside the mockup: real conversations, so the
 file is ignored by git and must never be committed. Addresses are masked.
 
-    python3 docs/mockups/grab-grid-data.py [tag name, default Dev]
+    python3 docs/mockups/grab-grid-data.py [tag name, default Dev] [--all]
+
+--all reads the conversations of every window, not only that tag's.
 """
 import base64, json, os, re, select, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -111,7 +113,8 @@ def picture(path, icons):
 
 
 def main():
-    wanted = sys.argv[1] if len(sys.argv) > 1 else "Dev"
+    named = [a for a in sys.argv[1:] if a != "--all"]
+    wanted, every = named[0] if named else "Dev", "--all" in sys.argv
     agents, cards, icons = ask("agents"), ask("cards")[0]["panes"], [i for i in ask("icons") if i.get("folder")]
     tags = ask("tags")[0]["tags"]
     order = next((o["order"] for o in ask("restore") if "order" in o), [])
@@ -129,7 +132,7 @@ def main():
         windows.append({"id": window, "title": mask(title), "repo": repo, "branch": branch, "tags": carried, "agents": len(theirs), "agent": agent,
                         "kind": agent and agent["kind"], "path": path})
     windows.sort(key=lambda w: order.index(w["id"]) if w["id"] in order else len(order))
-    shown = [w for w in windows if tag in w["tags"] and w["agent"] and w["agent"].get("transcript")]
+    shown = [w for w in windows if (every or tag in w["tags"]) and w["agent"] and w["agent"].get("transcript")]
     with ThreadPoolExecutor(5) as pool:
         talks = dict(zip([w["id"] for w in shown], pool.map(lambda w: follow(w["agent"]), shown)))
     now, out = time.time(), []
