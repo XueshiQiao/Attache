@@ -573,23 +573,41 @@ fn update<T>(change: impl FnOnce(&str) -> Result<(String, T), String>) -> Result
     config::update(change)
 }
 
-/// The agent a project's command starts: by its program, else by what the
-/// person's shell expands that word to — `cyolo` is an alias for `claude
+/// The agent a project's command starts: by what the person's shell expands
+/// its program to, else by the program — `cyolo` is an alias for `claude
 /// --dangerously-skip-permissions`, and the project runs in that shell
-/// (`run_open`), so the alias is what really starts.
+/// (`run_open`), so the alias is what really starts. It goes before a name
+/// known here: the owner's `gemini` is an alias for agy, and was called Gemini
+/// until 0.6.5.
 fn agent_of(command: &str, aliases: &HashMap<String, String>) -> Option<&'static str> {
-    agents::command_line_agent(command).or_else(|| {
-        let mut word = agents::command_line_program(command)?;
-        // An alias may name another alias; a few steps, never a loop.
-        for _ in 0..4 {
-            let expansion = aliases.get(word)?;
-            if let Some(agent) = agents::command_line_agent(expansion) {
-                return Some(agent);
+    let mut command_line = command.to_owned();
+    // An alias may name another alias, or itself (`claude='claude --x'`),
+    // which a shell expands once.
+    let mut expanded_words: Vec<String> = Vec::new();
+    while let Some(program_word) = agents::command_line_program(&command_line).map(str::to_owned) {
+        match aliases.get(&program_word).filter(|_| !expanded_words.contains(&program_word)) {
+            Some(expansion) => {
+                command_line = expansion.clone();
+                expanded_words.push(program_word);
             }
-            word = agents::command_line_program(expansion)?;
+            None => return agents::command_line_agent(&command_line),
         }
-        None
-    })
+    }
+    None
+}
+
+/// Every saved project whose folder is there, with the agent it starts.
+pub(crate) fn with_agents(config_text: &str) -> Vec<(Project, Option<&'static str>)> {
+    let project_list = list(config_text);
+    let aliases = shell_aliases(&project_list.iter().map(|project| project.command.as_str()).collect::<Vec<_>>());
+    project_list
+        .into_iter()
+        .filter(|project| is_full_path(&project.path) && expand(&project.path).is_dir())
+        .map(|project| {
+            let agent_kind = agent_of(&project.command, &aliases);
+            (project, agent_kind)
+        })
+        .collect()
 }
 
 /// The agent a command line starts, an alias of the person's looked up.
@@ -607,14 +625,13 @@ const ALIASES_KEPT: u64 = 3600;
 const ALIASES_WAIT: Duration = Duration::from_secs(5);
 
 /// What the person's shell expands the program words of `commands` to,
-/// for the words that name no agent and no path: read by starting the
+/// for the words that are no path: read by starting the
 /// shell a project opens in, interactive and login as `run_open` starts
 /// it (only that shell has read the file defining an alias), and kept in
 /// the state folder for `ALIASES_KEPT`. Empty when no word needs it.
 fn shell_aliases(commands: &[&str]) -> HashMap<String, String> {
     let mut words: Vec<String> = commands
         .iter()
-        .filter(|c| agents::command_line_agent(c).is_none())
         .filter_map(|c| agents::command_line_program(c))
         .filter(|w| !w.contains('/') && w.chars().all(|c| c.is_alphanumeric() || "_-.+".contains(c)))
         .map(str::to_owned)
@@ -637,7 +654,10 @@ fn shell_aliases(commands: &[&str]) -> HashMap<String, String> {
         // A word the shell has no alias for is kept as null, so it is not
         // asked about again on every menu.
         let mut table = serde_json::Map::new();
-        for w in &words {
+        // The words asked about before stay: `ask` asks about one command and
+        // a menu about all of them, and each would undo the other's reading.
+        let asked_before = kept["words"].as_object().into_iter().flat_map(|kept_words| kept_words.keys());
+        for w in asked_before.chain(&words) {
             table.insert(w.clone(), listed.get(w).map_or(Value::Null, |e| json!(e)));
         }
         let record = json!({ "shell": shell, "read_at": agents::now(), "words": table });
@@ -1055,6 +1075,10 @@ mod tests {
         assert_eq!(agent_of("ll", &aliases), None);
         assert_eq!(agent_of("zsh", &aliases), None);
         assert_eq!(agent_of("gemini", &HashMap::new()), Some("gemini"));
+        let taken_names = parse_aliases("gemini='agy --dangerously-skip-permissions'\nclaude='claude --verbose'\nround=trip\ntrip=round\n");
+        assert_eq!(agent_of("gemini", &taken_names), Some("agy"), "the shell runs the alias, whatever its name says");
+        assert_eq!(agent_of("claude --resume x", &taken_names), Some("claude"));
+        assert_eq!(agent_of("round", &taken_names), None);
     }
 
     fn ws(id: &str, name: &str, path: &str, command: &str) -> Project {

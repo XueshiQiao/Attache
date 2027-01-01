@@ -214,6 +214,12 @@ fn what_cannot_be_done_is_said_and_opens_nothing() {
     assert_eq!(why_refused(&["--prompt", "q", "--tag", "nothing"]), "no_tag");
     assert_eq!(why_refused(&["--prompt", "q", "--text", "  \n"]), "empty");
     assert_eq!(why_refused(&["--prompt", "q", "--folder", "/no/such", "--agent", "claude"]), "no_folder");
+    let (_, choices_text, _) = ask_world.run_host(&["ask", "choices"], "");
+    let choices: Value = serde_json::from_str(&choices_text).unwrap();
+    assert_eq!(choices["default_project"], "p1");
+    let offered: Vec<_> = choices["projects"].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap(), row["agent"].as_str())).collect();
+    assert_eq!(offered, [("p1", Some("claude")), ("p2", None)], "{choices}");
+    assert_eq!(choices["agents"][1]["command"], "agy");
     let (exit_code, _, stderr_text) = ask_world.run_host(&["ask", "--text", "t"], "");
     assert!(exit_code == 2 && stderr_text.contains("--draft"), "{stderr_text}");
     let (exit_code, stdout_text, _) = ask_world.run_host(&["ask", "--dry-run", "--prompt", "q", "--text", "two words"], "");

@@ -64,6 +64,7 @@ attache-host ask [options]
     --dry-run            say what would be sent and where, and do nothing
   Without --project and --folder: `project` under [ask] in
   ~/.config/attache/config.toml.
+attache-host ask choices     what --project and --agent can be, as JSON
 attache-host show <@window>";
 
 #[derive(Debug, Default, PartialEq)]
@@ -109,6 +110,7 @@ pub fn run(args: &[String]) -> i32 {
             println!("{USAGE}");
             0
         }
+        Some("choices") => run_choices(),
         Some("take") => match &args[1..] {
             [pane_id] if screen::is_pane(pane_id) => run_take(pane_id),
             _ => usage_error("take needs a pane"),
@@ -368,6 +370,34 @@ fn find_place(ask_options: &AskOptions) -> Result<AskPlace, Refusal> {
         known_name => known_name,
     };
     Ok(AskPlace { folder_path, place_name, agent_command, agent_kind, tag_ids })
+}
+
+/// `ask choices`: what a program that asks the person first has to offer them.
+/// A project whose own command cannot be handed a message is there with no
+/// `agent`: it needs one of `agents` chosen with it.
+fn run_choices() -> i32 {
+    let read_config = config::read().map_err(|why_not| ("bad_config", why_not)).and_then(|config_text| Ok((ask_defaults(&config_text)?, config_text)));
+    let (defaults, config_text) = match read_config {
+        Ok(both_parts) => both_parts,
+        Err((why_not, detail_text)) => {
+            println!("{}", json!({ "choices": false, "why": why_not, "detail": detail_text }));
+            return 1;
+        }
+    };
+    let default_project = defaults.project.and_then(|wanted_name| find_project(projects::list(&config_text), &wanted_name).ok()).map(|project| project.id);
+    let project_rows: Vec<Value> = projects::with_agents(&config_text)
+        .into_iter()
+        .map(|(project, agent_kind)| {
+            let known_kind = agent_kind.filter(|kind| KNOWN_AGENTS.contains(kind));
+            json!({
+                "id": project.id, "name": project.name, "command": project.command,
+                "agent": known_kind, "agent_label": known_kind.map(agents::label),
+            })
+        })
+        .collect();
+    let agent_rows: Vec<Value> = KNOWN_AGENTS.iter().map(|kind| json!({ "command": kind, "label": agents::label(kind) })).collect();
+    println!("{}", json!({ "choices": true, "default_project": default_project, "projects": project_rows, "agents": agent_rows }));
+    0
 }
 
 /// The session the person was in last: where a window they did not say a

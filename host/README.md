@@ -42,6 +42,7 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `fork <%pane> [--before <key> \| --through <key>] [--right \| --down \| --window <$N>]` | clients | a copy of the conversation in the pane, opened beside it, below it or as a window (0.6.3; "Forking a conversation" below) |
 | `pane open\|list\|say\|wait\|read\|close\|help` | agents | panes an agent opens beside its own, for a command or another agent (0.6.0; "Panes for agents" below) |
 | `ask --prompt <text\|-> [--text <text\|-> \| --clipboard] …` | people, other apps | a new window with an agent, asked about something selected elsewhere (0.6.4; "Asking from outside" below); `ask help` has every option |
+| `ask choices` | people, other apps | what `--project` and `--agent` can be, for a program that lets the person choose: `{"choices":true,"default_project","projects":[{"id","name","command","agent","agent_label"}],"agents":[{"command","label"}]}`; `agent` is null for a project whose own command cannot be handed a message (0.6.5) |
 | `ask take <%pane>` | clients | the words that wait for the draft of that pane's page, given once: `{"taken":true,"pane","text","why","detail"}`, or `false` with `"why":"nothing"` (0.6.4) |
 | `show <@window>` | people, other apps | that window in front in the attache-tui looked at last, its terminal brought forward; `{"shown":true,"window"}` or `false` with `why` (0.6.4) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
@@ -303,7 +304,8 @@ the project's picture with the same deepest-folder rule; empty for a
 relative path), `agent` (0.3.45: the agent the command starts, by its
 program — `claude`, `agy`, `codex`, `gemini`, `grok` — or `null` for a
 shell or anything else, so a client can draw that agent's badge; a
-command that is an alias, `cyolo` for `claude …`, is looked up in the
+command that is an alias, `cyolo` for `claude …` (or, since 0.6.5, one
+named like an agent, `gemini` for `agy …`), is looked up in the
 shell the project opens in, started interactive as `project open` starts
 it, and the answer kept for an hour in `shell-aliases.json` in the state
 folder, because that shell reads every startup file) and
