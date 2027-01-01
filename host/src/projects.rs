@@ -592,6 +592,11 @@ fn agent_of(command: &str, aliases: &HashMap<String, String>) -> Option<&'static
     })
 }
 
+/// The agent a command line starts, an alias of the person's looked up.
+pub(crate) fn agent_started_by(command: &str) -> Option<&'static str> {
+    agent_of(command, &shell_aliases(&[command]))
+}
+
 /// How long the shell's aliases are trusted once read. Each read starts
 /// the person's interactive shell, which reads all of their startup files
 /// (1.2 s and a few dozen processes for one zsh, measured 2026-12-09), and
@@ -950,6 +955,15 @@ fn run_open(id: &str, session: &str) -> i32 {
 /// `command` (empty: the shell tmux starts): its window and pane ids, or
 /// why there is none.
 pub(crate) fn open_window(session: &str, dir: &Path, name: &str, command: &str) -> Result<(String, String), String> {
+    make_window(session, dir, name, command, true)
+}
+
+/// The same, with the window in front left in front.
+pub(crate) fn open_window_behind(session: &str, dir: &Path, name: &str, command: &str) -> Result<(String, String), String> {
+    make_window(session, dir, name, command, false)
+}
+
+fn make_window(session: &str, dir: &Path, name: &str, command: &str, select_it: bool) -> Result<(String, String), String> {
     let dir = tmux_literal(&dir.to_string_lossy());
     let name = tmux_literal(&tidy_name(name));
     let target = format!("{session}:");
@@ -958,6 +972,9 @@ pub(crate) fn open_window(session: &str, dir: &Path, name: &str, command: &str) 
     let mut args = vec![
         "new-window", "-P", "-F", "#{window_id}\t#{pane_id}", "-t", &target, "-c", &dir, "-n", &name,
     ];
+    if !select_it {
+        args.push("-d");
+    }
     if !command.trim().is_empty() {
         args.extend(["--", &shell, "-l", "-i", "-c", &script]);
     }

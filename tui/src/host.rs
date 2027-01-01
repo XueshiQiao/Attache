@@ -42,6 +42,8 @@ pub enum Request {
     /// `fork`: a copy of a conversation of `window`'s; `session` when it
     /// opens as a window there.
     Fork { window: String, session: Option<String> },
+    /// `ask take`: the words that wait for this pane's draft.
+    TakeWords { pane: String },
     /// A new tag; when made from a window's menu, it goes on that window too.
     TagSave { put_on: Option<String> },
     TagRemove,

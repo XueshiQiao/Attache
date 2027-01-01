@@ -16,6 +16,11 @@
 //! thread can never wait there (`pty.rs` has the freeze that rule comes
 //! from): a byte that does not fit is a press already waiting.
 //!
+//! `attache-tui --show <$session> <@window>` is the same road for a window
+//! (`attache-host show` and `ask --show` run it): a signal carries no words,
+//! so which window is written to `<pid>.show` beside the marker first, and the
+//! thread that hears the signal takes it from there.
+//!
 //! Only a pid with a marker is signalled: SIGUSR2's default action kills a
 //! process, which is what a TUI from before this existed would do with it.
 
@@ -23,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::Sender;
 
-use crate::AppEvent;
+use crate::{AppEvent, tmux};
 
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 
@@ -36,6 +41,23 @@ extern "C" fn on_usr2(_: libc::c_int) {
 
 fn dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state/attache/summon"))
+}
+
+/// The window a TUI is asked to show, `$1 @31`.
+fn asked_path(process_id: u32) -> Option<PathBuf> {
+    Some(dir()?.join(format!("{process_id}.show")))
+}
+
+fn take_asked_window(process_id: u32) -> Option<(String, String)> {
+    let asked_file = asked_path(process_id)?;
+    let asked_text = std::fs::read_to_string(&asked_file).ok()?;
+    let _ = std::fs::remove_file(&asked_file);
+    parse_asked(&asked_text)
+}
+
+fn parse_asked(asked_text: &str) -> Option<(String, String)> {
+    let (session_id, window_id) = asked_text.trim().split_once(' ')?;
+    (tmux::is_id(session_id, '$') && tmux::is_id(window_id, '@')).then(|| (session_id.to_string(), window_id.to_string()))
 }
 
 /// This process's marker; removed when the TUI quits, and before a restart
@@ -82,7 +104,9 @@ pub fn install(events: Sender<AppEvent>) -> Option<Marker> {
         loop {
             let n = unsafe { libc::read(read_end, byte.as_mut_ptr().cast(), 1) };
             if n == 1 {
-                if events.send(AppEvent::Summon).is_err() {
+                // Here and not where the event is handled: a file is not
+                // read on the main thread.
+                if events.send(AppEvent::Summon(take_asked_window(std::process::id()))).is_err() {
                     return;
                 }
             } else if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -170,6 +194,29 @@ pub fn run_cli() -> i32 {
         eprintln!("attache-tui: no running attache-tui to show the dashboard in");
         return 1;
     };
+    call_forward(pid)
+}
+
+/// `attache-tui --show <$session> <@window>`: the exit status.
+pub fn run_show(session_id: &str, window_id: &str) -> i32 {
+    let asked_text = format!("{session_id} {window_id}");
+    if parse_asked(&asked_text).is_none() {
+        eprintln!("attache-tui: --show takes a session and a window, $1 @31");
+        return 2;
+    }
+    let Some(pid) = target() else {
+        eprintln!("attache-tui: no running attache-tui to show it in");
+        return 1;
+    };
+    let is_written = asked_path(pid as u32).is_some_and(|asked_file| std::fs::write(asked_file, asked_text).is_ok());
+    if !is_written {
+        eprintln!("attache-tui: could not say which window to show");
+        return 1;
+    }
+    call_forward(pid)
+}
+
+fn call_forward(pid: i32) -> i32 {
     if unsafe { libc::kill(pid, libc::SIGUSR2) } != 0 {
         eprintln!("attache-tui: could not signal pid {pid}: {}", std::io::Error::last_os_error());
         return 1;
@@ -181,4 +228,17 @@ pub fn run_cli() -> i32 {
         let _ = std::process::Command::new("/usr/bin/open").arg("-a").arg(&app).status();
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_session_and_a_window_are_shown() {
+        assert_eq!(parse_asked("$1 @31\n"), Some(("$1".into(), "@31".into())));
+        for wrong_text in ["", "@31", "@31 $1", "$1 @31; kill-server", "$1 name"] {
+            assert_eq!(parse_asked(wrong_text), None, "{wrong_text}");
+        }
+    }
 }

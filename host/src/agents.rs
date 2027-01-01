@@ -64,6 +64,8 @@ pub struct Agent {
     /// The pane's title when the person renamed it (`rename`), so a client
     /// knows the title is theirs and can offer to give it back.
     pub name: Option<String>,
+    /// Words from `ask` wait for its page's draft (`ask take`).
+    pub words_waiting: bool,
 }
 
 impl Agent {
@@ -80,6 +82,7 @@ impl Agent {
             model: None,
             turn_ended: None,
             name: None,
+            words_waiting: false,
         }
     }
 
@@ -105,6 +108,7 @@ impl Agent {
             "topic": self.topic(),
             "label": label(self.kind),
             "program": self.program(),
+            "words_waiting": self.words_waiting,
         })
     }
 
@@ -369,12 +373,14 @@ pub fn discover(host: &dyn Host, only: Option<&str>) -> Vec<Agent> {
     if screens.len() > 1 {
         ctx.prefetch_screens(&screens);
     }
+    let with_words = found.first().map(|(pane, _, _)| crate::ask::panes_with_words(&pane.server)).unwrap_or_default();
     found
         .into_iter()
         .map(|(pane, provider, pid)| {
             let mut agent = provider.describe(&pane, pid, &mut ctx);
             settle_done(&mut agent);
             agent.name = agent.pane.renamed.then(|| agent.pane.title.clone());
+            agent.words_waiting = with_words.contains(&agent.pane.id);
             agent
         })
         .collect()

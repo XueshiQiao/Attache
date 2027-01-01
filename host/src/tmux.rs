@@ -7,6 +7,7 @@
 //! isolated server; nothing in this crate calls `tmux` any other way.
 
 use std::env;
+use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 pub fn command() -> Command {
@@ -35,6 +36,15 @@ pub fn command() -> Command {
 pub fn run(args: &[&str]) -> Option<Output> {
     let out = command().args(args).stderr(Stdio::null()).output().ok()?;
     out.status.success().then_some(out)
+}
+
+/// Runs one tmux command that reads `input_bytes` on stdin; whether it
+/// succeeded.
+pub fn run_with_input(args: &[&str], input_bytes: &[u8]) -> bool {
+    let started = command().args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut tmux_process) = started else { return false };
+    let all_written = tmux_process.stdin.take().is_some_and(|mut pipe| pipe.write_all(input_bytes).is_ok());
+    tmux_process.wait().is_ok_and(|status| status.success()) && all_written
 }
 
 /// Runs one tmux command and returns its stdout lines.

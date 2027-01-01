@@ -331,6 +331,9 @@ pub struct HostChat {
     pub pages: HashMap<String, Page>,
     /// Words waiting for the page of a pane just made (`give_draft`).
     first_drafts: HashMap<String, String>,
+    /// Panes whose waiting words have been asked for, until attache-host
+    /// says none wait there.
+    words_asked: HashSet<String>,
     /// Most recently shown last; the oldest go beyond `KEEP`.
     recent: Vec<String>,
     /// Windows switched to their terminal: this program's own, like the
@@ -786,6 +789,7 @@ impl App {
                 self.start_watch(pane);
             }
         }
+        self.take_waiting_words(&agents, &shown);
         // Pages whose agent is gone from the host go too, and the oldest
         // beyond the few kept.
         let alive: HashSet<&str> = self.h.chat.agents.iter().map(|a| a.pane.as_str()).collect();
@@ -802,6 +806,24 @@ impl App {
             }
             self.h.chat.pages.remove(&pane);
             self.h.chat.recent.retain(|p| p != &pane);
+        }
+    }
+
+    /// Words another app left for a pane (`attache-host ask`) go to the page
+    /// the person is looking at. They are given once, so a TUI in the
+    /// background, showing the same window, leaves them to the one in front.
+    fn take_waiting_words(&mut self, agents: &[AgentRow], shown: &[String]) {
+        self.h.chat.words_asked.retain(|asked_pane| agents.iter().any(|a| a.words_waiting && a.pane == *asked_pane));
+        if self.dash.open || !self.refresher.focused() {
+            return;
+        }
+        for waiting_agent in agents.iter().filter(|a| a.words_waiting && shown.contains(&a.pane)) {
+            let pane = waiting_agent.pane.clone();
+            if self.h.chat.words_asked.insert(pane.clone()) {
+                if let Some(cli) = self.h.cli.clone() {
+                    cli.run(vec!["ask".into(), "take".into(), pane.clone()], Request::TakeWords { pane }, self.events.clone());
+                }
+            }
         }
     }
 

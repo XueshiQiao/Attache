@@ -387,9 +387,13 @@ fn press_enter(pane: &str, claude: bool) -> Result<(), &'static str> {
 /// read as a key binding — its newlines stay newlines in the message rather
 /// than an Enter that sends the first line (measured 2026-11-30: three
 /// pasted lines stay three lines in both Claude Code's and agy's input box).
+///
+/// The text goes to tmux on stdin: as an argument (`set-buffer`) tmux refuses
+/// anything over 16 KB with "command too long" (measured on next-3.9), which
+/// is some five thousand Chinese characters.
 fn paste(pane: &str, text: &str) -> bool {
     let buffer = format!("attache-input-{}", std::process::id());
-    tmux::run(&["set-buffer", "-b", &buffer, "--", text]).is_some()
+    tmux::run_with_input(&["load-buffer", "-b", &buffer, "-"], text.as_bytes())
         && tmux::run(&["paste-buffer", "-d", "-p", "-b", &buffer, "-t", pane]).is_some()
 }
 

@@ -97,6 +97,8 @@ pub struct AgentRow {
     pub program_kind: Option<String>,
     /// The report's one-line message, when it has one.
     pub program_message: Option<String>,
+    /// Words from `attache-host ask` wait for this pane's draft (0.6.4).
+    pub words_waiting: bool,
 }
 
 impl AgentRow {
@@ -124,6 +126,7 @@ impl AgentRow {
             program_state: o.get("program").and_then(Value::as_object).map(|p| text(p, "state")).filter(|s| !s.is_empty()),
             program_kind: o.get("program").and_then(Value::as_object).and_then(|p| opt_text(p, "kind")),
             program_message: o.get("program").and_then(Value::as_object).and_then(|p| opt_text(p, "message")),
+            words_waiting: flag(o, "words_waiting"),
         })
     }
 

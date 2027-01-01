@@ -87,7 +87,8 @@ pub enum AppEvent {
     Ended,
     /// SIGUSR2, from `attache-tui --dashboard`: show the dashboard, or put
     /// it away when it is up in front of the person (`summon.rs`).
-    Summon,
+    /// With a window (`$1`, `@31`), from `attache-tui --show`: that one.
+    Summon(Option<(String, String)>),
     /// The outer terminal answered a colour query asked on focus gained
     /// (`outer::Replies`): 10 for its text colour, 11 for its background.
     OuterColour(u8, alacritty_terminal::vte::ansi::Rgb),
@@ -686,6 +687,7 @@ fn main() {
                 i += 1;
             }
             "--dashboard" => std::process::exit(summon::run_cli()),
+            "--show" if i + 2 < args.len() => std::process::exit(summon::run_show(&args[i + 1], &args[i + 2])),
             "-V" | "--version" => {
                 println!("attache-tui {VERSION}");
                 return;
@@ -697,7 +699,9 @@ fn main() {
                      --rail-only      only the rail; it drives the --content-only one beside it\n\
                      --content-only   only the content half (chat page or tmux), no rail\n\
                      --dashboard      open the agents dashboard in the attache-tui looked at last\n\
-                     \x20                and bring its terminal forward (for a global shortcut)\n\n{}",
+                     \x20                and bring its terminal forward (for a global shortcut)\n\
+                     --show $1 @31    show that window of this machine's tmux the same way\n\
+                     \x20                (what attache-host show runs)\n\n{}",
                     rail::KEYS_HELP
                 );
                 return;
@@ -1392,7 +1396,8 @@ impl App {
                 self.quit = Some(String::new());
             }
             AppEvent::Ended => self.quit = Some(String::new()),
-            AppEvent::Summon => {
+            AppEvent::Summon(Some((session, window))) => self.show_asked(&session, &window),
+            AppEvent::Summon(None) => {
                 if !self.dash.open || self.refresher.focused() {
                     self.toggle_dashboard();
                 }

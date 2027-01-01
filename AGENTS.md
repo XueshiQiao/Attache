@@ -228,6 +228,13 @@ types over their draft, closes a pane it did not open, or answers another
 agent's permission question. `host/README.md`, "Panes for agents", has the
 rules.
 
+**Another app asks through `attache-host ask`, and there is no `attache://`.**
+Decided 2027-01-01 (`docs/ask-from-outside.md`): a link on any web page could
+start an agent with a stranger's words. What was selected comes in on stdin or
+as one argument and is never made part of a command line; the new window opens
+behind the one in front, and the terminal comes forward only when `--show` or
+`attache-host show` asks.
+
 **A message that was not sent is never lost.** The owner's rule, 2026-12-29,
 after long messages dictated on the phone were cleared and then refused: a
 client lets go of what the person typed only when attache-host has said
@@ -397,6 +404,24 @@ real Claudes found that one first. Run after touching `host/src/panes.rs`,
 
 ```sh
 (cd host && cargo test --test step14_panes)
+```
+
+**`ask` has three, for its three sides.** `host/tests/step15_ask.rs` runs the
+command as a launcher would (outside tmux, next to no environment) against
+`step14`'s made-up Claude: a selection of 20 KB with quotes, `$(…)` and line
+breaks arrives whole and as one message, the window in front stays, a draft is
+given once and never typed, and what an agent that asks first was not told
+waits for the person. `Tools/TuiAskCheck/run_check.py` holds the draft, `--show`
+and `show` in the real TUI, and that a TUI in the background leaves the words
+alone. `integrations/qduo/check_plugin.py` runs the plugin through QDuo's own
+`cli plugin run` with a stand-in attache-host. Run the first after touching
+`host/src/ask.rs`, `show.rs`, `ready` or `hand_over` in `panes.rs`, or `paste`
+in `input.rs`; the second after `summon.rs` or the drafts in `chat/mod.rs`:
+
+```sh
+(cd host && cargo test --test step15_ask)
+Tools/TuiAskCheck/run_check.py
+integrations/qduo/check_plugin.py
 ```
 
 **The TUI's rail without sessions has one, and it drives the real TUI.**

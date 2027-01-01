@@ -1035,6 +1035,30 @@ impl App {
         self.h.refresh_wanted = true;
     }
 
+    /// A window another program asked for (`attache-host show`), always one
+    /// of this machine's: in front, whatever host or screen is in front now.
+    pub fn show_asked(&mut self, session: &str, window: &str) {
+        if self.dash.open {
+            self.toggle_dashboard();
+        }
+        let Some(this_machine) = self.host_names().into_iter().next() else { return };
+        self.with_host(&this_machine, |app| {
+            app.select(session, Some(window));
+            app.h.refresh_wanted = true;
+        });
+    }
+
+    /// Words that wait for a pane's draft (`attache-host ask`), now this
+    /// program's: in the draft, for the person to finish or send.
+    fn on_words(&mut self, pane: &str, result: Result<Vec<String>, String>) {
+        let Some(answer) = result.ok().and_then(|lines| host::find(&lines, "taken")) else { return };
+        let Some(words) = answer.get("text").and_then(|v| v.as_str()) else { return };
+        self.give_draft(pane, words.to_string());
+        if let Some(detail) = answer.get("detail").and_then(|v| v.as_str()) {
+            self.status = Some((format!("Not sent, and left in the draft: {detail}"), true));
+        }
+    }
+
     /// A copy is open: the message it was made from in its draft, when it
     /// was one, and a window of its own just under its original's and in
     /// front. A pane is in front by itself, tmux having made it.
@@ -1099,6 +1123,7 @@ impl App {
             Request::Resume { pane } => return self.on_resumed(&pane, result),
             Request::Reveal(_) => return self.on_reveal(result),
             Request::Seen => return,
+            Request::TakeWords { pane } => return self.on_words(&pane, result),
             Request::FolderCreate { session } => return self.on_folder_created(&session, result),
             Request::GitHubList { kind, serial, append } => return self.github_listed(kind, serial, append, result),
             Request::GitHubOne { serial } => return self.github_read(serial, result),
@@ -1263,6 +1288,7 @@ impl App {
             | Request::Resume { .. }
             | Request::Reveal(_)
             | Request::Seen
+            | Request::TakeWords { .. }
             | Request::FolderCreate { .. }
             | Request::GitHubList { .. }
             | Request::GitHubOne { .. }

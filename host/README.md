@@ -41,6 +41,9 @@ Each runs as its own short process, except `follow`, `agents --watch` and
 | `split <%pane> [--down] [--shell]` | clients | a new pane beside the pane (below with `--down`), in its folder, running the same agent as a new conversation, or the shell (0.3.52; "Splitting a pane" below) |
 | `fork <%pane> [--before <key> \| --through <key>] [--right \| --down \| --window <$N>]` | clients | a copy of the conversation in the pane, opened beside it, below it or as a window (0.6.3; "Forking a conversation" below) |
 | `pane open\|list\|say\|wait\|read\|close\|help` | agents | panes an agent opens beside its own, for a command or another agent (0.6.0; "Panes for agents" below) |
+| `ask --prompt <text\|-> [--text <text\|-> \| --clipboard] …` | people, other apps | a new window with an agent, asked about something selected elsewhere (0.6.4; "Asking from outside" below); `ask help` has every option |
+| `ask take <%pane>` | clients | the words that wait for the draft of that pane's page, given once: `{"taken":true,"pane","text","why","detail"}`, or `false` with `"why":"nothing"` (0.6.4) |
+| `show <@window>` | people, other apps | that window in front in the attache-tui looked at last, its terminal brought forward; `{"shown":true,"window"}` or `false` with `why` (0.6.4) |
 | `tags` | clients | the window tags there are, and the colours a tag may have |
 | `tag save [--id <id>] --name <base64> --color <colour>` | clients | keeps a tag (a name and a colour); with `--id`, changes that one |
 | `tag remove <id>` | clients | forgets it and takes it off every window that carries it |
@@ -179,6 +182,29 @@ Claude), `nothing_said` (no finished turn), `no_such_message`, `not_a_prompt`,
 The copy is started as the original was, on the model and effort the original
 is on now, since another would read none of its prompt cache. Its title is the
 original's after `⑂ `, numbered when that is taken.
+
+### Asking from outside
+
+`ask` (0.6.4) is for other apps, run by hand or by a program outside tmux; why
+it is as it is and every rule are in
+[docs/ask-from-outside.md](../docs/ask-from-outside.md). It prints a sentence,
+or with `--json`:
+
+```text
+{"opened":true,"name","folder","agent","command","window","pane","prompt","shown"?}
+    "prompt"  sending      a process of its own hands it over
+              draft        --draft: it waits for the page's draft
+              sent, unconfirmed, not_sent (with "why", "detail")    --wait only
+{"opened":false,"why","detail"}
+    empty, too_long, bad_url, bad_config, no_project, two_projects, no_folder,
+    bad_agent, not_supported, no_tag, not_running, failed
+```
+
+An agent's line in `agents` has `"words_waiting": true` while words wait for
+its page's draft: left there by `--draft`, or because the agent would not take
+them. The client showing that page calls `ask take` and puts the text in front
+of what is typed there; `why` and `detail` say why it was not sent, when it was
+meant to be. A client that does not know the field loses nothing: the words wait.
 
 ### Panes for agents
 

@@ -205,7 +205,8 @@ of you) and brings that terminal app forward — bind it to a global shortcut
 in whatever runs commands on a key (HyperCapsLock, Raycast, skhd…). It finds
 the TUI by `~/.local/state/attache/summon/<pid>`, touched whenever a TUI's
 terminal gains the focus, and signals it with SIGUSR2. `open -a` cannot pick
-a tab, so a TUI in a tab behind another opens its dashboard there. Click a card (or select one with the arrow keys and
+a tab, so a TUI in a tab behind another opens its dashboard there. `attache-tui --show '$1' @31` is
+the same for one window (`attache-host show @31` runs it). Click a card (or select one with the arrow keys and
 press Enter) to go to its window; `n` goes to the newest finished one, `d`
 turns the shelf off and on, Esc puts the dashboard away. Every word on it is
 attache-host's, the same `agents --watch` the rail reads; a window under the

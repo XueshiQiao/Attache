@@ -676,7 +676,7 @@ fn can_take(pane: &str, kind: &str) -> Result<(), &'static str> {
     }
 }
 
-fn detail_of(why: &str) -> &'static str {
+pub(crate) fn detail_of(why: &str) -> &'static str {
     match why {
         "question" => "it is asking the person something first; tell them, and `say` it again once they have answered",
         "panel" => "it has a dialog open that the person has to close; tell them, and `say` it again after that",
@@ -692,7 +692,7 @@ fn detail_of(why: &str) -> &'static str {
 /// Waits until a new agent shows its input box. A dialog it opens with (a
 /// folder it does not trust yet) is the person's to answer, so one that
 /// stays is a reason to stop waiting.
-fn ready(pane: &str, kind: &str) -> Result<(), &'static str> {
+pub(crate) fn ready(pane: &str, kind: &str) -> Result<(), &'static str> {
     let until = Instant::now() + READY;
     let mut asking: Option<Instant> = None;
     let mut ear = Ears::new();
@@ -730,12 +730,21 @@ fn ready(pane: &str, kind: &str) -> Result<(), &'static str> {
 fn deliver(id: &str, pane: &str, text: &str) -> Result<&'static str, &'static str> {
     let before = Once::read().agent(pane).and_then(|a| a.turn_ended);
     let said_at = agents::now();
+    hand_over(pane, text, || {
+        update(id, |r| {
+            r.said_at = Some(said_at);
+            r.turn_before = before;
+            r.told = None;
+        });
+    })
+}
+
+/// The same without a record, for a message no agent here sent (`ask`).
+/// `once_typed` runs when it is in, before the agent is seen to take it.
+pub(crate) fn hand_over(pane: &str, text: &str, once_typed: impl FnOnce()) -> Result<&'static str, &'static str> {
+    let before = Once::read().agent(pane).and_then(|a| a.turn_ended);
     input::send_message(pane, text.trim_end())?;
-    update(id, |r| {
-        r.said_at = Some(said_at);
-        r.turn_before = before;
-        r.told = None;
-    });
+    once_typed();
     let until = Instant::now() + Duration::from_secs(8);
     while Instant::now() < until {
         match Once::read().agent(pane) {
