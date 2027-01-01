@@ -60,14 +60,11 @@ def value_after(given_values, option_name):
 
 
 def run_checks():
-    given_values, printed_text = run_action("check", OPENED)
-    check_that("Check It hands over the selection as it is", given_values and given_values["stdin"] == SELECTED_TEXT, (given_values, printed_text))
-    check_that("with the question and the page's address", given_values and "是否属实" in value_after(given_values, "--prompt") and value_after(given_values, "--url") == PAGE_ADDRESS, given_values)
-    check_that("and offers to go there", "已经交给 Attaché" in printed_text and "去看看" in printed_text, printed_text)
-
     own_question = "这个 'tool' 值得用吗？\n$HOME 是什么"
     given_values, printed_text = run_action("ask", OPENED, "--input", own_question)
-    check_that("a question of one's own arrives as typed", given_values and value_after(given_values, "--prompt") == own_question, (given_values, printed_text))
+    check_that("the selection is handed over as it is", given_values and given_values["stdin"] == SELECTED_TEXT, (given_values, printed_text))
+    check_that("with the question as typed and the page's address", given_values and value_after(given_values, "--prompt") == own_question and value_after(given_values, "--url") == PAGE_ADDRESS, given_values)
+    check_that("and offers to go there", "已经交给 Attaché" in printed_text and "去看看" in printed_text, printed_text)
 
     given_values, printed_text = run_action("ask", OPENED, "--input", "")
     check_that("an empty one is written in Attaché", given_values and {"--draft", "--show"} <= set(given_values["arguments"]) and "--prompt" not in given_values["arguments"], (given_values, printed_text))
@@ -78,9 +75,9 @@ def run_checks():
     given_values, printed_text = run_action("show", {"shown": True, "window": "@31"}, "--data", '{"window": "@31"}')
     check_that("the button goes to the window", given_values and given_values["arguments"] == ["show", "@31"], (given_values, printed_text))
 
-    _, printed_text = run_action("check", {"opened": False, "why": "not_running", "detail": "Attaché is not running"})
+    _, printed_text = run_action("ask", {"opened": False, "why": "not_running", "detail": "Attaché is not running"}, "--input", own_question)
     check_that("what went wrong is said in the person's language", "Attaché 没有在运行" in printed_text, printed_text)
-    _, printed_text = run_action("check", "")
+    _, printed_text = run_action("ask", "", "--input", own_question)
     check_that("an Attaché from before `ask` is said to be too old", "太旧" in printed_text, printed_text)
 
 

@@ -2,10 +2,10 @@
   "$schema": "https://qduo.app/schema/plugin-1.json",
   "id": "org.attache.ask",
   "name": { "en": "Attaché", "zh-Hans": "Attaché" },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": {
-    "en": "Hand the selection to a new agent in Attaché: check whether it is true, or ask your own question.",
-    "zh-Hans": "把选中的内容交给 Attaché 里新开的 agent：查真假，或者问你自己的问题。"
+    "en": "Ask a new agent in Attaché about the selection.",
+    "zh-Hans": "选中内容，写下你的问题，交给 Attaché 里新开的 agent。"
   },
   "author": "Attaché",
   "runtime": "process",
@@ -13,14 +13,7 @@
   "requires": ["python3"],
   "apiVersion": 1,
   "permissions": { "context": ["browser"] },
-  "preferences": [
-    { "id": "projectName", "type": "string",
-      "title": { "en": "Attaché project (empty: the one in Attaché's settings)", "zh-Hans": "Attaché 项目（留空就用 Attaché 里设好的）" } },
-    { "id": "checkQuestion", "type": "text",
-      "title": { "en": "What “Check It” asks (empty: the built-in question)", "zh-Hans": "「查真假」问什么（留空就用自带的问题）" } }
-  ],
   "actions": [
-    { "id": "check", "title": { "en": "Check It", "zh-Hans": "查真假" }, "icon": "symbol:checkmark.seal", "timeoutSeconds": 30 },
     { "id": "ask", "title": { "en": "Ask in Attaché", "zh-Hans": "问 Attaché" }, "icon": "symbol:text.bubble", "timeoutSeconds": 300 },
     { "id": "show", "title": { "en": "Show", "zh-Hans": "去看看" }, "icon": "symbol:macwindow", "buttonOnly": true, "timeoutSeconds": 30 }
   ]

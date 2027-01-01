@@ -88,18 +88,19 @@ question the selection comes first, and the cursor is left after it.
 
 ## The QDuo plugin
 
-`integrations/qduo/org.attache.ask` adds two actions: **Check It** asks
-whether the selection is true (the question can be changed in the plugin's
-settings), and **Ask in Attaché** shows QDuo's own input box first; left empty,
-it takes the selection to Attaché's draft. Both pass the address of the page.
+`integrations/qduo/org.attache.ask` adds one action, **Ask in Attaché**: QDuo's own
+input box takes the question, and a new agent gets it with the selection and the
+page's address. Left empty, the selection goes to Attaché's draft instead. There
+is no ready-made question and nothing to set: a first version had “Check It”, and
+the owner, who had named checking a claim only as an example, asked what it was
+(2027-01-01). Which project it opens is `[ask]`'s.
 
 ```sh
 /Applications/QDuo.app/Contents/MacOS/QDuo cli plugin install integrations/qduo/org.attache.ask
 ```
 
 On a timeline the page's address is the timeline's and not the post's. Open the
-post first, or copy its link; the built-in question tells the agent to look for
-the post when the address is only a home page.
+post first, or copy its link.
 
 ## Checked by
 

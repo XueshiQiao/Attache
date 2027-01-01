@@ -21,16 +21,9 @@ PANEL_CLOSED = -32002
 # `ask` answers once the window is there; the agent gets the message later.
 HOST_SECONDS = 25
 
-CHECK_QUESTION = {
-    "en": "Is this true? Find the original source (if the address below is only a home page or a timeline, "
-          "find the post itself first), then say what is right, what is wrong and what could not be confirmed, "
-          "each with a link to what shows it.",
-    "zh": "帮我查一下这段内容是否属实。先找到原始出处（如果下面的网址只是首页或时间线，先找到那条原帖），"
-          "再分别说清哪些属实、哪些不实、哪些查不到，每一条都附上依据的链接。",
-}
 REASONS_ZH = {
     "not_running": "Attaché 没有在运行，先在终端里打开 attache-tui。",
-    "no_project": "没有找到要用的 Attaché 项目。在 ~/.config/attache/config.toml 的 [ask] 里设置 project，或者在这个插件的设置里填项目名。",
+    "no_project": "没有找到要用的 Attaché 项目。在 ~/.config/attache/config.toml 的 [ask] 里设置 project。",
     "two_projects": "Attaché 里有几个同名的项目，请改成不重复的名字。",
     "no_folder": "这个 Attaché 项目的文件夹不存在。",
     "not_supported": "这个 Attaché 项目启动的不是 Claude 或 Antigravity，没法把问题发给它。",
@@ -42,7 +35,6 @@ REASONS_ZH = {
 
 output_lock = threading.Lock()
 reply_queues = {}       # request id -> queue for its reply
-user_preferences = {}
 last_request = 1000
 
 
@@ -107,9 +99,6 @@ def open_question(call_id, call_context, question_text):
     page_address = (call_context.get("browser") or {}).get("url") or ""
     if page_address.startswith(("https://", "http://")):
         host_arguments += ["--url", page_address]
-    project_name = (user_preferences.get("projectName") or "").strip()
-    if project_name:
-        host_arguments += ["--project", project_name]
     host_answer = run_host(host_arguments, call_context.get("text", ""), in_chinese)
     if not host_answer.get("opened"):
         detail_text = host_answer.get("detail") or host_answer.get("why") or "?"
@@ -122,11 +111,6 @@ def open_question(call_id, call_context, question_text):
     send_message({"method": "ui.addButton", "params": {"call": call_id, "title": "去看看" if in_chinese else "Show",
                                                        "action": "show", "data": {"window": host_answer["window"]}}})
     return {"type": "keep"}
-
-
-def run_check(call_id, call_context, _button_data):
-    own_question = (user_preferences.get("checkQuestion") or "").strip()
-    return open_question(call_id, call_context, own_question or CHECK_QUESTION["zh" if is_chinese(call_context) else "en"])
 
 
 def run_ask(call_id, call_context, _button_data):
@@ -149,7 +133,7 @@ def run_show(_call_id, call_context, button_data):
     return None
 
 
-ACTION_RUNNERS = {"check": run_check, "ask": run_ask, "show": run_show}
+ACTION_RUNNERS = {"ask": run_ask, "show": run_show}
 
 
 def handle_call(rpc_request):
@@ -173,11 +157,7 @@ def main():
             if reply_queue:
                 reply_queue.put(rpc_message)
         elif method_name == "initialize":
-            user_preferences.update(rpc_message["params"].get("preferences") or {})
             send_message({"id": rpc_message["id"], "result": {"apiVersion": 1, "exports": {"actions": list(ACTION_RUNNERS), "translators": []}}})
-        elif method_name == "preferences.changed":
-            user_preferences.clear()
-            user_preferences.update(rpc_message["params"].get("preferences") or {})
         elif method_name == "action.run":
             threading.Thread(target=handle_call, args=(rpc_message,), daemon=True).start()
         elif method_name == "shutdown":
