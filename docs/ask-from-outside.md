@@ -88,13 +88,13 @@ question the selection comes first, and the cursor is left after it.
 
 ## The QDuo plugin
 
-`integrations/qduo/dev.xueshi.attache` adds two actions: **Check It** asks
+`integrations/qduo/org.attache.ask` adds two actions: **Check It** asks
 whether the selection is true (the question can be changed in the plugin's
 settings), and **Ask in Attaché** shows QDuo's own input box first; left empty,
 it takes the selection to Attaché's draft. Both pass the address of the page.
 
 ```sh
-/Applications/QDuo.app/Contents/MacOS/QDuo cli plugin install integrations/qduo/dev.xueshi.attache
+/Applications/QDuo.app/Contents/MacOS/QDuo cli plugin install integrations/qduo/org.attache.ask
 ```
 
 On a timeline the page's address is the timeline's and not the post's. Open the

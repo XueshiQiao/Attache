@@ -1,6 +1,6 @@
 {
   "$schema": "https://qduo.app/schema/plugin-1.json",
-  "id": "dev.xueshi.attache",
+  "id": "org.attache.ask",
   "name": { "en": "Attaché", "zh-Hans": "Attaché" },
   "version": "1.0.0",
   "description": {

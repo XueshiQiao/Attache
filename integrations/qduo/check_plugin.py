@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-PLUGIN_FOLDER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "dev.xueshi.attache")
+PLUGIN_FOLDER = os.path.join(os.path.dirname(os.path.realpath(__file__)), "org.attache.ask")
 QDUO_PROGRAM = sys.argv[1] if len(sys.argv) > 1 else "/Applications/QDuo.app/Contents/MacOS/QDuo"
 OPENED = {"opened": True, "window": "@31", "pane": "%58", "name": "随手问", "prompt": "sending"}
 STAND_IN = """#!{python_program}
