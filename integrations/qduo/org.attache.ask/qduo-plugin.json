@@ -2,7 +2,7 @@
   "$schema": "https://qduo.app/schema/plugin-1.json",
   "id": "org.attache.ask",
   "name": { "en": "Attaché", "zh-Hans": "Attaché" },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": {
     "en": "Ask a new agent in Attaché about the selection.",
     "zh-Hans": "选中内容，写下你的问题，交给 Attaché 里新开的 agent。"

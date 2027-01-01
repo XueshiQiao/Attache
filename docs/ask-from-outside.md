@@ -90,10 +90,26 @@ question the selection comes first, and the cursor is left after it.
 
 `integrations/qduo/org.attache.ask` adds one action, **Ask in Attaché**: QDuo's own
 input box takes the question, and a new agent gets it with the selection and the
-page's address. Left empty, the selection goes to Attaché's draft instead. There
-is no ready-made question and nothing to set: a first version had “Check It”, and
-the owner, who had named checking a claim only as an example, asked what it was
-(2027-01-01). Which project it opens is `[ask]`'s.
+page's address. Left empty, the selection goes to Attaché's draft instead.
+
+Two menus under the box say where and by whom, filled from `ask choices`:
+
+```text
+Project   every saved project that starts Claude or Antigravity, with its command;
+          [ask]'s is picked each time the box opens, whatever was picked last
+Agent     the project's own (picked), Claude, Antigravity
+              the one the project starts anyway  → the project's own command, options and all
+              the other                          → that agent, started plain, in the project's folder
+```
+
+Nothing is remembered on purpose: most projects start an agent that asks before
+nothing, and a stranger's words must not land in one because it was picked an
+hour ago. A project that starts neither agent is not offered, so no choice fails
+after the question has been typed. The menus need a QDuo newer than 26.12.44; an
+older one asks in `[ask]`'s project.
+
+There is no ready-made question: a first version had “Check It”, and the owner,
+who had named checking a claim only as an example, asked what it was (2027-01-01).
 
 ```sh
 /Applications/QDuo.app/Contents/MacOS/QDuo cli plugin install integrations/qduo/org.attache.ask

@@ -20,6 +20,8 @@ import threading
 PANEL_CLOSED = -32002
 # `ask` answers once the window is there; the agent gets the message later.
 HOST_SECONDS = 25
+# How much of a project's command its menu shows.
+COMMAND_LENGTH = 44
 
 REASONS_ZH = {
     "not_running": "Attaché 没有在运行，先在终端里打开 attache-tui。",
@@ -90,11 +92,57 @@ def run_host(host_arguments, selected_text, in_chinese):
                            else "This Attaché is too old: attache-host 0.6.4 or newer is needed.") from None
 
 
-def open_question(call_id, call_context, question_text):
+def read_choices():
+    """The projects and agents there are to choose from, or None: an Attaché
+    from before `ask choices` still takes a question, in its own project."""
+    try:
+        host_answer = run_host(["ask", "choices"], "", False)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as read_error:
+        sys.stderr.write(f"no choices: {read_error}\n")
+        return None
+    return host_answer if host_answer.get("choices") else None
+
+
+def short_command(whole_command):
+    return whole_command if len(whole_command) <= COMMAND_LENGTH else whole_command[:COMMAND_LENGTH - 1] + "…"
+
+
+def make_menus(host_choices, in_chinese):
+    """Two menus: the project, and who answers. A project that starts neither
+    Claude nor Antigravity is left out, so that no choice fails after the
+    question has been typed. With no default project, the first one stands."""
+    usable_projects = [one_project for one_project in host_choices["projects"] if one_project.get("agent")]
+    if not usable_projects:
+        return []
+    project_ids = [one_project["id"] for one_project in usable_projects]
+    default_id = host_choices.get("default_project")
+    return [
+        {"id": "project", "title": "项目" if in_chinese else "Project",
+         "selected": project_ids.index(default_id) if default_id in project_ids else 0,
+         "items": [{"title": one_project["name"], "subtitle": short_command(one_project["command"]), "value": one_project["id"]}
+                   for one_project in usable_projects]},
+        {"id": "agent", "title": "Agent", "selected": 0,
+         "items": [{"title": "按项目设置" if in_chinese else "The project's own", "value": ""}]
+                  + [{"title": one_agent["label"], "value": one_agent["command"]} for one_agent in host_choices["agents"]]},
+    ]
+
+
+def chosen_arguments(host_choices, menu_values):
+    """`--project` and `--agent` for what was picked. An agent the project
+    starts anyway is left to the project, whose command has its options: a
+    plain `claude` in its place would drop what it may do without asking."""
+    project_id, agent_command = menu_values.get("project"), menu_values.get("agent")
+    if not project_id:
+        return []
+    own_agent = next((one_project["agent"] for one_project in host_choices["projects"] if one_project["id"] == project_id), None)
+    return ["--project", project_id] + (["--agent", agent_command] if agent_command and agent_command != own_agent else [])
+
+
+def open_question(call_id, call_context, question_text, place_arguments):
     """A new window in Attaché. No question: the selection waits in the draft
     there, for the question to be typed after it."""
     in_chinese = is_chinese(call_context)
-    host_arguments = ["ask", "--json", "--text", "-"]
+    host_arguments = ["ask", "--json", "--text", "-", *place_arguments]
     host_arguments += ["--prompt", question_text] if question_text else ["--draft", "--show"]
     page_address = (call_context.get("browser") or {}).get("url") or ""
     if page_address.startswith(("https://", "http://")):
@@ -115,14 +163,20 @@ def open_question(call_id, call_context, question_text):
 
 def run_ask(call_id, call_context, _button_data):
     in_chinese = is_chinese(call_context)
+    host_choices = read_choices()
+    input_params = {"call": call_id, "multiline": True,
+                    "title": "想问什么？留空就带着选中的内容去 Attaché 里写" if in_chinese else "What do you want to ask? Leave it empty to write it in Attaché"}
+    if host_choices:
+        input_params["menus"] = make_menus(host_choices, in_chinese)
     try:
-        question_text = request_qduo("ui.input", {
-            "call": call_id, "multiline": True,
-            "title": "想问什么？留空就带着选中的内容去 Attaché 里写" if in_chinese else "What do you want to ask? Leave it empty to write it in Attaché",
-            "placeholder": ""})
+        typed_answer = request_qduo("ui.input", input_params)
     except UserClosed:
         return None
-    return open_question(call_id, call_context, (question_text or "").strip())
+    place_arguments = []
+    if isinstance(typed_answer, dict):  # a QDuo that knows no menus gives the text alone
+        place_arguments = chosen_arguments(host_choices, typed_answer["menus"])
+        typed_answer = typed_answer["text"]
+    return open_question(call_id, call_context, (typed_answer or "").strip(), place_arguments)
 
 
 def run_show(_call_id, call_context, button_data):

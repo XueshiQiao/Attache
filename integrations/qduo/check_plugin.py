@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs the QDuo plugin's actions through QDuo's own `cli plugin run`, with a
 stand-in attache-host that writes down what it was given, and checks that.
-Nothing is opened in Attaché and no QDuo window is shown.
+Nothing is opened in Attaché and no QDuo window is shown. The menus need a QDuo
+newer than 26.12.44; with that one their checks fail and the others hold.
 
     integrations/qduo/check_plugin.py [path of QDuo's executable]
 """
@@ -17,9 +18,17 @@ QDUO_PROGRAM = sys.argv[1] if len(sys.argv) > 1 else "/Applications/QDuo.app/Con
 OPENED = {"opened": True, "window": "@31", "pane": "%58", "name": "随手问", "prompt": "sending"}
 STAND_IN = """#!{python_program}
 import json, sys
-json.dump({{"arguments": sys.argv[1:], "stdin": sys.stdin.read()}}, open({log_path!r}, "w"))
-print(open({answer_path!r}).read())
+if sys.argv[1:] == ["ask", "choices"]:
+    print({choices_text!r})
+else:
+    json.dump({{"arguments": sys.argv[1:], "stdin": sys.stdin.read()}}, open({log_path!r}, "w"))
+    print(open({answer_path!r}).read())
 """
+CHOICES = {"choices": True, "default_project": "p2",
+           "projects": [{"id": "p1", "name": "Notes", "command": "htop", "agent": None},
+                        {"id": "p2", "name": "随手问", "command": "claude --permission-mode manual", "agent": "claude"},
+                        {"id": "p3", "name": "Flowy", "command": "gemini", "agent": "agy"}],
+           "agents": [{"command": "claude", "label": "Claude"}, {"command": "agy", "label": "Antigravity"}]}
 SELECTED_TEXT = "it's $20 `id` \"quoted\" $(id)\n第二行"
 PAGE_ADDRESS = "https://x.com/someone/status/1?a=1&b=2"
 failed_checks = []
@@ -32,7 +41,7 @@ def check_that(what_holds, did_hold, seen_instead):
         print("     " + str(seen_instead), flush=True)
 
 
-def run_action(action_name, host_answer, *more_words):
+def run_action(action_name, host_answer, *more_words, host_choices=CHOICES):
     """What the stand-in was given (None: it was not run), and all QDuo printed."""
     with tempfile.TemporaryDirectory(prefix="attache-plugin.") as home_folder:
         program_folder = os.path.join(home_folder, ".local/bin")
@@ -42,7 +51,8 @@ def run_action(action_name, host_answer, *more_words):
             answer_file.write(host_answer if isinstance(host_answer, str) else json.dumps(host_answer))
         host_path = os.path.join(program_folder, "attache-host")
         with open(host_path, "w", encoding="utf-8") as host_file:
-            host_file.write(STAND_IN.format(python_program=sys.executable, log_path=log_path, answer_path=answer_path))
+            host_file.write(STAND_IN.format(python_program=sys.executable, log_path=log_path, answer_path=answer_path,
+                                             choices_text=json.dumps(host_choices, ensure_ascii=False) if host_choices else ""))
         os.chmod(host_path, 0o755)
         call_context = json.dumps({"locale": "zh-Hans", "browser": {"url": PAGE_ADDRESS}})
         command_line = [QDUO_PROGRAM, "cli", "plugin", "run", PLUGIN_FOLDER, action_name, "--text", SELECTED_TEXT, "--context", call_context, *more_words]
@@ -65,6 +75,16 @@ def run_checks():
     check_that("the selection is handed over as it is", given_values and given_values["stdin"] == SELECTED_TEXT, (given_values, printed_text))
     check_that("with the question as typed and the page's address", given_values and value_after(given_values, "--prompt") == own_question and value_after(given_values, "--url") == PAGE_ADDRESS, given_values)
     check_that("and offers to go there", "已经交给 Attaché" in printed_text and "去看看" in printed_text, printed_text)
+
+    check_that("in the default project, with its own agent", given_values and value_after(given_values, "--project") == "p2" and "--agent" not in given_values["arguments"], given_values)
+    check_that("a project that cannot be asked is not offered", '"htop"' not in printed_text and "Flowy" in printed_text, printed_text)
+
+    given_values, printed_text = run_action("ask", OPENED, "--input", "q", "--pick", "project=1", "--pick", "agent=1")
+    check_that("another project and another agent go with it", given_values and value_after(given_values, "--project") == "p3" and value_after(given_values, "--agent") == "claude", (given_values, printed_text))
+    given_values, printed_text = run_action("ask", OPENED, "--input", "q", "--pick", "agent=1")
+    check_that("the agent a project starts anyway keeps the project's options", given_values and "--agent" not in given_values["arguments"], (given_values, printed_text))
+    given_values, printed_text = run_action("ask", OPENED, "--input", "q", host_choices=None)
+    check_that("an Attaché without choices is asked all the same", given_values and "--project" not in given_values["arguments"], (given_values, printed_text))
 
     given_values, printed_text = run_action("ask", OPENED, "--input", "")
     check_that("an empty one is written in Attaché", given_values and {"--draft", "--show"} <= set(given_values["arguments"]) and "--prompt" not in given_values["arguments"], (given_values, printed_text))
